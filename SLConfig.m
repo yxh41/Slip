@@ -137,7 +137,9 @@ NSString *SLHostedBundleId(void) {
 
 static id sSLProtectedScene = nil;
 static id sSLProtectedSceneHandle = nil;
+static NSString *sSLProtectedSceneIdent = nil;
 static int sSLProtectedVetoLogs = 0;
+static int sSLDeactivationHookLogs = 0;
 static pthread_mutex_t sSLProtectLock = PTHREAD_MUTEX_INITIALIZER;
 
 /// 只在方法返回类型确实是对象（编码以 '@' 开头）时才调用，避免把私有方法返回值误当对象持有。
@@ -165,13 +167,21 @@ static NSString *SLSceneBrief(id scene) {
 void SLProtectScene(id scene) {
     if (!scene) return;
     id handle = nil;
-    for (NSString *nm in @[ @"sceneHandle", @"handle", @"_handle" ]) {
-        handle = SLObjectReturningValue(scene, NSSelectorFromString(nm));
-        if (handle) break;
+    // 同一场景重复保护（看门狗兜底）时保留已记录的 handle，不要用 nil 覆盖掉。
+    pthread_mutex_lock(&sSLProtectLock);
+    if (scene == sSLProtectedScene) handle = sSLProtectedSceneHandle;
+    pthread_mutex_unlock(&sSLProtectLock);
+    if (!handle) {
+        for (NSString *nm in @[ @"sceneHandle", @"handle", @"_handle" ]) {
+            handle = SLObjectReturningValue(scene, NSSelectorFromString(nm));
+            if (handle) break;
+        }
     }
+    id ident = SLObjectReturningValue(scene, NSSelectorFromString(@"identifier"));
     pthread_mutex_lock(&sSLProtectLock);
     sSLProtectedScene = scene;
     sSLProtectedSceneHandle = handle;
+    sSLProtectedSceneIdent = [ident isKindOfClass:[NSString class]] ? ident : nil;
     sSLProtectedVetoLogs = 0;
     pthread_mutex_unlock(&sSLProtectLock);
     SLLog(@"[keeper] 保护 scene=%@ handle=%@", SLSceneBrief(scene),
@@ -188,17 +198,41 @@ void SLClearProtectedScene(id sceneOrNil) {
     }
     sSLProtectedScene = nil;
     sSLProtectedSceneHandle = nil;
+    sSLProtectedSceneIdent = nil;
     pthread_mutex_unlock(&sSLProtectLock);
     if (scene) SLLog(@"[keeper] 解除保护 scene=%@", SLSceneBrief(scene));
 }
 
+/// v0.1.7：除了指针相等，也认「handle → 场景」与场景 identifier。
+/// 真机上 FBScene 没有 sceneHandle/handle 选择器（日志 handle=无），而
+/// SBDeviceApplicationSceneHandle -_didDestroyScene: 在部分路径传的是 handle；
+/// 只按指针比会漏掉销毁，留下僵死保护。这里把传进来的 handle 解析回场景再比。
 BOOL SLIsProtectedScene(id object) {
     if (!object) return NO;
     pthread_mutex_lock(&sSLProtectLock);
-    BOOL match = (object == sSLProtectedScene) ||
-                 (sSLProtectedSceneHandle && object == sSLProtectedSceneHandle);
+    id scene = sSLProtectedScene;
+    id handle = sSLProtectedSceneHandle;
+    NSString *ident = sSLProtectedSceneIdent;
     pthread_mutex_unlock(&sSLProtectLock);
-    return match;
+    if (!scene) return NO;
+    if (object == scene || (handle && object == handle)) return YES;
+    @try {
+        for (NSString *nm in @[ @"sceneIfExists", @"scene" ]) {
+            SEL sel = NSSelectorFromString(nm);
+            if (![object respondsToSelector:sel]) continue;
+            id cand = SLObjectReturningValue(object, sel);
+            if (cand && cand == scene) return YES;
+        }
+        if (ident.length > 0) {
+            for (NSString *nm in @[ @"identifier", @"sceneIdentifier" ]) {
+                SEL sel = NSSelectorFromString(nm);
+                if (![object respondsToSelector:sel]) continue;
+                id v = SLObjectReturningValue(object, sel);
+                if ([v isKindOfClass:[NSString class]] && [(NSString *)v isEqualToString:ident]) return YES;
+            }
+        }
+    } @catch (NSException *e) {}
+    return NO;
 }
 
 id SLProtectedScene(void) {
@@ -226,11 +260,22 @@ void SLPatchProtectedSceneSettings(id settings) {
     } @catch (NSException *e) {}
 }
 
-void SLLogProtectedVeto(unsigned long long reasons) {
+void SLLogProtectedHit(unsigned long long reasons) {
     pthread_mutex_lock(&sSLProtectLock);
     int n = sSLProtectedVetoLogs++;
     pthread_mutex_unlock(&sSLProtectLock);
-    if (n < 3) SLLog(@"[keeper] 拦截降级 reasons=%llu ⇒ 0", reasons);
+    if (n >= 3) return;
+    if (reasons != 0) SLLog(@"[keeper] 拦截降级 reasons=%llu ⇒ 0", reasons);
+    else SLLog(@"[keeper] 命中受保护 reasons=0 ⇒ 0");
+}
+
+void SLLogDeactivationHookEntry(id scene, BOOL isProtected, unsigned long long reasons) {
+    pthread_mutex_lock(&sSLProtectLock);
+    int n = sSLDeactivationHookLogs++;
+    pthread_mutex_unlock(&sSLProtectLock);
+    if (n >= 2) return;
+    SLLog(@"[keeper] 降级钩子进入 scene=%@ 受保护=%d reasons=%llu",
+          scene ? NSStringFromClass([scene class]) : @"nil", isProtected ? 1 : 0, reasons);
 }
 
 /// 取对象的 bundleIdentifier / displayIdentifier。

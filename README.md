@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.6）
+# 轻窗 Slip（PoC · v0.1.7）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -37,6 +37,18 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.7**：补 v0.1.6 场景保护的两个盲点（真机 v0.1.6 日志）。
+  - 日志里 `[keeper] 保护 … handle=无`：iOS 16 的 FBScene 没有 `sceneHandle/handle` 选择器，
+    之前 `SLIsProtectedScene` 只按「scene/handle 指针相等」匹配；而
+    `SBDeviceApplicationSceneHandle -_didDestroyScene:` 在部分路径传的是 handle，
+    会漏判销毁 ⇒ 留下僵死保护，可能影响下一次启动。
+    改为 `SLIsProtectedScene` 额外把 handle 用 `sceneIfExists`/`scene` 解析回场景再比，
+    并用记录的场景 `identifier` 字符串做兜底；销毁钩子命中后直接 `SLClearProtectedScene(nil)`。
+    `SLProtectScene` 重复保护同一场景时保留已有 handle。
+  - 降级钩子新增诊断：`[keeper] 降级钩子进入 scene=… 受保护=… reasons=…`（前 2 次，任意场景）
+    与 `[keeper] 命中受保护 reasons=0 ⇒ 0`（受保护场景被调到但原因本来就是 0 时也记），
+    用来确认切 App 时钩子确实被调用、受保护场景确实命中。
+  - 判据升至 v0.1.7。
 - **v0.1.6**：修「打开其他 App 后小窗变黑」（v0.1.5 真机日志：20:04:37 `main=1`→`main=0`，
   Safari 场景被 SpringBoard 降级回收 layer，宿主视图失去背面渲染成黑卡）。
   - `SLConfig` 新增场景保护：`SLProtectScene/SLClearProtectedScene/SLIsProtectedScene/
@@ -110,7 +122,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 真机验证清单
 
-1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.6 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
+1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.7 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
 2. 主屏右下角上滑，日志应依次出现 `下角触摸落脚` → `下角上滑命中` →
    `open` → `launchApplicationWithIdentifier` → `命中 scene` → `[keeper] 保护 scene=…` →
    `settings foreground=1` →（冷启动 App 首批 layer 未到时会有一条 `暂无可渲染 layer，等 KVO/退避重试`，
@@ -126,8 +138,10 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
    （`吸附 左下角/右下角`）、其他位置回浮卡（`松手未靠角 ⇒ 回浮卡`）；胶囊上滑收起；点胶囊
    右侧 `×` 直接关闭（日志 `点关闭按钮` + `close`）。每次切换完成会看到 `形态 … 可视=… 内容比例=…`。
 5. **切 App 保持画面**：卡片开着时，从主屏打开另一个 App（例如设置）。日志应出现
-   `[keeper] 拦截降级 reasons=… ⇒ 0`；小窗应继续显示 Safari 实时画面而不是黑卡；
-   若出现 `[host] 前台失守 ⇒ 重新置前` 说明看门狗兜底生效。
+   `[keeper] 拦截降级 reasons=… ⇒ 0`（或 `命中受保护 reasons=0 ⇒ 0`）；小窗应继续显示 Safari
+   实时画面而不是黑卡；若出现 `[host] 前台失守 ⇒ 重新置前` 说明看门狗兜底生效。
+   若切 App 时连 `[keeper] 降级钩子进入` 都没有，说明 SpringBoard 没走这个降级管理器钩子，
+   需要换保护路径（把日志发来）。
    关闭小窗后日志应有 `[keeper] 解除保护 scene=…` + `settings foreground=0`，原 App 正常退后台。
    若看到 `受保护 scene 被销毁`，卡片会 fail-close（不保留黑卡），把日志发来。
 6. 挂靠态（窗口未关）在左下角再上滑：应出现 `同目标再触发 ⇒ 浮卡居中`。

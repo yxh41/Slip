@@ -59,8 +59,10 @@ static SLTriggerView *SLEnsureTriggerOnView(UIView *hostView) {
                         onScene:(id)scene
                    withSettings:(id)settings
                          reason:(id)reason {
-    if (SLIsProtectedScene(scene)) {
-        if (reasons != 0) SLLogProtectedVeto(reasons);
+    BOOL isProtected = SLIsProtectedScene(scene);
+    SLLogDeactivationHookEntry(scene, isProtected, reasons);
+    if (isProtected) {
+        SLLogProtectedHit(reasons);
         SLPatchProtectedSceneSettings(settings);
         %orig(0, scene, settings, reason);
         return;
@@ -85,8 +87,8 @@ static SLTriggerView *SLEnsureTriggerOnView(UIView *hostView) {
     %orig;
     if (wasProtected) {
         SLLog(@"[keeper] 受保护 scene 被销毁");
-        SLClearProtectedScene(scene);
-        SLClearProtectedScene(self);
+        // 已经确认销毁的是受保护场景，直接强制清空（传进来的可能是 handle，未必与记录指针相等）。
+        SLClearProtectedScene(nil);
         [[SLSceneHost shared] protectedSceneDidDie];
     }
 }

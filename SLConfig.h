@@ -5,7 +5,7 @@
 extern "C" {
 #endif
 
-#define SL_VERSION "0.1.6"
+#define SL_VERSION "0.1.7"
 
 /// 外部唤起通知名（可在越狱终端 `notifyutil -p com.yxh41.slip.open` 触发）
 #define SL_OPEN_NOTIFICATION "com.yxh41.slip.open"
@@ -48,7 +48,10 @@ void SLClearProtectedScene(id sceneOrNil);
 BOOL SLIsProtectedScene(id object);
 id SLProtectedScene(void);
 void SLPatchProtectedSceneSettings(id settings);
-void SLLogProtectedVeto(unsigned long long reasons);
+/// 记一次“降级管理器命中受保护场景”（前 3 次）；reasons==0 也记，用于确认钩子真的被调到。
+void SLLogProtectedHit(unsigned long long reasons);
+/// 记一次降级钩子进入（前 2 次，任意场景），用于确认钩子已装上且在工作。
+void SLLogDeactivationHookEntry(id scene, BOOL isProtected, unsigned long long reasons);
 
 #ifdef __cplusplus
 }
