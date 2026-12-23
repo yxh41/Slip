@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.4）
+# 轻窗 Slip（PoC · v0.1.5）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -8,8 +8,9 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 |---|---|
 | 唤出 | 屏幕**左下角 / 右下角** 64×80pt 区域内上滑；或 `notify_post("com.yxh41.slip.open")` |
 | 窗口数量 | 同时只开一个（新开先关旧） |
-| 默认形态 | 与场景画布同比例（390:844）居中浮卡 → 0.45s 后自动吸附**右下角** 156pt 宽挂靠（高 ≈338） |
+| 默认形态 | 与场景画布同比例（390:844）居中浮卡 → **内容首帧就绪后**展示 0.45s 再自动吸附**右下角** 156pt 宽挂靠（高 ≈338） |
 | 内容呈现 | App 始终按整屏 390×844 布局，卡片内整屏画布**等比缩放**铺满卡片（完整可见、不裁切、触摸自动对齐） |
+| 加载反馈 | 首批 layer 未到时卡片居中显示转圈 +「正在打开…」，不提前吸到角落变黑卡 |
 | 操作 | 卡片上方悬浮胶囊：左半拖动条（拖到左下/右下吸附、上滑收起）、右半 `×` 关闭；点胶囊切换 浮卡 ↔ 右下挂靠 |
 
 ## 本版（PoC）范围
@@ -35,6 +36,21 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.5**：修「layer 变化整套重建 + 冷启动黑卡先吸角」（v0.1.4 真机日志）。
+  - 现象：首次冷启动 `命中 scene` 后 0.24s 内连续 12 条 `sceneStack 构造 main=0`；`LIVE`
+    后每次 layer 变化（`main=1`→`main=2`）又整体 `removeFromSuperview` 重建宿主视图 6 次；
+    且 `open` 后 0.45s 就自动吸附右下角，内容 4.7s 才到 ⇒ 用户对着右下角黑卡等了几秒。
+  - `SLSceneHost`：新增 `layerSignatureForScene:` + `tryPublishFromLayersForGeneration:`，
+    用「层数 + 每层地址/是否键盘/externalSceneID 长度」签名去重：同一组 layer（含空 layers）
+    只构造一次；KVO 与 poll 共用同一条路径，只有 layer 组真的变了才重建并重新发布。
+    去掉不再需要的 `SLSceneHasRenderableLayers`。
+  - `SLWindow`：`open` 不再起算自动吸附；改为首个内容帧 `didPublishSceneStack` 调
+    `scheduleAutoDockIfPending`（0.45s 后吸附右下角，记 `自动吸附 右下角`）；用户在此之前
+    点按/拖动胶囊会取消自动吸附。
+  - `SLCardView` 增加加载态：转圈 +「正在打开…」，`open` 显示、首帧内容装入即隐藏。
+  - 日志新增：`[window] 形态 <居中浮卡/右下挂靠/左下挂靠> 可视=… 内容比例=…`（每次形态切换完成）、
+    `[window] 自动吸附 右下角（内容就绪 0.45s）`、`[window] 松手未靠角 ⇒ 回浮卡`。
+  - 判据升至 v0.1.5（版本/control、新日志串、签名去重/加载态/延迟自动吸附源码针、旧函数与旧注释已撤）。
 - **v0.1.1**：修主屏安全闸门误判。`SLInteractionBlocked()` 原先把
   `-_accessibilityFrontMostApplication` 取到非 nil 当成「前台有 App」，但真机主屏上
   它返回的是 SpringBoard 自己（`com.apple.springboard`）⇒ 恒判阻塞、触发层 `hitTest:` 恒 nil，
@@ -77,18 +93,21 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 真机验证清单
 
-1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.4 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
+1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.5 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
 2. 主屏右下角上滑，日志应依次出现 `下角触摸落脚` → `下角上滑命中` →
    `open` → `launchApplicationWithIdentifier` → `命中 scene` → `settings foreground=1` →
-   （冷启动 App 首批 layer 未到时会有一条 `暂无可渲染 layer，等 KVO/退避重试`）→
-   `sceneStack 构造 main=N` → `LIVE` → `内容缩放 画布=390x844 → 卡片=… 比例=…` → `已装入 sceneStack`。
+   （冷启动 App 首批 layer 未到时会有一条 `暂无可渲染 layer，等 KVO/退避重试`，卡片居中显示
+   转圈 +「正在打开…」）→ `sceneStack 构造 main=N`（同一组 layer 只应出现一次）→ `LIVE` →
+   `内容缩放 画布=390x844 → 卡片=… 比例=…` → `已装入 sceneStack` →
+   `形态 居中浮卡` → 0.45s 后 `自动吸附 右下角` → `形态 右下挂靠 可视=156x338 内容比例=0.400`。
    - 连上滑没任何新日志：触摸没进识别器（看是否锁屏/前台非主屏，或其它窗口覆盖）。
    - 有 `落脚` 无 `命中`：看是 `闸门阻塞` 还是 `未达阈值`（后者带 translation/velocity）。
-   - 冷启动首次打开 Safari 可能要等几秒才有 layer，`LIVE` 前卡片是空白的，属正常等待，别急着关。
+   - 冷启动首次打开 Safari 可能要等几秒才有 layer，期间是转圈加载卡，别急着关。
 3. 观察卡片里是否是**整屏 Safari 缩小后的完整画面**（顶部地址栏、底部工具栏都在卡片内，
    不裁切不黑边），在卡片里点地址栏/按钮/滚动是否与所见对得上。
-4. 操作胶囊（卡片上方小胶囊）：点一下切 浮卡 ↔ 右下挂靠；按住拖动卡片，松手靠近左下/右下吸附、
-   其他位置回浮卡；胶囊上滑收起；点胶囊右侧 `×` 直接关闭（日志 `点关闭按钮` + `close`）。
+4. 操作胶囊（卡片上方小胶囊）：点一下切 浮卡 ↔ 右下挂靠；按住拖动卡片，松手靠近左下/右下吸附
+   （`吸附 左下角/右下角`）、其他位置回浮卡（`松手未靠角 ⇒ 回浮卡`）；胶囊上滑收起；点胶囊
+   右侧 `×` 直接关闭（日志 `点关闭按钮` + `close`）。每次切换完成会看到 `形态 … 可视=… 内容比例=…`。
 5. 挂靠态（窗口未关）在左下角再上滑：应出现 `同目标再触发 ⇒ 浮卡居中`。
 6. 若日志停在 `暂无可渲染 layer` 或 `10s 内未拿到可用 FBScene`，说明 iOS 16.5 下该托管路径不通，
    先停，不堆功能掩盖。

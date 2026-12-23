@@ -119,23 +119,6 @@ static void SLUpdateSceneSettings(FBScene *scene, BOOL foreground) {
     }
 }
 
-static BOOL SLSceneHasRenderableLayers(FBScene *scene) {
-    if (!scene) return NO;
-    @try {
-        FBSceneLayerManager *lm = nil;
-        if ([scene respondsToSelector:@selector(layerManager)]) lm = [scene layerManager];
-        if (!lm) lm = (FBSceneLayerManager *)[scene valueForKey:@"_layerManager"];
-        if (!lm) return NO;
-        id raw = [lm respondsToSelector:@selector(layers)] ? [lm layers] : nil;
-        NSArray *layers = nil;
-        if ([raw respondsToSelector:@selector(array)]) layers = [raw array];
-        else if ([raw isKindOfClass:[NSArray class]]) layers = (NSArray *)raw;
-        return layers.count > 0;
-    } @catch (NSException *e) {
-        return NO;
-    }
-}
-
 static UIView *SLBuildSceneStack(FBScene *scene, UIView **keyboardStackOut) {
     UIView *keyboardStack = nil;
     UIView *sceneStack = nil;
@@ -235,6 +218,8 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
     BOOL _settingsApplied;
     BOOL _hostingEnabled;
     NSUInteger _layerWaitSeq;
+    // v0.1.5：上一次已构造/发布过的 layer 组签名，用于 KVO 去重
+    NSString *_lastLayerSignature;
 }
 
 + (instancetype)shared {
@@ -266,6 +251,7 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
     _settingsApplied = NO;
     _hostingEnabled = NO;
     _layerWaitSeq = 0;
+    _lastLayerSignature = nil;
     SLLog(@"[host] open bundle=%@ gen=%lu", bundleId, (unsigned long)gen);
 
     BOOL launched = SLLaunchTarget(bundleId);
@@ -303,6 +289,7 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
     _settingsApplied = NO;
     _hostingEnabled = NO;
     _layerWaitSeq = 0;
+    _lastLayerSignature = nil;
     _state = SLHostStateIdle;
 
     if (hm && [hm respondsToSelector:@selector(disableHostingForRequester:)]) {
@@ -346,25 +333,55 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
     }
 }
 
+/// 当前 layer 组的身份签名：层数 + 每层对象地址 / 是否键盘 / 是否有 externalSceneID。
+- (NSString *)layerSignatureForScene:(FBScene *)scene {
+    @try {
+        FBSceneLayerManager *lm = nil;
+        if ([scene respondsToSelector:@selector(layerManager)]) lm = [scene layerManager];
+        if (!lm) lm = (FBSceneLayerManager *)[scene valueForKey:@"_layerManager"];
+        id raw = [lm respondsToSelector:@selector(layers)] ? [lm layers] : nil;
+        NSArray *layers = nil;
+        if ([raw respondsToSelector:@selector(array)]) layers = [raw array];
+        else if ([raw isKindOfClass:[NSArray class]]) layers = (NSArray *)raw;
+        NSMutableString *sig = [NSMutableString stringWithFormat:@"%lu", (unsigned long)layers.count];
+        for (FBSceneLayer *layer in layers) {
+            BOOL isKB = [layer respondsToSelector:@selector(isKeyboardLayer)] && [layer isKeyboardLayer];
+            NSString *extID = [layer respondsToSelector:@selector(externalSceneID)] ? [layer externalSceneID] : nil;
+            [sig appendFormat:@"|%p:%d:%lu", (__bridge void *)layer, isKB ? 1 : 0, (unsigned long)extID.length];
+        }
+        if (_fallbackHostView) [sig appendString:@"|fb"];
+        return sig;
+    } @catch (NSException *e) {
+        return @"";
+    }
+}
+
+/// 仅当 layer 组变化时重建并发布 sceneStack。
+/// 🔴 v0.1.5：旧版 KVO 每次 `layers` 通知都整套 remove + 重建，冷启动等 layer 时 0.24s 空转 12 次、
+/// 上屏后每次 layer 变化又整体重挂一次宿主视图（画面闪一下 / 触摸状态重置）。这里按签名去重。
+- (BOOL)tryPublishFromLayersForGeneration:(NSUInteger)gen {
+    if (gen != _generation || !_scene) return NO;
+    if (_state == SLHostStateIdle || _state == SLHostStateReleasing) return NO;
+    NSString *sig = [self layerSignatureForScene:_scene];
+    if ([sig isEqualToString:_lastLayerSignature]) return NO;
+    _lastLayerSignature = sig;
+    UIView *keyboardStack = nil;
+    UIView *stack = SLBuildSceneStack(_scene, &keyboardStack);
+    if (!stack && _fallbackHostView) {
+        stack = [[UIView alloc] initWithFrame:(CGRect){ CGPointZero, SLCanonicalSceneFrame().size }];
+        [stack addSubview:_fallbackHostView];
+    }
+    if (!stack || stack.subviews.count == 0) return NO;
+    [self publishStack:stack keyboardStack:keyboardStack generation:gen];
+    return YES;
+}
+
 /// 等 App 首批渲染 layer。只读 layerManager，不反复 updateSettings / enableHosting。
 - (void)pollLayersForGeneration:(NSUInteger)gen {
     if (gen != _generation) return;
     if (_state == SLHostStateIdle || _state == SLHostStateReleasing || _state == SLHostStateLive) return;
-    FBScene *scene = _scene;
-    if (!scene) return;
-    BOOL renderable = SLSceneHasRenderableLayers(scene);
-    if (renderable || _fallbackHostView) {
-        UIView *keyboardStack = nil;
-        UIView *stack = renderable ? SLBuildSceneStack(scene, &keyboardStack) : nil;
-        if (!stack && _fallbackHostView) {
-            stack = [[UIView alloc] initWithFrame:(CGRect){ CGPointZero, SLCanonicalSceneFrame().size }];
-            [stack addSubview:_fallbackHostView];
-        }
-        if (stack && stack.subviews.count > 0) {
-            [self publishStack:stack keyboardStack:keyboardStack generation:gen];
-            return;
-        }
-    }
+    if (!_scene) return;
+    if ([self tryPublishFromLayersForGeneration:gen]) return;
     if (_layerWaitSeq == 0) {
         SLLog(@"[host] 暂无可渲染 layer，等 KVO/退避重试（不再反复 updateSettings）");
     }
@@ -431,12 +448,8 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
                         change:(NSDictionary *)change context:(void *)context {
     if (![keyPath isEqualToString:@"layers"] || !_scene) return;
     if (_state == SLHostStateIdle || _state == SLHostStateReleasing) return;
-    NSUInteger gen = _generation;
-    UIView *keyboardStack = nil;
-    UIView *stack = SLBuildSceneStack(_scene, &keyboardStack);
-    if (!stack || stack.subviews.count == 0) return;
-    // v0.1.3：等 layer 期间（Activating）也能直接被 KVO 推成 LIVE，不用等下一轮 poll。
-    [self publishStack:stack keyboardStack:keyboardStack generation:gen];
+    // 同一组 layer（含仍是空 layers）不重复构造；等 layer 期间（Activating）也能直接推成 LIVE。
+    [self tryPublishFromLayersForGeneration:_generation];
 }
 
 @end

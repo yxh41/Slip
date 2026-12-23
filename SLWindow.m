@@ -25,10 +25,16 @@ static const CGFloat SLHandleGap = 8.0;
 /// 触摸坐标经 UIKit 变换自动映射回逻辑坐标。
 @interface SLCardView : UIView
 @property (nonatomic, strong) UIView *sceneContainer;
+@property (nonatomic, strong) UIActivityIndicatorView *spinner;
+@property (nonatomic, strong) UILabel *loadingLabel;
 - (instancetype)initWithFrame:(CGRect)frame canvasSize:(CGSize)canvasSize;
+- (void)setLoading:(BOOL)loading;
 @end
 
-@implementation SLCardView
+@implementation SLCardView {
+    BOOL _loading;
+}
+
 - (instancetype)initWithFrame:(CGRect)frame canvasSize:(CGSize)canvasSize {
     self = [super initWithFrame:frame];
     if (self) {
@@ -47,14 +53,56 @@ static const CGFloat SLHandleGap = 8.0;
         _sceneContainer.backgroundColor = [UIColor blackColor];
         _sceneContainer.clipsToBounds = YES;
         [self addSubview:_sceneContainer];
+
+        // v0.1.5：冷启动等首批 layer 时给明确「正在打开」反馈，不再是一张黑卡让人以为坏了。
+        _spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+        _spinner.color = [UIColor colorWithWhite:1.0 alpha:0.85];
+        _spinner.hidesWhenStopped = YES;
+        _spinner.userInteractionEnabled = NO;
+        [self addSubview:_spinner];
+
+        _loadingLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        _loadingLabel.text = @"正在打开…";
+        _loadingLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightMedium];
+        _loadingLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.78];
+        _loadingLabel.textAlignment = NSTextAlignmentCenter;
+        _loadingLabel.hidden = YES;
+        _loadingLabel.userInteractionEnabled = NO;
+        [self addSubview:_loadingLabel];
+
         [self layoutCanvas];
+        [self layoutLoading];
     }
     return self;
+}
+
+- (void)setLoading:(BOOL)loading {
+    _loading = loading;
+    if (loading) {
+        [_spinner startAnimating];
+        [self bringSubviewToFront:_spinner];
+        [self bringSubviewToFront:_loadingLabel];
+    } else {
+        [_spinner stopAnimating];
+    }
+    _loadingLabel.hidden = !loading;
 }
 
 - (void)layoutSubviews {
     [super layoutSubviews];
     [self layoutCanvas];
+    [self layoutLoading];
+}
+
+- (void)layoutLoading {
+    CGSize card = self.bounds.size;
+    if (card.width < 1.0 || card.height < 1.0) return;
+    CGFloat cx = card.width / 2.0;
+    CGFloat cy = card.height / 2.0;
+    _spinner.center = CGPointMake(cx, cy - 12.0);
+    CGSize fit = [_loadingLabel sizeThatFits:CGSizeMake(MAX(40.0, card.width - 24.0), 40.0)];
+    _loadingLabel.bounds = CGRectMake(0, 0, fit.width, fit.height);
+    _loadingLabel.center = CGPointMake(cx, cy + 14.0);
 }
 
 - (void)layoutCanvas {
@@ -130,6 +178,14 @@ static const CGFloat SLHandleGap = 8.0;
 
 #pragma mark - SLWindow
 
+static NSString *SLWindowStateName(SLWindowState st) {
+    switch (st) {
+        case SLWindowStateDockedRight: return @"右下挂靠";
+        case SLWindowStateDockedLeft: return @"左下挂靠";
+        default: return @"居中浮卡";
+    }
+}
+
 @implementation SLWindow {
     SLCardView *_card;
     SLGrabberView *_grabberHost;
@@ -137,7 +193,8 @@ static const CGFloat SLHandleGap = 8.0;
     NSString *_bundleId;
     BOOL _open;
     BOOL _closing;
-    BOOL _autoDockScheduled;
+    BOOL _autoDockPending;
+    NSUInteger _autoDockSeq;
     BOOL _loggedContentScale;
     CGPoint _dragStartCenter;
     CGSize _dragVisualSize;
@@ -261,7 +318,8 @@ static const CGFloat SLHandleGap = 8.0;
     if (bundleId.length == 0) return;
     if (_open && !_closing && [_bundleId isEqualToString:bundleId]) {
         // 同一目标已开着时不再无声返回——挂靠态再触发把卡片拉回居中浮卡，给用户明确反馈。
-        _autoDockScheduled = NO;
+        _autoDockPending = NO;
+        _autoDockSeq++;
         if (_state != SLWindowStateFloat) {
             [self animateCardToFrame:[self floatFrame] state:SLWindowStateFloat];
             SLLog(@"[window] 同目标再触发 ⇒ 浮卡居中 %@", bundleId);
@@ -277,9 +335,11 @@ static const CGFloat SLHandleGap = 8.0;
     _open = YES;
     _closing = NO;
     _state = SLWindowStateFloat;
-    _autoDockScheduled = YES;
+    _autoDockPending = YES;
+    _autoDockSeq++;
     _loggedContentScale = NO;
     for (UIView *v in _card.sceneContainer.subviews) [v removeFromSuperview];
+    [_card setLoading:YES];
 
     [SLSceneHost shared].delegate = self;
     [[SLSceneHost shared] openBundleId:bundleId];
@@ -299,21 +359,30 @@ static const CGFloat SLHandleGap = 8.0;
         _grabberHost.frame = [self handleHostFrameForCardFrame:f];
     } completion:nil];
 
-    // 用户拍板：右下角挂靠。先居中展示 0.45s，再吸附右下角。
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        if (!_autoDockScheduled || !_open || _closing || _state != SLWindowStateFloat) return;
-        _autoDockScheduled = NO;
-        [self animateCardToFrame:[self dockFrame:SLWindowStateDockedRight] state:SLWindowStateDockedRight];
-    });
+    // v0.1.5：自动吸附不再从 open 起算 0.45s（冷启动首批 layer 要约 4s，旧版会把黑卡先吸到右下角）。
+    // 改为首个内容帧发布后，再展示 0.45s 浮卡并吸附右下角，见 scheduleAutoDockIfPending。
     SLLog(@"[window] open bundle=%@ 浮卡=%.0fx%.0f 画布=%.0fx%.0f", bundleId,
           f.size.width, f.size.height, SLSceneCanvasSize().width, SLSceneCanvasSize().height);
+}
+
+/// 内容首帧就绪后才启动「0.45s 后自动吸附右下角」；若用户此前已点按/拖动胶囊则不再自动吸附。
+- (void)scheduleAutoDockIfPending {
+    if (!_autoDockPending || !_open || _closing) return;
+    _autoDockPending = NO;
+    NSUInteger seq = ++_autoDockSeq;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (seq != _autoDockSeq || !_open || _closing || _state != SLWindowStateFloat) return;
+        [self animateCardToFrame:[self dockFrame:SLWindowStateDockedRight] state:SLWindowStateDockedRight];
+        SLLog(@"[window] 自动吸附 右下角（内容就绪 0.45s）");
+    });
 }
 
 - (void)close {
     if (!_open || _closing) return;
     _closing = YES;
-    _autoDockScheduled = NO;
+    _autoDockPending = NO;
+    _autoDockSeq++;
     SLLog(@"[window] close");
     SLSetHostedBundleId(nil);
     [[SLSceneHost shared] close];
@@ -335,10 +404,12 @@ static const CGFloat SLHandleGap = 8.0;
         self->_grabberHost.frame = CGRectZero;
         self->_state = SLWindowStateFloat;
         for (UIView *v in self->_card.sceneContainer.subviews) [v removeFromSuperview];
+        [self->_card setLoading:NO];
     }];
 }
 
 - (void)animateCardToFrame:(CGRect)frame state:(SLWindowState)state {
+    BOOL changed = (_state != state);
     _state = state;
     CGSize b = _card.bounds.size;
     CGFloat scale = b.width > 0 ? frame.size.width / b.width : 1.0;
@@ -349,7 +420,13 @@ static const CGFloat SLHandleGap = 8.0;
         _card.center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
         _card.transform = CGAffineTransformMakeScale(scale, scale);
         _grabberHost.frame = [self handleHostFrameForCardFrame:frame];
-    } completion:nil];
+    } completion:^(BOOL finished) {
+        if (changed) {
+            SLLog(@"[window] 形态 %@ 可视=%.0fx%.0f 内容比例=%.3f",
+                  SLWindowStateName(state), frame.size.width, frame.size.height,
+                  frame.size.width / MAX(1.0, SLSceneCanvasSize().width));
+        }
+    }];
 }
 
 #pragma mark - 手势
@@ -361,7 +438,8 @@ static const CGFloat SLHandleGap = 8.0;
 
 - (void)handleGrabberTap:(UITapGestureRecognizer *)g {
     if (g.state != UIGestureRecognizerStateEnded) return;
-    _autoDockScheduled = NO;
+    _autoDockPending = NO;
+    _autoDockSeq++;
     if (_state == SLWindowStateFloat) {
         [self animateCardToFrame:[self dockFrame:SLWindowStateDockedRight] state:SLWindowStateDockedRight];
         SLLog(@"[window] 点按胶囊 浮卡 → 右下挂靠");
@@ -373,7 +451,8 @@ static const CGFloat SLHandleGap = 8.0;
 
 - (void)handleGrabberPan:(UIPanGestureRecognizer *)pan {
     if (pan.state == UIGestureRecognizerStateBegan) {
-        _autoDockScheduled = NO;
+        _autoDockPending = NO;
+        _autoDockSeq++;
         _dragStartCenter = _card.center;
         _dragVisualSize = [self visualCardFrame].size;
         return;
@@ -409,7 +488,10 @@ static const CGFloat SLHandleGap = 8.0;
         [self animateCardToFrame:[self dockFrame:st] state:st];
         SLLog(@"[window] 吸附 %@", nearRight ? @"右下角" : @"左下角");
     } else {
+        CGPoint curMid = CGPointMake(CGRectGetMidX(cur), CGRectGetMidY(cur));
+        BOOL moved = hypot(curMid.x - _dragStartCenter.x, curMid.y - _dragStartCenter.y) > 6.0;
         [self animateCardToFrame:[self floatFrame] state:SLWindowStateFloat];
+        if (moved) SLLog(@"[window] 松手未靠角 ⇒ 回浮卡");
     }
 }
 
@@ -432,6 +514,7 @@ static const CGFloat SLHandleGap = 8.0;
         keyboardStack.autoresizingMask = UIViewAutoresizingNone;
         [container addSubview:keyboardStack];
     }
+    [_card setLoading:NO];
     if (!_loggedContentScale) {
         _loggedContentScale = YES;
         CGRect cf = [self visualCardFrame];
@@ -439,6 +522,7 @@ static const CGFloat SLHandleGap = 8.0;
         SLLog(@"[window] 内容缩放 画布=%.0fx%.0f → 卡片=%.0fx%.0f 比例=%.3f",
               canvas.width, canvas.height, cf.size.width, cf.size.height,
               cf.size.width / MAX(1.0, canvas.width));
+        [self scheduleAutoDockIfPending];
     }
     SLLog(@"[window] 已装入 sceneStack gen=%lu", (unsigned long)generation);
 }
