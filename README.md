@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.0）
+# 轻窗 Slip（PoC · v0.1.1）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -31,9 +31,17 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 参考实现：`mlgm66/PullOver-X`（会话状态机与 generation）、`doimty/flyme-multitasking-ios`（原生 Host + Scene 视口）、
 `mszhangopopop/gracesplit`（收纳条形态）。
 
+## 逐版记录
+
+- **v0.1.1**：修主屏安全闸门误判。`SLInteractionBlocked()` 原先把
+  `-_accessibilityFrontMostApplication` 取到非 nil 当成「前台有 App」，但真机主屏上
+  它返回的是 SpringBoard 自己（`com.apple.springboard`）⇒ 恒判阻塞、触发层 `hitTest:` 恒 nil，
+  上滑完全没反应。改用 `SLFrontBundleId()` 取 `bundleIdentifier` / `displayIdentifier`，
+  仅在它非 `com.apple.springboard` 时阻塞。
+
 ## 真机验证清单
 
-1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.0 ctor`。
+1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.1 ctor`。
 2. 主屏右下角上滑，日志应依次出现 `open` → `launchApplicationWithIdentifier` → `命中 scene` →
    `sceneStack 构造 main=N` → `LIVE` → `已装入 sceneStack`。
 3. 观察右下角 156pt 卡片是否显示 Safari 实时画面、能否滚动/点击。

@@ -106,15 +106,31 @@ CGFloat SLTriggerZoneHeight(void) {
     return 65.0;
 }
 
+/// 取对象的 bundleIdentifier / displayIdentifier。
+/// 🔴 v0.1.1：主屏上 `-_accessibilityFrontMostApplication` 返回的是 **SpringBoard 自己**
+///    （bundleID = com.apple.springboard），不是 nil ⇒ 必须比 bundleID，
+///    不能拿「非 nil」当「有前台 App」，否则主屏触发层永远被当成阻塞。
+static NSString *SLFrontBundleId(id app) {
+    if (!app) return nil;
+    for (NSString *nm in @[ @"bundleIdentifier", @"displayIdentifier" ]) {
+        SEL s = NSSelectorFromString(nm);
+        if (![app respondsToSelector:s]) continue;
+        id v = ((id (*)(id, SEL))objc_msgSend)(app, s);
+        if ([v isKindOfClass:[NSString class]] && [(NSString *)v length] > 0) return (NSString *)v;
+    }
+    return nil;
+}
+
 BOOL SLInteractionBlocked(void) {
-    // 前台有普通 App 时，主屏触发不该抢；SpringBoard 的 _accessibilityFrontMostApplication 为 nil 即在主屏。
+    // 前台有普通 App 时，主屏触发不该抢；只有前台就是 SpringBoard 自己在主屏时才放行。
     Class sb = NSClassFromString(@"SpringBoard");
     id sbApp = (sb && [sb respondsToSelector:@selector(sharedApplication)])
         ? ((id (*)(id, SEL))objc_msgSend)(sb, @selector(sharedApplication)) : nil;
     SEL frontSel = NSSelectorFromString(@"_accessibilityFrontMostApplication");
     if (sbApp && [sbApp respondsToSelector:frontSel]) {
         id front = ((id (*)(id, SEL))objc_msgSend)(sbApp, frontSel);
-        if (front) return YES;
+        NSString *fb = SLFrontBundleId(front);
+        if (fb.length) return ![fb isEqualToString:@"com.apple.springboard"];
     }
     Class ls = NSClassFromString(@"SBLockScreenManager");
     id lsMgr = (ls && [ls respondsToSelector:@selector(sharedInstance)])
