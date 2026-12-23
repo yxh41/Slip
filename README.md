@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.5）
+# 轻窗 Slip（PoC · v0.1.6）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -11,6 +11,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 | 默认形态 | 与场景画布同比例（390:844）居中浮卡 → **内容首帧就绪后**展示 0.45s 再自动吸附**右下角** 156pt 宽挂靠（高 ≈338） |
 | 内容呈现 | App 始终按整屏 390×844 布局，卡片内整屏画布**等比缩放**铺满卡片（完整可见、不裁切、触摸自动对齐） |
 | 加载反馈 | 首批 layer 未到时卡片居中显示转圈 +「正在打开…」，不提前吸到角落变黑卡 |
+| 切 App | 开窗期间保护托管场景保持前台活跃（deactivationReasons=0），打开其他 App 时小窗继续显示原 App 而不是变黑；关窗解除保护 |
 | 操作 | 卡片上方悬浮胶囊：左半拖动条（拖到左下/右下吸附、上滑收起）、右半 `×` 关闭；点胶囊切换 浮卡 ↔ 右下挂靠 |
 
 ## 本版（PoC）范围
@@ -36,6 +37,22 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.6**：修「打开其他 App 后小窗变黑」（v0.1.5 真机日志：20:04:37 `main=1`→`main=0`，
+  Safari 场景被 SpringBoard 降级回收 layer，宿主视图失去背面渲染成黑卡）。
+  - `SLConfig` 新增场景保护：`SLProtectScene/SLClearProtectedScene/SLIsProtectedScene/
+    SLPatchProtectedSceneSettings`（按 FBScene 对象及可选 handle 匹配，互斥保护）。
+  - `Tweak.xm` 借鉴 flyme `SceneLifecycle`：钩 `UIApplicationSceneDeactivationManager`
+    的 `_setDeactivationReasons:onScene:withSettings:reason:` 与 `amendSceneSettings:forScene:`，
+    受保护场景强制 `deactivationReasons=0 / foreground=YES / backgrounded=NO`；
+    钩 `SBDeviceApplicationSceneHandle -_didDestroyScene:` 兜底清理保护并通知 Slip fail-close。
+  - `SLSceneHost`：`activateScene` 先 `SLProtectScene` 再 `SLUpdateSceneSettings`（settings 同时写
+    deactivationReasons=0）；`close` 先解除保护再置背景（允许正常退后台）；
+    LIVE 后 1s 周期 `checkForegroundForGeneration:` 看门狗，发现 `isForeground=NO` 立即重新置前
+    （日志 `前台失守 ⇒ 重新置前`）；新增 `protectedSceneDidDie`。
+  - 诊断日志：`[keeper] 保护 scene=… handle=…`、`[keeper] 拦截降级 reasons=… ⇒ 0`（前 3 次）、
+    `[keeper] 解除保护 scene=…`、`[keeper] 受保护 scene 被销毁`、`[host] 受保护 scene 被销毁`、
+    `[host] 前台失守 ⇒ 重新置前`。
+  - 判据升至 v0.1.6（版本/control、keeper/看门狗日志与源码针、README）。
 - **v0.1.5**：修「layer 变化整套重建 + 冷启动黑卡先吸角」（v0.1.4 真机日志）。
   - 现象：首次冷启动 `命中 scene` 后 0.24s 内连续 12 条 `sceneStack 构造 main=0`；`LIVE`
     后每次 layer 变化（`main=1`→`main=2`）又整体 `removeFromSuperview` 重建宿主视图 6 次；
@@ -93,12 +110,12 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 真机验证清单
 
-1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.5 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
+1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.6 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
 2. 主屏右下角上滑，日志应依次出现 `下角触摸落脚` → `下角上滑命中` →
-   `open` → `launchApplicationWithIdentifier` → `命中 scene` → `settings foreground=1` →
-   （冷启动 App 首批 layer 未到时会有一条 `暂无可渲染 layer，等 KVO/退避重试`，卡片居中显示
-   转圈 +「正在打开…」）→ `sceneStack 构造 main=N`（同一组 layer 只应出现一次）→ `LIVE` →
-   `内容缩放 画布=390x844 → 卡片=… 比例=…` → `已装入 sceneStack` →
+   `open` → `launchApplicationWithIdentifier` → `命中 scene` → `[keeper] 保护 scene=…` →
+   `settings foreground=1` →（冷启动 App 首批 layer 未到时会有一条 `暂无可渲染 layer，等 KVO/退避重试`，
+   卡片居中显示转圈 +「正在打开…」）→ `sceneStack 构造 main=N`（同一组 layer 只应出现一次）→
+   `LIVE` → `内容缩放 画布=390x844 → 卡片=… 比例=…` → `已装入 sceneStack` →
    `形态 居中浮卡` → 0.45s 后 `自动吸附 右下角` → `形态 右下挂靠 可视=156x338 内容比例=0.400`。
    - 连上滑没任何新日志：触摸没进识别器（看是否锁屏/前台非主屏，或其它窗口覆盖）。
    - 有 `落脚` 无 `命中`：看是 `闸门阻塞` 还是 `未达阈值`（后者带 translation/velocity）。
@@ -108,6 +125,11 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 4. 操作胶囊（卡片上方小胶囊）：点一下切 浮卡 ↔ 右下挂靠；按住拖动卡片，松手靠近左下/右下吸附
    （`吸附 左下角/右下角`）、其他位置回浮卡（`松手未靠角 ⇒ 回浮卡`）；胶囊上滑收起；点胶囊
    右侧 `×` 直接关闭（日志 `点关闭按钮` + `close`）。每次切换完成会看到 `形态 … 可视=… 内容比例=…`。
-5. 挂靠态（窗口未关）在左下角再上滑：应出现 `同目标再触发 ⇒ 浮卡居中`。
-6. 若日志停在 `暂无可渲染 layer` 或 `10s 内未拿到可用 FBScene`，说明 iOS 16.5 下该托管路径不通，
+5. **切 App 保持画面**：卡片开着时，从主屏打开另一个 App（例如设置）。日志应出现
+   `[keeper] 拦截降级 reasons=… ⇒ 0`；小窗应继续显示 Safari 实时画面而不是黑卡；
+   若出现 `[host] 前台失守 ⇒ 重新置前` 说明看门狗兜底生效。
+   关闭小窗后日志应有 `[keeper] 解除保护 scene=…` + `settings foreground=0`，原 App 正常退后台。
+   若看到 `受保护 scene 被销毁`，卡片会 fail-close（不保留黑卡），把日志发来。
+6. 挂靠态（窗口未关）在左下角再上滑：应出现 `同目标再触发 ⇒ 浮卡居中`。
+7. 若日志停在 `暂无可渲染 layer` 或 `10s 内未拿到可用 FBScene`，说明 iOS 16.5 下该托管路径不通，
    先停，不堆功能掩盖。

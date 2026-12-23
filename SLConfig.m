@@ -133,6 +133,106 @@ NSString *SLHostedBundleId(void) {
     return v;
 }
 
+#pragma mark - v0.1.6 托管场景保护
+
+static id sSLProtectedScene = nil;
+static id sSLProtectedSceneHandle = nil;
+static int sSLProtectedVetoLogs = 0;
+static pthread_mutex_t sSLProtectLock = PTHREAD_MUTEX_INITIALIZER;
+
+/// 只在方法返回类型确实是对象（编码以 '@' 开头）时才调用，避免把私有方法返回值误当对象持有。
+static id SLObjectReturningValue(id obj, SEL sel) {
+    if (!obj || !sel || ![obj respondsToSelector:sel]) return nil;
+    Method m = class_getInstanceMethod(object_getClass(obj), sel);
+    if (!m) return nil;
+    const char *types = method_getTypeEncoding(m);
+    if (!types || types[0] != '@') return nil;
+    @try {
+        id v = ((id (*)(id, SEL))objc_msgSend)(obj, sel);
+        return [v isKindOfClass:[NSObject class]] ? v : nil;
+    } @catch (NSException *e) {
+        return nil;
+    }
+}
+
+static NSString *SLSceneBrief(id scene) {
+    if (!scene) return @"nil";
+    id v = SLObjectReturningValue(scene, NSSelectorFromString(@"identifier"));
+    if ([v isKindOfClass:[NSString class]] && [(NSString *)v length] > 0) return (NSString *)v;
+    return NSStringFromClass([scene class]);
+}
+
+void SLProtectScene(id scene) {
+    if (!scene) return;
+    id handle = nil;
+    for (NSString *nm in @[ @"sceneHandle", @"handle", @"_handle" ]) {
+        handle = SLObjectReturningValue(scene, NSSelectorFromString(nm));
+        if (handle) break;
+    }
+    pthread_mutex_lock(&sSLProtectLock);
+    sSLProtectedScene = scene;
+    sSLProtectedSceneHandle = handle;
+    sSLProtectedVetoLogs = 0;
+    pthread_mutex_unlock(&sSLProtectLock);
+    SLLog(@"[keeper] 保护 scene=%@ handle=%@", SLSceneBrief(scene),
+          handle ? NSStringFromClass([handle class]) : @"无");
+}
+
+void SLClearProtectedScene(id sceneOrNil) {
+    pthread_mutex_lock(&sSLProtectLock);
+    id scene = sSLProtectedScene;
+    id handle = sSLProtectedSceneHandle;
+    if (sceneOrNil && sceneOrNil != scene && (!handle || sceneOrNil != handle)) {
+        pthread_mutex_unlock(&sSLProtectLock);
+        return;
+    }
+    sSLProtectedScene = nil;
+    sSLProtectedSceneHandle = nil;
+    pthread_mutex_unlock(&sSLProtectLock);
+    if (scene) SLLog(@"[keeper] 解除保护 scene=%@", SLSceneBrief(scene));
+}
+
+BOOL SLIsProtectedScene(id object) {
+    if (!object) return NO;
+    pthread_mutex_lock(&sSLProtectLock);
+    BOOL match = (object == sSLProtectedScene) ||
+                 (sSLProtectedSceneHandle && object == sSLProtectedSceneHandle);
+    pthread_mutex_unlock(&sSLProtectLock);
+    return match;
+}
+
+id SLProtectedScene(void) {
+    pthread_mutex_lock(&sSLProtectLock);
+    id scene = sSLProtectedScene;
+    pthread_mutex_unlock(&sSLProtectLock);
+    return scene;
+}
+
+/// 强制受保护场景保持「前台、非后台、零降级原因」。
+/// 这也是 flyme-multitasking-ios 在 UIApplicationSceneDeactivationManager 钩子里用的同一组字段。
+void SLPatchProtectedSceneSettings(id settings) {
+    if (!settings) return;
+    @try {
+        SEL reasonsSel = NSSelectorFromString(@"setDeactivationReasons:");
+        if ([settings respondsToSelector:reasonsSel]) {
+            ((void (*)(id, SEL, unsigned long long))objc_msgSend)(settings, reasonsSel, 0);
+        }
+        if ([settings respondsToSelector:@selector(setForeground:)]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(settings, @selector(setForeground:), YES);
+        }
+        if ([settings respondsToSelector:@selector(setBackgrounded:)]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(settings, @selector(setBackgrounded:), NO);
+        }
+    } @catch (NSException *e) {}
+}
+
+void SLLogProtectedVeto(unsigned long long reasons) {
+    pthread_mutex_lock(&sSLProtectLock);
+    int n = sSLProtectedVetoLogs++;
+    pthread_mutex_unlock(&sSLProtectLock);
+    if (n < 3) SLLog(@"[keeper] 拦截降级 reasons=%llu ⇒ 0", reasons);
+}
+
 /// 取对象的 bundleIdentifier / displayIdentifier。
 /// 🔴 v0.1.1：主屏上 `-_accessibilityFrontMostApplication` 返回的是 **SpringBoard 自己**
 ///    （bundleID = com.apple.springboard），不是 nil ⇒ 必须比 bundleID，

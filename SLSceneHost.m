@@ -103,6 +103,11 @@ static void SLUpdateSceneSettings(FBScene *scene, BOOL foreground) {
                 id dc = ((id (*)(id, SEL))objc_msgSend)(UIScreen.mainScreen, dcSel);
                 if (dc && [s respondsToSelector:@selector(setDisplayConfiguration:)]) [s setDisplayConfiguration:dc];
             }
+            // v0.1.6：保持受保护场景零降级原因，打开其他 App 时 layer 不被回收。
+            SEL drSel = NSSelectorFromString(@"setDeactivationReasons:");
+            if ([s respondsToSelector:drSel]) {
+                ((void (*)(id, SEL, unsigned long long))objc_msgSend)(s, drSel, 0);
+            }
         }
         if ([s respondsToSelector:@selector(setForeground:)]) [s setForeground:foreground];
         if ([s respondsToSelector:@selector(setBackgrounded:)]) [s setBackgrounded:!foreground];
@@ -278,6 +283,7 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
     _state = SLHostStateReleasing;
     SLLog(@"[host] close gen=%lu scene=%@", (unsigned long)gen, _scene ? [_scene identifier] : @"nil");
     [self stopObservingLayers];
+    SLClearProtectedScene(nil);
 
     FBScene *scene = _scene;
     FBSceneHostManager *hm = _hostManager;
@@ -325,12 +331,75 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
     BOOL first = (_state != SLHostStateLive);
     _state = SLHostStateLive;
     _publishedGeneration = gen;
-    if (first) SLLog(@"[host] LIVE gen=%lu bundle=%@", (unsigned long)gen, _activeBundleId);
+    if (first) {
+        SLLog(@"[host] LIVE gen=%lu bundle=%@", (unsigned long)gen, _activeBundleId);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [self checkForegroundForGeneration:gen];
+        });
+    }
     id<SLSceneHostDelegate> d = self.delegate;
     if ([d respondsToSelector:@selector(sceneHost:didPublishSceneStack:keyboardStack:bundleId:generation:)]) {
         [d sceneHost:self didPublishSceneStack:stack keyboardStack:keyboardStack
             bundleId:_activeBundleId generation:gen];
     }
+}
+
+/// v0.1.6 前台看门狗：若托管场景被外部改回背景，立刻重新置前（layer 被回收前兜底）。
+- (void)checkForegroundForGeneration:(NSUInteger)gen {
+    if (gen != _generation || _state != SLHostStateLive || !_scene) return;
+    FBScene *scene = _scene;
+    BOOL foreground = YES;
+    @try {
+        if ([scene respondsToSelector:@selector(settings)]) {
+            id st = [scene settings];
+            SEL fgSel = NSSelectorFromString(@"isForeground");
+            if ([st respondsToSelector:fgSel]) foreground = ((BOOL (*)(id, SEL))objc_msgSend)(st, fgSel);
+        }
+    } @catch (NSException *e) {}
+    if (!foreground) {
+        SLLog(@"[host] 前台失守 ⇒ 重新置前 gen=%lu", (unsigned long)gen);
+        SLProtectScene(scene);
+        SLUpdateSceneSettings(scene, YES);
+        SEL actSel = NSSelectorFromString(@"activate");
+        if ([scene respondsToSelector:actSel]) {
+            @try { ((void (*)(id, SEL))objc_msgSend)(scene, actSel); } @catch (NSException *e) {}
+        }
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [self checkForegroundForGeneration:gen];
+    });
+}
+
+/// v0.1.6：受保护场景仍被系统销毁（例如 App 崩溃/被强杀）时，清干净并通知窗口关闭，避免留黑卡。
+- (void)protectedSceneDidDie {
+    if (_state == SLHostStateIdle || _state == SLHostStateReleasing) return;
+    NSUInteger gen = _generation;
+    NSString *bundleId = [_activeBundleId copy];
+    SLLog(@"[host] 受保护 scene 被销毁 gen=%lu bundle=%@", (unsigned long)gen, bundleId ?: @"nil");
+    FBSceneHostManager *hm = _hostManager;
+    _state = SLHostStateIdle;
+    _scene = nil;
+    _hostManager = nil;
+    _fallbackHostView = nil;
+    _activeBundleId = nil;
+    _lastLayerSignature = nil;
+    _settingsApplied = NO;
+    _hostingEnabled = NO;
+    _layerWaitSeq = 0;
+    [self stopObservingLayers];
+    SLClearProtectedScene(nil);
+    if (hm && [hm respondsToSelector:@selector(disableHostingForRequester:)]) {
+        @try { [hm disableHostingForRequester:SLRequester]; } @catch (NSException *e) {}
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (gen != _generation) return;
+        id<SLSceneHostDelegate> d = self.delegate;
+        if ([d respondsToSelector:@selector(sceneHost:didFailBundleId:reason:generation:)]) {
+            [d sceneHost:self didFailBundleId:bundleId reason:@"受保护 scene 被系统销毁" generation:gen];
+        }
+    });
 }
 
 /// 当前 layer 组的身份签名：层数 + 每层对象地址 / 是否键盘 / 是否有 externalSceneID。
@@ -402,6 +471,8 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
     // 旧版无 layer 时每 0.25s 再进 activateScene，反复 updateSettings + enableHosting + 重装 KVO：
     // 冷启动 4s 内刷 13 轮、日志全是 main=0，还可能跟 App 首批 layer 提交打架。
     if (!_settingsApplied) {
+        // v0.1.6：开窗即保护托管场景，避免打开其他 App 时被 SpringBoard 降级丢 layer 变黑。
+        SLProtectScene(scene);
         SLUpdateSceneSettings(scene, YES);
         _settingsApplied = YES;
     }

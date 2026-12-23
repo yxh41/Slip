@@ -5,7 +5,7 @@
 extern "C" {
 #endif
 
-#define SL_VERSION "0.1.5"
+#define SL_VERSION "0.1.6"
 
 /// 外部唤起通知名（可在越狱终端 `notifyutil -p com.yxh41.slip.open` 触发）
 #define SL_OPEN_NOTIFICATION "com.yxh41.slip.open"
@@ -38,6 +38,17 @@ BOOL SLInteractionBlocked(void);
 /// 🔴 开窗后托管 App 会被带到前台，闸门必须放行它，否则打开一次后触发层永久失效。
 void SLSetHostedBundleId(NSString *bid);
 NSString *SLHostedBundleId(void);
+
+/// v0.1.6 场景保护：Slip 开窗期间保持托管 App 的 FBScene 为前台活跃，
+/// 用户打开其他 App 时不让 SpringBoard 把它降级/回收 layer（否则小窗直接变黑）。
+/// Tweak 里的 UIApplicationSceneDeactivationManager 钩子会调用 SLIsProtectedScene /
+/// SLPatchProtectedSceneSettings；场景销毁时由 SBDeviceApplicationSceneHandle 钩子清理。
+void SLProtectScene(id scene);
+void SLClearProtectedScene(id sceneOrNil);
+BOOL SLIsProtectedScene(id object);
+id SLProtectedScene(void);
+void SLPatchProtectedSceneSettings(id settings);
+void SLLogProtectedVeto(unsigned long long reasons);
 
 #ifdef __cplusplus
 }

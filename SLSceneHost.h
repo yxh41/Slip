@@ -23,4 +23,6 @@
 @property (nonatomic, readonly) NSUInteger generation;
 - (void)openBundleId:(NSString *)bundleId;
 - (void)close;
+/// v0.1.6：钩子发现受保护 FBScene 被系统销毁时调用；清理并让窗口 fail-close，避免留黑卡。
+- (void)protectedSceneDidDie;
 @end

@@ -3,6 +3,7 @@
 #import <UIKit/UIKit.h>
 #import <notify.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 
 #import "SLConfig.h"
 #import "SLWindow.h"
@@ -45,6 +46,49 @@ static SLTriggerView *SLEnsureTriggerOnView(UIView *hostView) {
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     SLEnsureTriggerOnView(self.view);
+}
+
+%end
+
+// v0.1.6 场景保护：用户打开其他 App 时 SpringBoard 会把托管 App 的场景降级/回收 layer，
+// 小窗随即变黑。借鉴 flyme-multitasking-ios 的 SceneLifecycle 做法：在降级管理器里
+// 对受保护场景强制 deactivationReasons=0 / foreground=YES / backgrounded=NO。
+%hook UIApplicationSceneDeactivationManager
+
+- (void)_setDeactivationReasons:(unsigned long long)reasons
+                        onScene:(id)scene
+                   withSettings:(id)settings
+                         reason:(id)reason {
+    if (SLIsProtectedScene(scene)) {
+        if (reasons != 0) SLLogProtectedVeto(reasons);
+        SLPatchProtectedSceneSettings(settings);
+        %orig(0, scene, settings, reason);
+        return;
+    }
+    %orig;
+}
+
+- (void)amendSceneSettings:(id)settings forScene:(id)scene {
+    %orig;
+    if (SLIsProtectedScene(scene)) {
+        SLPatchProtectedSceneSettings(settings);
+    }
+}
+
+%end
+
+// 受保护场景若仍被销毁（App 崩溃/被强杀），清理保护并通知 Slip 关闭窗口，避免留黑卡。
+%hook SBDeviceApplicationSceneHandle
+
+- (void)_didDestroyScene:(id)scene {
+    BOOL wasProtected = SLIsProtectedScene(scene) || SLIsProtectedScene(self);
+    %orig;
+    if (wasProtected) {
+        SLLog(@"[keeper] 受保护 scene 被销毁");
+        SLClearProtectedScene(scene);
+        SLClearProtectedScene(self);
+        [[SLSceneHost shared] protectedSceneDidDie];
+    }
 }
 
 %end
