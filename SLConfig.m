@@ -109,14 +109,16 @@ CGFloat SLTriggerZoneHeight(void) {
 BOOL SLInteractionBlocked(void) {
     // 前台有普通 App 时，主屏触发不该抢；SpringBoard 的 _accessibilityFrontMostApplication 为 nil 即在主屏。
     Class sb = NSClassFromString(@"SpringBoard");
-    id sbApp = [sb respondsToSelector:@selector(sharedApplication)] ? [sb sharedApplication] : nil;
+    id sbApp = (sb && [sb respondsToSelector:@selector(sharedApplication)])
+        ? ((id (*)(id, SEL))objc_msgSend)(sb, @selector(sharedApplication)) : nil;
     SEL frontSel = NSSelectorFromString(@"_accessibilityFrontMostApplication");
     if (sbApp && [sbApp respondsToSelector:frontSel]) {
         id front = ((id (*)(id, SEL))objc_msgSend)(sbApp, frontSel);
         if (front) return YES;
     }
     Class ls = NSClassFromString(@"SBLockScreenManager");
-    id lsMgr = [ls respondsToSelector:@selector(sharedInstance)] ? [ls sharedInstance] : nil;
+    id lsMgr = (ls && [ls respondsToSelector:@selector(sharedInstance)])
+        ? ((id (*)(id, SEL))objc_msgSend)(ls, @selector(sharedInstance)) : nil;
     SEL visSel = NSSelectorFromString(@"isLockScreenVisible");
     if (lsMgr && [lsMgr respondsToSelector:visSel]) {
         BOOL vis = ((BOOL (*)(id, SEL))objc_msgSend)(lsMgr, visSel);

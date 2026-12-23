@@ -33,7 +33,8 @@ static BOOL SLLaunchTarget(NSString *bundleId) {
         }
     }
     Class ws = NSClassFromString(@"LSApplicationWorkspace");
-    id space = [ws respondsToSelector:@selector(defaultWorkspace)] ? [ws defaultWorkspace] : nil;
+    id space = (ws && [ws respondsToSelector:@selector(defaultWorkspace)])
+        ? ((id (*)(id, SEL))objc_msgSend)(ws, @selector(defaultWorkspace)) : nil;
     SEL openSel = NSSelectorFromString(@"openApplicationWithBundleID:");
     if (space && [space respondsToSelector:openSel]) {
         @try {
@@ -49,7 +50,8 @@ static BOOL SLLaunchTarget(NSString *bundleId) {
 static FBScene *SLFindScene(NSString *bundleId) {
     if (bundleId.length == 0) return nil;
     Class mgrCls = NSClassFromString(@"FBSceneManager");
-    id mgr = [mgrCls respondsToSelector:@selector(sharedInstance)] ? [mgrCls sharedInstance] : nil;
+    id mgr = (mgrCls && [mgrCls respondsToSelector:@selector(sharedInstance)])
+        ? ((id (*)(id, SEL))objc_msgSend)(mgrCls, @selector(sharedInstance)) : nil;
     __block FBScene *best = nil;
     __block NSInteger bestScore = NSIntegerMin;
     if (mgr && [mgr respondsToSelector:@selector(enumerateScenesWithBlock:)]) {
@@ -72,7 +74,8 @@ static FBScene *SLFindScene(NSString *bundleId) {
     if (best) return best;
 
     Class ac = NSClassFromString(@"SBApplicationController");
-    id ctrl = [ac respondsToSelector:@selector(sharedInstance)] ? [ac sharedInstance] : nil;
+    id ctrl = (ac && [ac respondsToSelector:@selector(sharedInstance)])
+        ? ((id (*)(id, SEL))objc_msgSend)(ac, @selector(sharedInstance)) : nil;
     SEL appSel = NSSelectorFromString(@"applicationWithBundleIdentifier:");
     if (ctrl && [ctrl respondsToSelector:appSel]) {
         @try {
