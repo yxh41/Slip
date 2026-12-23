@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.3）
+# 轻窗 Slip（PoC · v0.1.4）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -8,7 +8,9 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 |---|---|
 | 唤出 | 屏幕**左下角 / 右下角** 64×80pt 区域内上滑；或 `notify_post("com.yxh41.slip.open")` |
 | 窗口数量 | 同时只开一个（新开先关旧） |
-| 默认形态 | 9:16 居中浮卡 → 0.45s 后自动吸附**右下角** 156pt 宽挂靠 |
+| 默认形态 | 与场景画布同比例（390:844）居中浮卡 → 0.45s 后自动吸附**右下角** 156pt 宽挂靠（高 ≈338） |
+| 内容呈现 | App 始终按整屏 390×844 布局，卡片内整屏画布**等比缩放**铺满卡片（完整可见、不裁切、触摸自动对齐） |
+| 操作 | 卡片上方悬浮胶囊：左半拖动条（拖到左下/右下吸附、上滑收起）、右半 `×` 关闭；点胶囊切换 浮卡 ↔ 右下挂靠 |
 
 ## 本版（PoC）范围
 
@@ -16,13 +18,13 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 - 目标 App 默认 `com.apple.mobilesafari`；改目标写纯文本 bundleID 到
   `/var/jb/var/mobile/Library/Preferences/com.yxh41.slip.target`（无引号、可无换行）。
-- 挂靠态点顶部 grabber 恢复居中浮卡；拖 grabber 到左/右下角吸附；grabber 上滑关闭。
+- 操作胶囊浮在卡片上方 8pt 处（不遮挡 App 内容）：点按切换浮卡/挂靠、拖动移动与吸附、上滑关闭、点 `×` 直接关闭。
 - 卡片外区域完全穿透（自定义窗口铺满屏，但 `hitTest:` 只认卡片矩形）。
 - 诊断日志：`/var/jb/var/mobile/Library/Preferences/Slip-Diagnostic.log`（512KB 滚动截断）。
 
 ## 明确不做（后续版本）
 
-选择器与收藏、收纳条、全屏交还、键盘视口事务、QuickPanel 联动动作、设置页、双窗口、自由缩放。
+选择器与收藏、收纳条、全屏交还、键盘视口事务、QuickPanel 联动动作、设置页、双窗口、自由缩放、卡片内按小窗宽度重新布局的 App 适配。
 
 ## 私有 API 纪律
 
@@ -49,6 +51,22 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
     （`cancelsTouchesInView=NO`、`delaysTouchesEnded=NO`、允许同时识别），
     触发区 64×80pt，    `Changed` 阶段满足 `t.y<-48 && v.y<-120` 或 `t.y<-72` 即命中；
     并补 `下角触摸落脚` / `闸门阻塞` / `未达阈值` 诊断日志（没到落脚=触摸没进识别器；到落脚没命中=看后两行）。
+- **v0.1.4**：修「小窗内容不按小窗来、不好操作」（v0.1.3 真机反馈）。
+  - 根因一（内容不随小窗）：`SLWindow` 把 `sceneStack` 直接 `stack.frame = container.bounds`
+    （卡片 156×338）并把宿主视图压进卡片，但 App 场景仍是 390×844 整屏逻辑 ⇒ 画面按整屏尺寸
+    错位/被裁，看起来「内容不按小窗」；点按坐标同样对不上，操作发飘。
+    改为卡片内保留整屏逻辑画布 `sceneContainer.bounds = 390×844`，由 `SLCardView` 对画布做
+    等比 transform（浮卡约 0.72、挂靠 0.40），整屏内容完整缩放铺满卡片，触摸经 UIKit 变换自动映射。
+  - 根因二（卡片比例）：旧卡片硬按 9:16，场景是 390:844，比例不一致必然裁切/留黑边。
+    浮卡与挂靠卡片改为与画布同比例（挂靠 156×338），内容零裁切零黑边。
+  - 根因三（不好操作）：旧 44pt grabber 盖在卡片顶部 44pt，缩放后相当于盖住 App 顶部
+    一百多逻辑点（Safari 地址栏点不到）；关闭只能靠上滑识别。
+    改为卡片**上方**悬浮操作胶囊（88×30，host 92×44，8pt 间隙，不遮内容）：左拖动条、
+    右 `×` 关闭按钮；点胶囊切 浮卡 ↔ 右下挂靠；拖到左下/右下吸附、上滑收起保留。
+  - 卡片进出场/挂靠切换改为对 `center + transform` 做弹簧动画，操作胶囊同步跟随动画。
+  - 诊断新增：`[window] 内容缩放 画布=390x844 → 卡片=… 比例=…`、`[window] 点按胶囊 …`、
+    `[window] 点关闭按钮`。
+  - 判据升至 v0.1.4（内容缩放日志/关闭按钮/拖拽胶囊/画布同比例/旧 9:16 计算已撤/旧 grabber 已撤）。
 - **v0.1.3**：修冷启动空窗（v0.1.2 日志：首次打开 4s 一直 `sceneStack 构造 main=0`、没到 `LIVE`，
   用户拖了下卡片就关了；二次打开 0.5s 即 `LIVE`）。
   旧 `activateScene` 在无 layer 时每 0.25s 重入，每次都 `updateSettings:foreground` +
@@ -59,16 +77,18 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 真机验证清单
 
-1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.3 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
+1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.4 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
 2. 主屏右下角上滑，日志应依次出现 `下角触摸落脚` → `下角上滑命中` →
    `open` → `launchApplicationWithIdentifier` → `命中 scene` → `settings foreground=1` →
    （冷启动 App 首批 layer 未到时会有一条 `暂无可渲染 layer，等 KVO/退避重试`）→
-   `sceneStack 构造 main=N` → `LIVE` → `已装入 sceneStack`。
+   `sceneStack 构造 main=N` → `LIVE` → `内容缩放 画布=390x844 → 卡片=… 比例=…` → `已装入 sceneStack`。
    - 连上滑没任何新日志：触摸没进识别器（看是否锁屏/前台非主屏，或其它窗口覆盖）。
    - 有 `落脚` 无 `命中`：看是 `闸门阻塞` 还是 `未达阈值`（后者带 translation/velocity）。
    - 冷启动首次打开 Safari 可能要等几秒才有 layer，`LIVE` 前卡片是空白的，属正常等待，别急着关。
-3. 观察右下角 156pt 卡片是否显示 Safari 实时画面、能否滚动/点击。
-4. 点顶部 grabber 恢复居中；上滑 grabber 收起，日志出现 `close`。
+3. 观察卡片里是否是**整屏 Safari 缩小后的完整画面**（顶部地址栏、底部工具栏都在卡片内，
+   不裁切不黑边），在卡片里点地址栏/按钮/滚动是否与所见对得上。
+4. 操作胶囊（卡片上方小胶囊）：点一下切 浮卡 ↔ 右下挂靠；按住拖动卡片，松手靠近左下/右下吸附、
+   其他位置回浮卡；胶囊上滑收起；点胶囊右侧 `×` 直接关闭（日志 `点关闭按钮` + `close`）。
 5. 挂靠态（窗口未关）在左下角再上滑：应出现 `同目标再触发 ⇒ 浮卡居中`。
 6. 若日志停在 `暂无可渲染 layer` 或 `10s 内未拿到可用 FBScene`，说明 iOS 16.5 下该托管路径不通，
    先停，不堆功能掩盖。

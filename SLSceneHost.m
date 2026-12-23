@@ -14,11 +14,9 @@ typedef NS_ENUM(NSInteger, SLHostState) {
 };
 
 static CGRect SLCanonicalSceneFrame(void) {
-    CGSize s = UIScreen.mainScreen.bounds.size;
-    CGFloat w = MIN(s.width, s.height);
-    CGFloat h = MAX(s.width, s.height);
-    if (w < 1 || h < 1) { w = 390; h = 844; }
-    return CGRectMake(0, 0, w, h);
+    // 画布尺寸与 SLConfig 的 SLSceneCanvasSize() 单一来源：App 始终按整屏布局。
+    CGSize c = SLSceneCanvasSize();
+    return CGRectMake(0, 0, c.width, c.height);
 }
 
 static BOOL SLLaunchTarget(NSString *bundleId) {

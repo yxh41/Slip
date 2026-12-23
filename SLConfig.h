@@ -5,7 +5,7 @@
 extern "C" {
 #endif
 
-#define SL_VERSION "0.1.3"
+#define SL_VERSION "0.1.4"
 
 /// 外部唤起通知名（可在越狱终端 `notifyutil -p com.yxh41.slip.open` 触发）
 #define SL_OPEN_NOTIFICATION "com.yxh41.slip.open"
@@ -18,9 +18,13 @@ void SLLog(NSString *fmt, ...);
 /// 未配置时默认 Safari。写目标时只写这一行 bundleID，不带引号与换行也行。
 NSString *SLTargetBundleId(void);
 
-/// 9:16 居中浮卡尺寸（按当前窗口场景计算）
+/// 场景逻辑画布尺寸：App 始终按整屏（竖屏 390x844）布局并渲染，
+/// 卡片只是等比缩放呈现面（v0.1.4：内容随小窗整体缩放，不再裁切错位）。
+CGSize SLSceneCanvasSize(void);
+
+/// 居中浮卡尺寸（与画布同比例，按当前窗口场景计算）
 CGSize SLCardFloatSize(void);
-/// 挂靠态宽度（右下角，高按 9:16 推）
+/// 挂靠态宽度（右下角，高按画布比例推）
 CGFloat SLDockedWidth(void);
 
 /// 左右下角触发区尺寸

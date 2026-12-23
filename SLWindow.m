@@ -2,6 +2,7 @@
 #import "SLConfig.h"
 #import "SLSceneHost.h"
 #import <QuartzCore/QuartzCore.h>
+#import <math.h>
 #import <objc/runtime.h>
 
 typedef NS_ENUM(NSInteger, SLWindowState) {
@@ -10,16 +11,28 @@ typedef NS_ENUM(NSInteger, SLWindowState) {
     SLWindowStateDockedLeft,
 };
 
+// 悬浮操作胶囊（在卡片上方，不遮挡 App 内容）：左半拖动条、右半关闭按钮。
+static const CGFloat SLHandleHostWidth = 92.0;
+static const CGFloat SLHandleHostHeight = 44.0;
+static const CGFloat SLHandleGap = 8.0;
+
+#pragma mark - 卡片（整屏画布等比缩放呈现面）
+
+/// 🔴 v0.1.4：旧版把 sceneStack 直接塞进卡片 bounds（156x338），宿主视图被压扁/裁切，
+/// 内容与可见窗口对不上、点按坐标也错位 ⇒ 「内容不按小窗来、不好操作」。
+/// 现在卡片内保留一块与场景同尺寸（390x844）的逻辑画布，App 按整屏布局；
+/// 画布整体等比缩放到卡片（float ~0.72、dock ~0.40），内容完整可见，
+/// 触摸坐标经 UIKit 变换自动映射回逻辑坐标。
 @interface SLCardView : UIView
 @property (nonatomic, strong) UIView *sceneContainer;
-@property (nonatomic, strong) UIView *grabber;
+- (instancetype)initWithFrame:(CGRect)frame canvasSize:(CGSize)canvasSize;
 @end
 
 @implementation SLCardView
-- (instancetype)initWithFrame:(CGRect)frame {
+- (instancetype)initWithFrame:(CGRect)frame canvasSize:(CGSize)canvasSize {
     self = [super initWithFrame:frame];
     if (self) {
-        self.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.92];
+        self.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.98];
         self.layer.cornerRadius = 24.0;
         self.layer.cornerCurve = kCACornerCurveContinuous;
         self.layer.borderWidth = 0.5;
@@ -30,36 +43,104 @@ typedef NS_ENUM(NSInteger, SLWindowState) {
         self.layer.shadowOffset = CGSizeMake(0, 6);
         self.clipsToBounds = YES;
 
-        _sceneContainer = [[UIView alloc] initWithFrame:self.bounds];
-        _sceneContainer.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        _sceneContainer = [[UIView alloc] initWithFrame:(CGRect){ CGPointZero, canvasSize }];
+        _sceneContainer.backgroundColor = [UIColor blackColor];
         _sceneContainer.clipsToBounds = YES;
         [self addSubview:_sceneContainer];
-
-        // 44pt 热区，视觉只有 4pt 细条，不挡 App 内容
-        _grabber = [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.bounds.size.width, 44.0)];
-        _grabber.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-        _grabber.backgroundColor = [UIColor clearColor];
-        _grabber.userInteractionEnabled = YES;
-        UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(0, 14, 36, 4)];
-        bar.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
-        bar.layer.cornerRadius = 2.0;
-        bar.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.65];
-        [_grabber addSubview:bar];
-        [self addSubview:_grabber];
+        [self layoutCanvas];
     }
     return self;
 }
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    [self layoutCanvas];
+}
+
+- (void)layoutCanvas {
+    if (!_sceneContainer) return;
+    CGSize canvas = _sceneContainer.bounds.size;
+    CGSize card = self.bounds.size;
+    if (canvas.width < 1.0 || canvas.height < 1.0 || card.width < 1.0 || card.height < 1.0) return;
+    _sceneContainer.transform = CGAffineTransformIdentity;
+    _sceneContainer.center = CGPointMake(card.width / 2.0, card.height / 2.0);
+    _sceneContainer.transform = CGAffineTransformMakeScale(card.width / canvas.width,
+                                                           card.height / canvas.height);
+}
 @end
+
+#pragma mark - 悬浮操作胶囊
+
+@interface SLGrabberView : UIView
+@property (nonatomic, strong) UIView *capsule;
+@property (nonatomic, strong) UIView *pill;
+@property (nonatomic, strong) UIButton *closeButton;
+@end
+
+@implementation SLGrabberView
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.backgroundColor = [UIColor clearColor];
+        self.userInteractionEnabled = YES;
+
+        _capsule = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 88, 30)];
+        _capsule.backgroundColor = [UIColor colorWithWhite:0.06 alpha:0.78];
+        _capsule.layer.cornerRadius = 15.0;
+        _capsule.layer.borderWidth = 0.5;
+        _capsule.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
+        _capsule.userInteractionEnabled = YES;   // 关闭按钮需要收触摸；父级 host 的 pan 照样能识别胶囊内滑动
+        [self addSubview:_capsule];
+
+        _pill = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 28, 4)];
+        _pill.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.75];
+        _pill.layer.cornerRadius = 2.0;
+        _pill.userInteractionEnabled = NO;
+        [_capsule addSubview:_pill];
+
+        _closeButton = [UIButton buttonWithType:UIButtonTypeCustom];
+        _closeButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
+        _closeButton.layer.cornerRadius = 13.0;
+        _closeButton.tintColor = [UIColor colorWithWhite:1.0 alpha:0.90];
+        UIImageSymbolConfiguration *cfg =
+            [UIImageSymbolConfiguration configurationWithPointSize:10.0 weight:UIImageSymbolWeightBold];
+        UIImage *xmark = [UIImage systemImageNamed:@"xmark" withConfiguration:cfg];
+        if (xmark) {
+            [_closeButton setImage:xmark forState:UIControlStateNormal];
+        } else {
+            // 无 SF Symbol 时退回字符 ×，保证关闭入口始终可见可点
+            [_closeButton setTitle:@"×" forState:UIControlStateNormal];
+            _closeButton.titleLabel.font = [UIFont boldSystemFontOfSize:16.0];
+            [_closeButton setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.90] forState:UIControlStateNormal];
+        }
+        [_capsule addSubview:_closeButton];
+    }
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGSize s = self.bounds.size;
+    const CGFloat cw = 88.0, ch = 30.0;
+    _capsule.frame = CGRectMake(round((s.width - cw) / 2.0), s.height - ch, cw, ch);
+    _pill.center = CGPointMake(28.0, ch / 2.0);
+    _closeButton.frame = CGRectMake(cw - 38.0, (ch - 26.0) / 2.0, 26.0, 26.0);
+}
+@end
+
+#pragma mark - SLWindow
 
 @implementation SLWindow {
     SLCardView *_card;
+    SLGrabberView *_grabberHost;
     SLWindowState _state;
     NSString *_bundleId;
     BOOL _open;
     BOOL _closing;
-    CGPoint _dragStartCenter;
-    CGRect _dragStartFrame;
     BOOL _autoDockScheduled;
+    BOOL _loggedContentScale;
+    CGPoint _dragStartCenter;
+    CGSize _dragVisualSize;
 }
 
 + (instancetype)shared {
@@ -90,42 +171,88 @@ typedef NS_ENUM(NSInteger, SLWindowState) {
         vc.view.backgroundColor = [UIColor clearColor];
         self.rootViewController = vc;
 
-        _card = [[SLCardView alloc] initWithFrame:[self floatFrame]];
+        CGSize canvas = SLSceneCanvasSize();
+        CGSize floatSize = SLCardFloatSize();
+        _card = [[SLCardView alloc] initWithFrame:(CGRect){ CGPointZero, floatSize } canvasSize:canvas];
+        _card.center = CGPointMake(self.bounds.size.width / 2.0, self.bounds.size.height / 2.0);
         [vc.view addSubview:_card];
 
-        UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleGrabberPan:)];
-        [_card.grabber addGestureRecognizer:pan];
-        UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleGrabberTap:)];
+        // 操作胶囊挂在卡片上方（root view 里独立于卡片缩放），不遮挡 App 内容区。
+        _grabberHost = [[SLGrabberView alloc] initWithFrame:CGRectZero];
+        [vc.view addSubview:_grabberHost];
+
+        UIPanGestureRecognizer *pan =
+            [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleGrabberPan:)];
+        [_grabberHost addGestureRecognizer:pan];
+        UITapGestureRecognizer *tap =
+            [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleGrabberTap:)];
         [tap requireGestureRecognizerToFail:pan];
-        [_card.grabber addGestureRecognizer:tap];
+        [_grabberHost addGestureRecognizer:tap];
+        [_grabberHost.closeButton addTarget:self
+                                     action:@selector(handleCloseTap:)
+                           forControlEvents:UIControlEventTouchUpInside];
     }
     return self;
 }
 
-// 窗口铺满整屏但只在卡片矩形内认领触摸，其余区域完全穿透给 SpringBoard / 其他 App。
+#pragma mark - 视觉几何
+
+/// 卡片在 root view 坐标里的实际可视矩形（卡片本身只做等比 transform，bounds 恒为浮卡逻辑尺寸）。
+- (CGRect)visualCardFrame {
+    CGSize b = _card.bounds.size;
+    CGFloat sx = hypot(_card.transform.a, _card.transform.c);
+    CGFloat sy = hypot(_card.transform.b, _card.transform.d);
+    if (sx < 0.01) sx = 1.0;
+    if (sy < 0.01) sy = 1.0;
+    CGSize v = CGSizeMake(b.width * sx, b.height * sy);
+    CGPoint c = _card.center;
+    return CGRectMake(c.x - v.width / 2.0, c.y - v.height / 2.0, v.width, v.height);
+}
+
+- (CGRect)handleHostFrameForCardFrame:(CGRect)cf {
+    return CGRectMake(round(CGRectGetMidX(cf) - SLHandleHostWidth / 2.0),
+                      round(CGRectGetMinY(cf) - SLHandleHostHeight - SLHandleGap),
+                      SLHandleHostWidth, SLHandleHostHeight);
+}
+
+// 窗口铺满整屏但只在卡片矩形与上方操作胶囊内认领触摸，其余区域完全穿透给 SpringBoard / 其他 App。
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     if (self.hidden || !self.userInteractionEnabled) return nil;
     CGPoint local = [self convertPoint:point toView:self.rootViewController.view];
-    if (!CGRectContainsPoint(_card.frame, local)) return nil;
+    CGRect card = [self visualCardFrame];
+    if (!CGRectContainsPoint(card, local) &&
+        !CGRectContainsPoint([self handleHostFrameForCardFrame:card], local)) return nil;
     return [super hitTest:point withEvent:event];
 }
 
-#pragma mark - 几何
+#pragma mark - 尺寸
 
 - (CGRect)floatFrame {
     CGSize s = self.bounds.size;
-    CGSize f = SLCardFloatSize();
-    return CGRectMake(round((s.width - f.width) / 2), round((s.height - f.height) / 2), f.width, f.height);
+    CGSize f = _card.bounds.size;
+    return CGRectMake(round((s.width - f.width) / 2.0), round((s.height - f.height) / 2.0),
+                      f.width, f.height);
 }
 
 - (CGRect)dockFrame:(SLWindowState)side {
     CGSize s = self.bounds.size;
+    CGSize canvas = SLSceneCanvasSize();
     CGFloat w = SLDockedWidth();
-    CGFloat h = round(w * 16.0 / 9.0);
+    // 与场景画布同比例：156pt 宽 ⇒ 高 156 * 844/390 ≈ 338，整屏内容铺满不裁切。
+    CGFloat h = round(w * canvas.height / canvas.width);
     CGFloat margin = 10.0;
     CGFloat bottom = s.height - 34.0;   // Home 条上方
     CGFloat x = (side == SLWindowStateDockedLeft) ? margin : (s.width - w - margin);
     return CGRectMake(x, bottom - h, w, h);
+}
+
+/// 把卡片摆到目标视觉矩形：卡片逻辑 bounds 不变，只改 center + 等比 transform（内容随之缩放）。
+- (void)applyCardVisualFrame:(CGRect)frame {
+    CGSize b = _card.bounds.size;
+    CGFloat scale = b.width > 0 ? frame.size.width / b.width : 1.0;
+    _card.center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
+    _card.transform = CGAffineTransformMakeScale(scale, scale);
+    _grabberHost.frame = [self handleHostFrameForCardFrame:frame];
 }
 
 #pragma mark - 开关
@@ -133,7 +260,7 @@ typedef NS_ENUM(NSInteger, SLWindowState) {
 - (void)openWithBundleId:(NSString *)bundleId {
     if (bundleId.length == 0) return;
     if (_open && !_closing && [_bundleId isEqualToString:bundleId]) {
-        // 🔴 v0.1.2：同一目标已开着时不再无声返回——挂靠态再触发把卡片拉回居中浮卡，给用户明确反馈。
+        // 同一目标已开着时不再无声返回——挂靠态再触发把卡片拉回居中浮卡，给用户明确反馈。
         _autoDockScheduled = NO;
         if (_state != SLWindowStateFloat) {
             [self animateCardToFrame:[self floatFrame] state:SLWindowStateFloat];
@@ -151,30 +278,36 @@ typedef NS_ENUM(NSInteger, SLWindowState) {
     _closing = NO;
     _state = SLWindowStateFloat;
     _autoDockScheduled = YES;
+    _loggedContentScale = NO;
+    for (UIView *v in _card.sceneContainer.subviews) [v removeFromSuperview];
 
     [SLSceneHost shared].delegate = self;
     [[SLSceneHost shared] openBundleId:bundleId];
 
+    CGRect f = [self floatFrame];
     self.hidden = NO;
     self.alpha = 0.0;
-    _card.frame = [self floatFrame];
+    _card.center = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f));
     _card.transform = CGAffineTransformMakeScale(0.88, 0.88);
+    _grabberHost.frame = [self handleHostFrameForCardFrame:[self visualCardFrame]];
     [UIView animateWithDuration:0.28 delay:0
          usingSpringWithDamping:0.82 initialSpringVelocity:0
                         options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                      animations:^{
         self.alpha = 1.0;
         _card.transform = CGAffineTransformIdentity;
+        _grabberHost.frame = [self handleHostFrameForCardFrame:f];
     } completion:nil];
 
-    // 用户拍板：9:16 + 右下角挂靠。先居中展示 0.45s，再吸附右下角。
+    // 用户拍板：右下角挂靠。先居中展示 0.45s，再吸附右下角。
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         if (!_autoDockScheduled || !_open || _closing || _state != SLWindowStateFloat) return;
         _autoDockScheduled = NO;
         [self animateCardToFrame:[self dockFrame:SLWindowStateDockedRight] state:SLWindowStateDockedRight];
     });
-    SLLog(@"[window] open bundle=%@", bundleId);
+    SLLog(@"[window] open bundle=%@ 浮卡=%.0fx%.0f 画布=%.0fx%.0f", bundleId,
+          f.size.width, f.size.height, SLSceneCanvasSize().width, SLSceneCanvasSize().height);
 }
 
 - (void)close {
@@ -185,74 +318,90 @@ typedef NS_ENUM(NSInteger, SLWindowState) {
     SLSetHostedBundleId(nil);
     [[SLSceneHost shared] close];
     _bundleId = nil;
+    CGFloat cur = hypot(_card.transform.a, _card.transform.c);
+    if (cur < 0.01) cur = 1.0;
     [UIView animateWithDuration:0.22
                           delay:0
                         options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseIn
                      animations:^{
         self.alpha = 0.0;
-        _card.transform = CGAffineTransformMakeScale(0.90, 0.90);
+        _card.transform = CGAffineTransformMakeScale(cur * 0.9, cur * 0.9);
     } completion:^(BOOL finished) {
         if (!self->_closing) return;
         self->_open = NO;
         self->_closing = NO;
         self.hidden = YES;
         self->_card.transform = CGAffineTransformIdentity;
+        self->_grabberHost.frame = CGRectZero;
+        self->_state = SLWindowStateFloat;
         for (UIView *v in self->_card.sceneContainer.subviews) [v removeFromSuperview];
     }];
 }
 
 - (void)animateCardToFrame:(CGRect)frame state:(SLWindowState)state {
     _state = state;
-    [UIView animateWithDuration:0.28 delay:0
-         usingSpringWithDamping:0.82 initialSpringVelocity:0
+    CGSize b = _card.bounds.size;
+    CGFloat scale = b.width > 0 ? frame.size.width / b.width : 1.0;
+    [UIView animateWithDuration:0.30 delay:0
+         usingSpringWithDamping:0.84 initialSpringVelocity:0
                         options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
-                     animations:^{ _card.frame = frame; }
-                     completion:nil];
+                     animations:^{
+        _card.center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
+        _card.transform = CGAffineTransformMakeScale(scale, scale);
+        _grabberHost.frame = [self handleHostFrameForCardFrame:frame];
+    } completion:nil];
 }
 
 #pragma mark - 手势
 
+- (void)handleCloseTap:(UIButton *)button {
+    SLLog(@"[window] 点关闭按钮");
+    [self close];
+}
+
 - (void)handleGrabberTap:(UITapGestureRecognizer *)g {
     if (g.state != UIGestureRecognizerStateEnded) return;
-    if (_state == SLWindowStateFloat) {
-        // 浮卡态上滑关闭在 pan 里判定；点 grabber 不动
-        return;
-    }
     _autoDockScheduled = NO;
-    [self animateCardToFrame:[self floatFrame] state:SLWindowStateFloat];
-    SLLog(@"[window] 挂靠 → 居中浮卡");
+    if (_state == SLWindowStateFloat) {
+        [self animateCardToFrame:[self dockFrame:SLWindowStateDockedRight] state:SLWindowStateDockedRight];
+        SLLog(@"[window] 点按胶囊 浮卡 → 右下挂靠");
+    } else {
+        [self animateCardToFrame:[self floatFrame] state:SLWindowStateFloat];
+        SLLog(@"[window] 点按胶囊 挂靠 → 居中浮卡");
+    }
 }
 
 - (void)handleGrabberPan:(UIPanGestureRecognizer *)pan {
     if (pan.state == UIGestureRecognizerStateBegan) {
         _autoDockScheduled = NO;
         _dragStartCenter = _card.center;
-        _dragStartFrame = _card.frame;
+        _dragVisualSize = [self visualCardFrame].size;
         return;
     }
     if (pan.state == UIGestureRecognizerStateChanged) {
         CGPoint t = [pan translationInView:self.rootViewController.view];
         CGPoint c = _dragStartCenter;
         c.x += t.x; c.y += t.y;
-        // 不允许拖出屏幕
-        c.x = MAX(_card.frame.size.width / 2, MIN(self.bounds.size.width - _card.frame.size.width / 2, c.x));
-        c.y = MAX(_card.frame.size.height / 2 + 20, MIN(self.bounds.size.height - _card.frame.size.height / 2 - 20, c.y));
+        // 不允许拖出屏幕（按当前可视尺寸夹取）
+        c.x = MAX(_dragVisualSize.width / 2.0, MIN(self.bounds.size.width - _dragVisualSize.width / 2.0, c.x));
+        c.y = MAX(_dragVisualSize.height / 2.0, MIN(self.bounds.size.height - _dragVisualSize.height / 2.0, c.y));
         _card.center = c;
+        _grabberHost.frame = [self handleHostFrameForCardFrame:[self visualCardFrame]];
         return;
     }
     if (pan.state != UIGestureRecognizerStateEnded && pan.state != UIGestureRecognizerStateCancelled) return;
 
     CGPoint t = [pan translationInView:self.rootViewController.view];
     CGPoint v = [pan velocityInView:self.rootViewController.view];
-    // 上滑快速收起（PoC 阶段先关闭，全屏交还在后续版本）
+    // 胶囊上滑快速收起
     if (t.y < -80 && v.y < -250) {
         [self close];
         return;
     }
-    CGPoint c = _card.center;
+    CGRect cur = [self visualCardFrame];
+    CGPoint c = CGPointMake(CGRectGetMidX(cur), CGRectGetMidY(cur));
     CGFloat sw = self.bounds.size.width;
     CGFloat sh = self.bounds.size.height;
-    // 靠近右下 / 左下角 ⇒ 吸附挂靠（先缩到 156pt 再落位）
     BOOL nearRight = c.x > sw * 0.62 && c.y > sh * 0.55;
     BOOL nearLeft  = c.x < sw * 0.38 && c.y > sh * 0.55;
     if (nearRight || nearLeft) {
@@ -274,13 +423,22 @@ typedef NS_ENUM(NSInteger, SLWindowState) {
     if (!_open || ![_bundleId isEqualToString:bundleId]) return;
     UIView *container = _card.sceneContainer;
     for (UIView *v in container.subviews) [v removeFromSuperview];
+    // 画布保持整屏逻辑尺寸（390x844），由 SLCardView 统一等比缩放到卡片；不再把 stack 压进卡片 bounds。
     stack.frame = container.bounds;
-    stack.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    stack.autoresizingMask = UIViewAutoresizingNone;
     [container addSubview:stack];
     if (keyboardStack) {
         keyboardStack.frame = container.bounds;
-        keyboardStack.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        keyboardStack.autoresizingMask = UIViewAutoresizingNone;
         [container addSubview:keyboardStack];
+    }
+    if (!_loggedContentScale) {
+        _loggedContentScale = YES;
+        CGRect cf = [self visualCardFrame];
+        CGSize canvas = container.bounds.size;
+        SLLog(@"[window] 内容缩放 画布=%.0fx%.0f → 卡片=%.0fx%.0f 比例=%.3f",
+              canvas.width, canvas.height, cf.size.width, cf.size.height,
+              cf.size.width / MAX(1.0, canvas.width));
     }
     SLLog(@"[window] 已装入 sceneStack gen=%lu", (unsigned long)generation);
 }

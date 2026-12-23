@@ -85,13 +85,24 @@ static UIWindowScene *SLActiveWindowScene(void) {
     return fallback;
 }
 
+CGSize SLSceneCanvasSize(void) {
+    CGSize s = UIScreen.mainScreen.bounds.size;
+    CGFloat w = MIN(s.width, s.height);
+    CGFloat h = MAX(s.width, s.height);
+    if (w < 1.0 || h < 1.0) { w = 390.0; h = 844.0; }
+    return CGSizeMake(w, h);
+}
+
 CGSize SLCardFloatSize(void) {
     CGRect bounds = SLActiveWindowScene().coordinateSpace.bounds;
-    CGFloat sw = bounds.size.width > 0 ? bounds.size.width : 390.0;
     CGFloat sh = bounds.size.height > 0 ? bounds.size.height : 844.0;
-    CGFloat h = MIN(sh * 0.72, sw * 16.0 / 9.0 * 0.86);
-    CGFloat w = h * 9.0 / 16.0;
-    return CGSizeMake(round(w), round(h));
+    CGSize canvas = SLSceneCanvasSize();
+    // 🔴 v0.1.4：卡片必须与场景画布同比例（390:844），整屏内容等比缩放后铺满卡片、不裁切。
+    // 旧版硬按 9:16 做卡片，但场景仍是 390x844 ⇒ 内容要么被裁、要么对不上小窗。
+    CGFloat h = MIN(sh * 0.72, 640.0);
+    CGFloat w = round(h * canvas.width / canvas.height);
+    h = round(w * canvas.height / canvas.width);
+    return CGSizeMake(w, h);
 }
 
 CGFloat SLDockedWidth(void) {
