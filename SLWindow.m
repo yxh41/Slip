@@ -70,16 +70,16 @@ typedef NS_ENUM(NSInteger, SLWindowState) {
 }
 
 - (instancetype)init {
-    self = [super initWithFrame:CGRectZero];
+    UIWindowScene *scene = nil;
+    for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
+        if (![s isKindOfClass:[UIWindowScene class]]) continue;
+        UIWindowScene *ws = (UIWindowScene *)s;
+        if (!scene) scene = ws;
+        if (ws.activationState == UISceneActivationStateForegroundActive) { scene = ws; break; }
+    }
+    // iOS 13+ UIWindow 必须用 initWithWindowScene: 初始化，initWithFrame: 会触发断言。
+    self = [super initWithWindowScene:scene];
     if (self) {
-        UIWindowScene *scene = nil;
-        for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
-            if (![s isKindOfClass:[UIWindowScene class]]) continue;
-            UIWindowScene *ws = (UIWindowScene *)s;
-            if (!scene) scene = ws;
-            if (ws.activationState == UISceneActivationStateForegroundActive) { scene = ws; break; }
-        }
-        if (scene) self.windowScene = scene;
         self.frame = scene ? scene.coordinateSpace.bounds : [UIScreen mainScreen].bounds;
         self.windowLevel = UIWindowLevelAlert + 1;
         self.backgroundColor = [UIColor clearColor];
