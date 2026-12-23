@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.2）
+# 轻窗 Slip（PoC · v0.1.3）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -47,17 +47,26 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
     既吞掉下角 Dock 图标点击，又只在 pan `Ended` 判 `t.y<-55 && v.y<-200`，
     容易被主屏滚动/系统手势先取消。改为识别器挂在主屏 window 上
     （`cancelsTouchesInView=NO`、`delaysTouchesEnded=NO`、允许同时识别），
-    触发区 64×80pt，`Changed` 阶段满足 `t.y<-48 && v.y<-120` 或 `t.y<-72` 即命中；
+    触发区 64×80pt，    `Changed` 阶段满足 `t.y<-48 && v.y<-120` 或 `t.y<-72` 即命中；
     并补 `下角触摸落脚` / `闸门阻塞` / `未达阈值` 诊断日志（没到落脚=触摸没进识别器；到落脚没命中=看后两行）。
+- **v0.1.3**：修冷启动空窗（v0.1.2 日志：首次打开 4s 一直 `sceneStack 构造 main=0`、没到 `LIVE`，
+  用户拖了下卡片就关了；二次打开 0.5s 即 `LIVE`）。
+  旧 `activateScene` 在无 layer 时每 0.25s 重入，每次都 `updateSettings:foreground` +
+  `enableHosting` + 重装 KVO，4s 刷 13 轮，日志噪声大且可能跟 App 提交首批 layer 打架。
+  改为 settings / hosting / KVO 每轮会话只做一次；等 layer 时只读 `layerManager.layers`
+  退避轮询（0.15s 起、0.6s 封顶，仅在首轮打一条 `等 KVO/退避重试`），KVO 去掉 Prior 只处理变更后通知，
+  且等 layer 期间（Activating）也能由 KVO 直接推成 LIVE。
 
 ## 真机验证清单
 
-1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.2 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
+1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.3 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
 2. 主屏右下角上滑，日志应依次出现 `下角触摸落脚` → `下角上滑命中` →
-   `open` → `launchApplicationWithIdentifier` → `命中 scene` →
+   `open` → `launchApplicationWithIdentifier` → `命中 scene` → `settings foreground=1` →
+   （冷启动 App 首批 layer 未到时会有一条 `暂无可渲染 layer，等 KVO/退避重试`）→
    `sceneStack 构造 main=N` → `LIVE` → `已装入 sceneStack`。
    - 连上滑没任何新日志：触摸没进识别器（看是否锁屏/前台非主屏，或其它窗口覆盖）。
    - 有 `落脚` 无 `命中`：看是 `闸门阻塞` 还是 `未达阈值`（后者带 translation/velocity）。
+   - 冷启动首次打开 Safari 可能要等几秒才有 layer，`LIVE` 前卡片是空白的，属正常等待，别急着关。
 3. 观察右下角 156pt 卡片是否显示 Safari 实时画面、能否滚动/点击。
 4. 点顶部 grabber 恢复居中；上滑 grabber 收起，日志出现 `close`。
 5. 挂靠态（窗口未关）在左下角再上滑：应出现 `同目标再触发 ⇒ 浮卡居中`。

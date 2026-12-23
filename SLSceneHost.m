@@ -121,6 +121,23 @@ static void SLUpdateSceneSettings(FBScene *scene, BOOL foreground) {
     }
 }
 
+static BOOL SLSceneHasRenderableLayers(FBScene *scene) {
+    if (!scene) return NO;
+    @try {
+        FBSceneLayerManager *lm = nil;
+        if ([scene respondsToSelector:@selector(layerManager)]) lm = [scene layerManager];
+        if (!lm) lm = (FBSceneLayerManager *)[scene valueForKey:@"_layerManager"];
+        if (!lm) return NO;
+        id raw = [lm respondsToSelector:@selector(layers)] ? [lm layers] : nil;
+        NSArray *layers = nil;
+        if ([raw respondsToSelector:@selector(array)]) layers = [raw array];
+        else if ([raw isKindOfClass:[NSArray class]]) layers = (NSArray *)raw;
+        return layers.count > 0;
+    } @catch (NSException *e) {
+        return NO;
+    }
+}
+
 static UIView *SLBuildSceneStack(FBScene *scene, UIView **keyboardStackOut) {
     UIView *keyboardStack = nil;
     UIView *sceneStack = nil;
@@ -215,6 +232,11 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
     FBSceneLayerManager *_observedLayerManager;
     BOOL _observingLayers;
     NSUInteger _publishedGeneration;
+    // v0.1.3：冷启动空窗修复用的会话内一次性状态
+    UIView *_fallbackHostView;
+    BOOL _settingsApplied;
+    BOOL _hostingEnabled;
+    NSUInteger _layerWaitSeq;
 }
 
 + (instancetype)shared {
@@ -243,6 +265,9 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
     _activeBundleId = [bundleId copy];
     _state = SLHostStatePreparing;
     _probeSeq = 0;
+    _settingsApplied = NO;
+    _hostingEnabled = NO;
+    _layerWaitSeq = 0;
     SLLog(@"[host] open bundle=%@ gen=%lu", bundleId, (unsigned long)gen);
 
     BOOL launched = SLLaunchTarget(bundleId);
@@ -274,8 +299,12 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
     FBSceneHostManager *hm = _hostManager;
     _scene = nil;
     _hostManager = nil;
+    _fallbackHostView = nil;
     _activeBundleId = nil;
     _publishedGeneration = 0;
+    _settingsApplied = NO;
+    _hostingEnabled = NO;
+    _layerWaitSeq = 0;
     _state = SLHostStateIdle;
 
     if (hm && [hm respondsToSelector:@selector(disableHostingForRequester:)]) {
@@ -306,44 +335,70 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
     [self activateScene:scene generation:gen];
 }
 
-- (void)activateScene:(FBScene *)scene generation:(NSUInteger)gen {
-    if (gen != _generation || _state != SLHostStatePreparing) return;
-    _state = SLHostStateActivating;
-    _scene = scene;
-
-    SLUpdateSceneSettings(scene, YES);
-
-    FBSceneHostManager *hm = nil;
-    UIView *fallback = SLEnableHostingAndGetFallback(scene, &hm);
-    if (hm) _hostManager = hm;
-
-    UIView *keyboardStack = nil;
-    UIView *stack = SLBuildSceneStack(scene, &keyboardStack);
-    if (!stack && fallback) {
-        stack = [[UIView alloc] initWithFrame:(CGRect){ CGPointZero, SLCanonicalSceneFrame().size }];
-        [stack addSubview:fallback];
-    }
-    if (!stack || stack.subviews.count == 0) {
-        SLLog(@"[host] 暂无可渲染 layer，等 KVO/下一轮 probe");
-        _state = SLHostStatePreparing;
-        [self startObservingLayers:scene];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            if (gen != _generation || _state != SLHostStatePreparing) return;
-            [self activateScene:scene generation:gen];
-        });
-        return;
-    }
-
-    [self startObservingLayers:scene];
+- (void)publishStack:(UIView *)stack keyboardStack:(UIView *)keyboardStack generation:(NSUInteger)gen {
+    if (gen != _generation || !stack) return;
+    BOOL first = (_state != SLHostStateLive);
     _state = SLHostStateLive;
     _publishedGeneration = gen;
-    SLLog(@"[host] LIVE gen=%lu bundle=%@", (unsigned long)gen, _activeBundleId);
+    if (first) SLLog(@"[host] LIVE gen=%lu bundle=%@", (unsigned long)gen, _activeBundleId);
     id<SLSceneHostDelegate> d = self.delegate;
     if ([d respondsToSelector:@selector(sceneHost:didPublishSceneStack:keyboardStack:bundleId:generation:)]) {
         [d sceneHost:self didPublishSceneStack:stack keyboardStack:keyboardStack
             bundleId:_activeBundleId generation:gen];
     }
+}
+
+/// 等 App 首批渲染 layer。只读 layerManager，不反复 updateSettings / enableHosting。
+- (void)pollLayersForGeneration:(NSUInteger)gen {
+    if (gen != _generation) return;
+    if (_state == SLHostStateIdle || _state == SLHostStateReleasing || _state == SLHostStateLive) return;
+    FBScene *scene = _scene;
+    if (!scene) return;
+    BOOL renderable = SLSceneHasRenderableLayers(scene);
+    if (renderable || _fallbackHostView) {
+        UIView *keyboardStack = nil;
+        UIView *stack = renderable ? SLBuildSceneStack(scene, &keyboardStack) : nil;
+        if (!stack && _fallbackHostView) {
+            stack = [[UIView alloc] initWithFrame:(CGRect){ CGPointZero, SLCanonicalSceneFrame().size }];
+            [stack addSubview:_fallbackHostView];
+        }
+        if (stack && stack.subviews.count > 0) {
+            [self publishStack:stack keyboardStack:keyboardStack generation:gen];
+            return;
+        }
+    }
+    if (_layerWaitSeq == 0) {
+        SLLog(@"[host] 暂无可渲染 layer，等 KVO/退避重试（不再反复 updateSettings）");
+    }
+    NSTimeInterval delay = MIN(0.15 * (_layerWaitSeq + 1), 0.6);
+    _layerWaitSeq++;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [self pollLayersForGeneration:gen];
+    });
+}
+
+- (void)activateScene:(FBScene *)scene generation:(NSUInteger)gen {
+    if (gen != _generation || _state != SLHostStatePreparing) return;
+    _state = SLHostStateActivating;
+    _scene = scene;
+
+    // 🔴 v0.1.3：settings / hosting / KVO 每轮会话只做一次。
+    // 旧版无 layer 时每 0.25s 再进 activateScene，反复 updateSettings + enableHosting + 重装 KVO：
+    // 冷启动 4s 内刷 13 轮、日志全是 main=0，还可能跟 App 首批 layer 提交打架。
+    if (!_settingsApplied) {
+        SLUpdateSceneSettings(scene, YES);
+        _settingsApplied = YES;
+    }
+    if (!_hostingEnabled) {
+        FBSceneHostManager *hm = nil;
+        _fallbackHostView = SLEnableHostingAndGetFallback(scene, &hm);
+        if (hm) _hostManager = hm;
+        _hostingEnabled = YES;
+        _layerWaitSeq = 0;
+        [self startObservingLayers:scene];
+    }
+    [self pollLayersForGeneration:gen];
 }
 
 #pragma mark - layerManager KVO
@@ -355,8 +410,9 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
         if ([scene respondsToSelector:@selector(layerManager)]) lm = [scene layerManager];
         if (!lm) lm = (FBSceneLayerManager *)[scene valueForKey:@"_layerManager"];
         if (lm && [lm respondsToSelector:@selector(layers)]) {
+            // 只要变更后的通知；Prior 通知会拿旧 layers 多重建一次（日志成对、视图闪一下）。
             [lm addObserver:self forKeyPath:@"layers"
-                    options:(NSKeyValueObservingOptionNew | NSKeyValueObservingOptionPrior)
+                    options:NSKeyValueObservingOptionNew
                     context:NULL];
             _observedLayerManager = lm;
             _observingLayers = YES;
@@ -375,16 +431,14 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
 
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
                         change:(NSDictionary *)change context:(void *)context {
-    if (![keyPath isEqualToString:@"layers"] || !_scene || _state != SLHostStateLive) return;
+    if (![keyPath isEqualToString:@"layers"] || !_scene) return;
+    if (_state == SLHostStateIdle || _state == SLHostStateReleasing) return;
     NSUInteger gen = _generation;
     UIView *keyboardStack = nil;
     UIView *stack = SLBuildSceneStack(_scene, &keyboardStack);
     if (!stack || stack.subviews.count == 0) return;
-    id<SLSceneHostDelegate> d = self.delegate;
-    if ([d respondsToSelector:@selector(sceneHost:didPublishSceneStack:keyboardStack:bundleId:generation:)]) {
-        [d sceneHost:self didPublishSceneStack:stack keyboardStack:keyboardStack
-            bundleId:_activeBundleId generation:gen];
-    }
+    // v0.1.3：等 layer 期间（Activating）也能直接被 KVO 推成 LIVE，不用等下一轮 poll。
+    [self publishStack:stack keyboardStack:keyboardStack generation:gen];
 }
 
 @end
