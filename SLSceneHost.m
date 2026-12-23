@@ -1,0 +1,387 @@
+#import "SLSceneHost.h"
+#import "SLConfig.h"
+#import "SLPrivate.h"
+#import <objc/message.h>
+
+static NSString * const SLRequester = @"com.yxh41.slip";
+
+typedef NS_ENUM(NSInteger, SLHostState) {
+    SLHostStateIdle = 0,
+    SLHostStatePreparing,
+    SLHostStateActivating,
+    SLHostStateLive,
+    SLHostStateReleasing,
+};
+
+static CGRect SLCanonicalSceneFrame(void) {
+    CGSize s = UIScreen.mainScreen.bounds.size;
+    CGFloat w = MIN(s.width, s.height);
+    CGFloat h = MAX(s.width, s.height);
+    if (w < 1 || h < 1) { w = 390; h = 844; }
+    return CGRectMake(0, 0, w, h);
+}
+
+static BOOL SLLaunchTarget(NSString *bundleId) {
+    UIApplication *app = [UIApplication sharedApplication];
+    SEL sel = @selector(launchApplicationWithIdentifier:suspended:);
+    if ([app respondsToSelector:sel]) {
+        @try {
+            [app launchApplicationWithIdentifier:bundleId suspended:YES];
+            return YES;
+        } @catch (NSException *e) {
+            SLLog(@"[host] launchApplicationWithIdentifier 异常: %@", e.reason);
+        }
+    }
+    Class ws = NSClassFromString(@"LSApplicationWorkspace");
+    id space = [ws respondsToSelector:@selector(defaultWorkspace)] ? [ws defaultWorkspace] : nil;
+    SEL openSel = NSSelectorFromString(@"openApplicationWithBundleID:");
+    if (space && [space respondsToSelector:openSel]) {
+        @try {
+            ((void (*)(id, SEL, id))objc_msgSend)(space, openSel, bundleId);
+            return YES;
+        } @catch (NSException *e) {
+            SLLog(@"[host] LSApplicationWorkspace 异常: %@", e.reason);
+        }
+    }
+    return NO;
+}
+
+static FBScene *SLFindScene(NSString *bundleId) {
+    if (bundleId.length == 0) return nil;
+    Class mgrCls = NSClassFromString(@"FBSceneManager");
+    id mgr = [mgrCls respondsToSelector:@selector(sharedInstance)] ? [mgrCls sharedInstance] : nil;
+    __block FBScene *best = nil;
+    __block NSInteger bestScore = NSIntegerMin;
+    if (mgr && [mgr respondsToSelector:@selector(enumerateScenesWithBlock:)]) {
+        @try {
+            [mgr enumerateScenesWithBlock:^(FBScene *scene, BOOL *stop) {
+                NSString *ident = [scene respondsToSelector:@selector(identifier)] ? [scene identifier] : nil;
+                if (ident.length == 0) return;
+                NSString *canonical = [NSString stringWithFormat:@"sceneID:%@-default", bundleId];
+                if ([ident isEqualToString:canonical]) { best = scene; *stop = YES; return; }
+                if (![ident containsString:bundleId]) return;
+                NSInteger score = [ident hasPrefix:bundleId] ? 100 : 10;
+                if ([scene respondsToSelector:@selector(isValid)] && [scene isValid]) score += 10;
+                if ([scene respondsToSelector:@selector(isActive)] && [scene isActive]) score += 5;
+                if (score > bestScore) { bestScore = score; best = scene; }
+            }];
+        } @catch (NSException *e) {
+            SLLog(@"[host] enumerateScenes 异常: %@", e.reason);
+        }
+    }
+    if (best) return best;
+
+    Class ac = NSClassFromString(@"SBApplicationController");
+    id ctrl = [ac respondsToSelector:@selector(sharedInstance)] ? [ac sharedInstance] : nil;
+    SEL appSel = NSSelectorFromString(@"applicationWithBundleIdentifier:");
+    if (ctrl && [ctrl respondsToSelector:appSel]) {
+        @try {
+            SBApplication *app = ((SBApplication *(*)(id, SEL, id))objc_msgSend)(ctrl, appSel, bundleId);
+            if ([app respondsToSelector:@selector(mainScene)]) return [app mainScene];
+        } @catch (NSException *e) {
+            SLLog(@"[host] SBApplicationController 异常: %@", e.reason);
+        }
+    }
+    return nil;
+}
+
+static void SLUpdateSceneSettings(FBScene *scene, BOOL foreground) {
+    @try {
+        id settings = nil;
+        if ([scene respondsToSelector:@selector(mutableSettings)]) settings = [[scene mutableSettings] mutableCopy];
+        if (!settings && [scene respondsToSelector:@selector(settings)]) settings = [[scene settings] mutableCopy];
+        if (!settings) settings = [[scene valueForKey:@"_mutableSettings"] mutableCopy];
+        if (!settings) { SLLog(@"[host] 拿不到 mutableSettings"); return; }
+
+        UIMutableApplicationSceneSettings *s = (UIMutableApplicationSceneSettings *)settings;
+        if (foreground) {
+            if ([s respondsToSelector:@selector(setFrame:)]) [s setFrame:SLCanonicalSceneFrame()];
+            if ([s respondsToSelector:@selector(setDeviceOrientationEventsEnabled:)]) [s setDeviceOrientationEventsEnabled:YES];
+            SEL dcSel = NSSelectorFromString(@"displayConfiguration");
+            if ([UIScreen.mainScreen respondsToSelector:dcSel]) {
+                id dc = ((id (*)(id, SEL))objc_msgSend)(UIScreen.mainScreen, dcSel);
+                if (dc && [s respondsToSelector:@selector(setDisplayConfiguration:)]) [s setDisplayConfiguration:dc];
+            }
+        }
+        if ([s respondsToSelector:@selector(setForeground:)]) [s setForeground:foreground];
+        if ([s respondsToSelector:@selector(setBackgrounded:)]) [s setBackgrounded:!foreground];
+
+        if ([scene respondsToSelector:@selector(updateSettings:withTransitionContext:completion:)]) {
+            [scene updateSettings:s withTransitionContext:nil completion:nil];
+        } else if ([scene respondsToSelector:@selector(updateSettings:withTransitionContext:)]) {
+            [scene updateSettings:s withTransitionContext:nil];
+        }
+        SLLog(@"[host] settings foreground=%d frame=%@", (int)foreground,
+              NSStringFromCGRect(SLCanonicalSceneFrame()));
+    } @catch (NSException *e) {
+        SLLog(@"[host] updateSettings 异常: %@", e.reason);
+    }
+}
+
+static UIView *SLBuildSceneStack(FBScene *scene, UIView **keyboardStackOut) {
+    UIView *keyboardStack = nil;
+    UIView *sceneStack = nil;
+    @try {
+        FBSceneLayerManager *lm = nil;
+        if ([scene respondsToSelector:@selector(layerManager)]) lm = [scene layerManager];
+        if (!lm) lm = (FBSceneLayerManager *)[scene valueForKey:@"_layerManager"];
+        id raw = [lm respondsToSelector:@selector(layers)] ? [lm layers] : nil;
+        NSArray *layers = nil;
+        if ([raw respondsToSelector:@selector(array)]) layers = [raw array];
+        else if ([raw isKindOfClass:[NSArray class]]) layers = (NSArray *)raw;
+
+        CGRect frame = (CGRect){ CGPointZero, SLCanonicalSceneFrame().size };
+        sceneStack = [[UIView alloc] initWithFrame:frame];
+        keyboardStack = [[UIView alloc] initWithFrame:frame];
+        NSUInteger mainCount = 0, kbCount = 0;
+
+        for (FBSceneLayer *layer in layers) {
+            @try {
+                NSString *extID = [layer respondsToSelector:@selector(externalSceneID)] ? [layer externalSceneID] : nil;
+                BOOL isKB = [layer respondsToSelector:@selector(isKeyboardLayer)] && [layer isKeyboardLayer];
+                if (isKB) {
+                    Class kc = NSClassFromString(@"_UIKeyboardLayerHostView");
+                    if ([kc respondsToSelector:@selector(alloc)]) {
+                        UIView *v = ((UIView *(*)(id, SEL))objc_msgSend)(kc, NSSelectorFromString(@"alloc"));
+                        SEL initSel = NSSelectorFromString(@"initWithKeyboardLayer:owningScene:");
+                        if ([v respondsToSelector:initSel]) {
+                            v = ((UIView *(*)(id, SEL, id, id))objc_msgSend)(v, initSel, layer, scene);
+                            v.frame = keyboardStack.bounds;
+                            v.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+                            [keyboardStack addSubview:v];
+                            kbCount++;
+                        }
+                    }
+                } else if (extID == nil) {
+                    Class hc = NSClassFromString(@"_UIContextLayerHostView");
+                    SEL initSel = NSSelectorFromString(@"initWithSceneLayer:");
+                    if (hc && [hc instancesRespondToSelector:initSel]) {
+                        UIView *v = ((UIView *(*)(id, SEL, id))objc_msgSend)([hc alloc], initSel, layer);
+                        if (v) {
+                            v.frame = sceneStack.bounds;
+                            v.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+                            [sceneStack addSubview:v];
+                            mainCount++;
+                        }
+                    }
+                }
+            } @catch (NSException *e) {
+                SLLog(@"[host] layer 构造异常: %@", e.reason);
+            }
+        }
+        SLLog(@"[host] sceneStack 构造 main=%lu keyboard=%lu", (unsigned long)mainCount, (unsigned long)kbCount);
+        if (mainCount == 0) sceneStack = nil;
+        if (kbCount == 0) keyboardStack = nil;
+    } @catch (NSException *e) {
+        SLLog(@"[host] layerManager 异常: %@", e.reason);
+    }
+    if (keyboardStackOut) *keyboardStackOut = keyboardStack;
+    return sceneStack;
+}
+
+static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager **hmOut) {
+    @try {
+        FBSceneHostManager *hm = nil;
+        if ([scene respondsToSelector:@selector(hostManager)]) hm = [scene hostManager];
+        if (!hm) return nil;
+        if ([hm respondsToSelector:@selector(enableHostingForRequester:orderFront:)]) {
+            [hm enableHostingForRequester:SLRequester orderFront:YES];
+        }
+        UIView *v = nil;
+        if ([hm respondsToSelector:@selector(hostViewForRequester:enableAndOrderFront:)]) {
+            v = [hm hostViewForRequester:SLRequester enableAndOrderFront:YES];
+        }
+        if (v) {
+            v.frame = (CGRect){ CGPointZero, SLCanonicalSceneFrame().size };
+            v.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            if (hmOut) *hmOut = hm;
+            SLLog(@"[host] fallback hostView 可用: %@", NSStringFromClass([v class]));
+        }
+        return v;
+    } @catch (NSException *e) {
+        SLLog(@"[host] hostManager 异常: %@", e.reason);
+        return nil;
+    }
+}
+
+@implementation SLSceneHost {
+    SLHostState _state;
+    NSUInteger _probeSeq;
+    FBScene *_scene;
+    FBSceneHostManager *_hostManager;
+    FBSceneLayerManager *_observedLayerManager;
+    BOOL _observingLayers;
+    NSUInteger _publishedGeneration;
+}
+
++ (instancetype)shared {
+    static SLSceneHost *s;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ s = [[SLSceneHost alloc] init]; });
+    return s;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) _state = SLHostStateIdle;
+    return self;
+}
+
+- (void)dealloc {
+    [self stopObservingLayers];
+}
+
+#pragma mark - 会话入口
+
+- (void)openBundleId:(NSString *)bundleId {
+    if (bundleId.length == 0) return;
+    [self close];
+    NSUInteger gen = ++_generation;
+    _activeBundleId = [bundleId copy];
+    _state = SLHostStatePreparing;
+    _probeSeq = 0;
+    SLLog(@"[host] open bundle=%@ gen=%lu", bundleId, (unsigned long)gen);
+
+    BOOL launched = SLLaunchTarget(bundleId);
+    SLLog(@"[host] 启动目标 %@ ⇒ %@", launched ? @"已发出" : @"无可用入口", bundleId);
+
+    // 10s 超时保护：scene 一直不来就明确报失败，不留悬空态
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (_generation != gen || _state == SLHostStateLive) return;
+        NSString *reason = @"10s 内未拿到可用 FBScene";
+        SLLog(@"[host] 失败 %@", reason);
+        _state = SLHostStateIdle;
+        id<SLSceneHostDelegate> d = self.delegate;
+        if ([d respondsToSelector:@selector(sceneHost:didFailBundleId:reason:generation:)]) {
+            [d sceneHost:self didFailBundleId:bundleId reason:reason generation:gen];
+        }
+    });
+
+    [self probeForGeneration:gen];
+}
+
+- (void)close {
+    NSUInteger gen = ++_generation;
+    _state = SLHostStateReleasing;
+    SLLog(@"[host] close gen=%lu scene=%@", (unsigned long)gen, _scene ? [_scene identifier] : @"nil");
+    [self stopObservingLayers];
+
+    FBScene *scene = _scene;
+    FBSceneHostManager *hm = _hostManager;
+    _scene = nil;
+    _hostManager = nil;
+    _activeBundleId = nil;
+    _publishedGeneration = 0;
+    _state = SLHostStateIdle;
+
+    if (hm && [hm respondsToSelector:@selector(disableHostingForRequester:)]) {
+        @try { [hm disableHostingForRequester:SLRequester]; } @catch (NSException *e) {}
+    }
+    if (scene) {
+        SLUpdateSceneSettings(scene, NO);
+    }
+}
+
+#pragma mark - 探测与激活
+
+- (void)probeForGeneration:(NSUInteger)gen {
+    if (gen != _generation || _state != SLHostStatePreparing) return;
+    NSString *bundleId = _activeBundleId;
+    FBScene *scene = SLFindScene(bundleId);
+    if (!scene) {
+        static const NSTimeInterval intervals[] = { 0.05, 0.08, 0.12, 0.20, 0.30, 0.50, 0.80, 1.20 };
+        NSUInteger count = sizeof(intervals) / sizeof(intervals[0]);
+        NSTimeInterval delay = _probeSeq < count ? intervals[_probeSeq++] : 1.2;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [self probeForGeneration:gen];
+        });
+        return;
+    }
+    SLLog(@"[host] 命中 scene=%@ gen=%lu", [scene identifier], (unsigned long)gen);
+    [self activateScene:scene generation:gen];
+}
+
+- (void)activateScene:(FBScene *)scene generation:(NSUInteger)gen {
+    if (gen != _generation || _state != SLHostStatePreparing) return;
+    _state = SLHostStateActivating;
+    _scene = scene;
+
+    SLUpdateSceneSettings(scene, YES);
+
+    FBSceneHostManager *hm = nil;
+    UIView *fallback = SLEnableHostingAndGetFallback(scene, &hm);
+    if (hm) _hostManager = hm;
+
+    UIView *keyboardStack = nil;
+    UIView *stack = SLBuildSceneStack(scene, &keyboardStack);
+    if (!stack && fallback) {
+        stack = [[UIView alloc] initWithFrame:(CGRect){ CGPointZero, SLCanonicalSceneFrame().size }];
+        [stack addSubview:fallback];
+    }
+    if (!stack || stack.subviews.count == 0) {
+        SLLog(@"[host] 暂无可渲染 layer，等 KVO/下一轮 probe");
+        _state = SLHostStatePreparing;
+        [self startObservingLayers:scene];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (gen != _generation || _state != SLHostStatePreparing) return;
+            [self activateScene:scene generation:gen];
+        });
+        return;
+    }
+
+    [self startObservingLayers:scene];
+    _state = SLHostStateLive;
+    _publishedGeneration = gen;
+    SLLog(@"[host] LIVE gen=%lu bundle=%@", (unsigned long)gen, _activeBundleId);
+    id<SLSceneHostDelegate> d = self.delegate;
+    if ([d respondsToSelector:@selector(sceneHost:didPublishSceneStack:keyboardStack:bundleId:generation:)]) {
+        [d sceneHost:self didPublishSceneStack:stack keyboardStack:keyboardStack
+            bundleId:_activeBundleId generation:gen];
+    }
+}
+
+#pragma mark - layerManager KVO
+
+- (void)startObservingLayers:(FBScene *)scene {
+    [self stopObservingLayers];
+    FBSceneLayerManager *lm = nil;
+    @try {
+        if ([scene respondsToSelector:@selector(layerManager)]) lm = [scene layerManager];
+        if (!lm) lm = (FBSceneLayerManager *)[scene valueForKey:@"_layerManager"];
+        if (lm && [lm respondsToSelector:@selector(layers)]) {
+            [lm addObserver:self forKeyPath:@"layers"
+                    options:(NSKeyValueObservingOptionNew | NSKeyValueObservingOptionPrior)
+                    context:NULL];
+            _observedLayerManager = lm;
+            _observingLayers = YES;
+        }
+    } @catch (NSException *e) {
+        SLLog(@"[host] KVO 装失败: %@", e.reason);
+    }
+}
+
+- (void)stopObservingLayers {
+    if (!_observingLayers || !_observedLayerManager) { _observingLayers = NO; return; }
+    @try { [_observedLayerManager removeObserver:self forKeyPath:@"layers"]; } @catch (NSException *e) {}
+    _observedLayerManager = nil;
+    _observingLayers = NO;
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
+                        change:(NSDictionary *)change context:(void *)context {
+    if (![keyPath isEqualToString:@"layers"] || !_scene || _state != SLHostStateLive) return;
+    NSUInteger gen = _generation;
+    UIView *keyboardStack = nil;
+    UIView *stack = SLBuildSceneStack(_scene, &keyboardStack);
+    if (!stack || stack.subviews.count == 0) return;
+    id<SLSceneHostDelegate> d = self.delegate;
+    if ([d respondsToSelector:@selector(sceneHost:didPublishSceneStack:keyboardStack:bundleId:generation:)]) {
+        [d sceneHost:self didPublishSceneStack:stack keyboardStack:keyboardStack
+            bundleId:_activeBundleId generation:gen];
+    }
+}
+
+@end

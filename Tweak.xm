@@ -1,0 +1,55 @@
+// 轻窗 Slip · SpringBoard 侧 PoC（iOS 16 roothide，单会话）
+#import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
+#import <notify.h>
+#import <objc/runtime.h>
+
+#import "SLConfig.h"
+#import "SLWindow.h"
+#import "SLSceneHost.h"
+
+static SLTriggerView *SLEnsureTriggerOnView(UIView *hostView) {
+    if (!hostView) return nil;
+    for (UIView *v in hostView.subviews) {
+        if ([v isKindOfClass:[SLTriggerView class]]) {
+            v.frame = hostView.bounds;
+            return (SLTriggerView *)v;
+        }
+    }
+    SLTriggerView *tv = [[SLTriggerView alloc] initWithFrame:hostView.bounds];
+    tv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [hostView addSubview:tv];
+    SLLog(@"[trigger] 已挂到 %@", NSStringFromClass([hostView class]));
+    return tv;
+}
+
+%hook SBHomeScreenViewController
+
+- (void)viewDidLoad {
+    %orig;
+    SLEnsureTriggerOnView(self.view);
+}
+
+- (void)viewDidLayoutSubviews {
+    %orig;
+    SLEnsureTriggerOnView(self.view);
+}
+
+%end
+
+%ctor {
+    @autoreleasepool {
+        %init;
+        SLLog(@"Slip %s ctor (%s) target=%@", SL_VERSION, __DATE__, SLTargetBundleId());
+
+        int openToken = -1, closeToken = -1;
+        notify_register_dispatch(SL_OPEN_NOTIFICATION, &openToken, dispatch_get_main_queue(), ^(int token) {
+            SLLog(@"[notify] open");
+            [[SLWindow shared] openWithBundleId:SLTargetBundleId()];
+        });
+        notify_register_dispatch(SL_CLOSE_NOTIFICATION, &closeToken, dispatch_get_main_queue(), ^(int token) {
+            SLLog(@"[notify] close");
+            [[SLWindow shared] close];
+        });
+    }
+}

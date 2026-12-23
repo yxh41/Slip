@@ -1,0 +1,9 @@
+Package: com.yxh41.slip
+Name: Slip
+Version: 0.1.0
+Architecture: iphoneos-arm64e
+Description: 轻窗（iOS 16 roothide）：单会话可交互小窗 PoC
+Maintainer: yxh41
+Author: yxh41
+Section: Tweaks
+Depends: firmware (>=16.0), ellekit
