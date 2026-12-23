@@ -8,6 +8,10 @@
 #import "SLWindow.h"
 #import "SLSceneHost.h"
 
+// SDK 里 SBHomeScreenViewController 只有前向声明，补继承以便编译期看到 view 属性。
+@interface SBHomeScreenViewController : UIViewController
+@end
+
 static SLTriggerView *SLEnsureTriggerOnView(UIView *hostView) {
     if (!hostView) return nil;
     for (UIView *v in hostView.subviews) {
