@@ -1,6 +1,10 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define SL_VERSION "0.1.0"
 
 /// 外部唤起通知名（可在越狱终端 `notifyutil -p com.yxh41.slip.open` 触发）
@@ -25,3 +29,7 @@ CGFloat SLTriggerZoneHeight(void);
 
 /// 安全闸门：锁屏可见 / 前台不是 SpringBoard 时返回 YES
 BOOL SLInteractionBlocked(void);
+
+#ifdef __cplusplus
+}
+#endif
