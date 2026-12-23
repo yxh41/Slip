@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.1）
+# 轻窗 Slip（PoC · v0.1.2）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -6,7 +6,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 | 项 | 值 |
 |---|---|
-| 唤出 | 屏幕**左下角 / 右下角** 58×65pt 区域内上滑；或 `notify_post("com.yxh41.slip.open")` |
+| 唤出 | 屏幕**左下角 / 右下角** 64×80pt 区域内上滑；或 `notify_post("com.yxh41.slip.open")` |
 | 窗口数量 | 同时只开一个（新开先关旧） |
 | 默认形态 | 9:16 居中浮卡 → 0.45s 后自动吸附**右下角** 156pt 宽挂靠 |
 
@@ -38,13 +38,28 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
   它返回的是 SpringBoard 自己（`com.apple.springboard`）⇒ 恒判阻塞、触发层 `hitTest:` 恒 nil，
   上滑完全没反应。改用 `SLFrontBundleId()` 取 `bundleIdentifier` / `displayIdentifier`，
   仅在它非 `com.apple.springboard` 时阻塞。
+- **v0.1.2**：修「成功触发一次后再也触发不到」+ 手势难触发。
+  - 根因一（闸门）：开窗后 `launchApplicationWithIdentifier` 把托管 App 带到前台，
+    `SLInteractionBlocked()` 对「前台≠SpringBoard」一律阻塞 ⇒ 窗口未关期间触发区恒 nil。
+    新增 `SLHostedBundleId()`，只放行「前台正是 Slip 当前托管的那个 App」；
+    挂靠态再触发同目标把卡片拉回居中浮卡；换目标仍走新开先关旧。
+  - 根因二（手感/冲突）：旧触发层是满屏透明视图靠 `hitTest:` 抢 58×65pt 触摸，
+    既吞掉下角 Dock 图标点击，又只在 pan `Ended` 判 `t.y<-55 && v.y<-200`，
+    容易被主屏滚动/系统手势先取消。改为识别器挂在主屏 window 上
+    （`cancelsTouchesInView=NO`、`delaysTouchesEnded=NO`、允许同时识别），
+    触发区 64×80pt，`Changed` 阶段满足 `t.y<-48 && v.y<-120` 或 `t.y<-72` 即命中；
+    并补 `下角触摸落脚` / `闸门阻塞` / `未达阈值` 诊断日志（没到落脚=触摸没进识别器；到落脚没命中=看后两行）。
 
 ## 真机验证清单
 
-1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.1 ctor`。
-2. 主屏右下角上滑，日志应依次出现 `open` → `launchApplicationWithIdentifier` → `命中 scene` →
+1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.2 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
+2. 主屏右下角上滑，日志应依次出现 `下角触摸落脚` → `下角上滑命中` →
+   `open` → `launchApplicationWithIdentifier` → `命中 scene` →
    `sceneStack 构造 main=N` → `LIVE` → `已装入 sceneStack`。
+   - 连上滑没任何新日志：触摸没进识别器（看是否锁屏/前台非主屏，或其它窗口覆盖）。
+   - 有 `落脚` 无 `命中`：看是 `闸门阻塞` 还是 `未达阈值`（后者带 translation/velocity）。
 3. 观察右下角 156pt 卡片是否显示 Safari 实时画面、能否滚动/点击。
 4. 点顶部 grabber 恢复居中；上滑 grabber 收起，日志出现 `close`。
-5. 若日志停在 `暂无可渲染 layer` 或 `10s 内未拿到可用 FBScene`，说明 iOS 16.5 下该托管路径不通，
+5. 挂靠态（窗口未关）在左下角再上滑：应出现 `同目标再触发 ⇒ 浮卡居中`。
+6. 若日志停在 `暂无可渲染 layer` 或 `10s 内未拿到可用 FBScene`，说明 iOS 16.5 下该托管路径不通，
    先停，不堆功能掩盖。

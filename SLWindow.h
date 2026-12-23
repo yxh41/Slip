@@ -8,6 +8,7 @@
 - (void)close;
 @end
 
-/// 挂在 SpringBoard 主屏上的透明触发层：仅左右下角 58×65pt 认领触摸，其余全穿透。
+/// 挂在 SpringBoard 主屏上的透明触发层：不参与 hitTest（不吞图标点击），识别器挂在主屏 window 上。
 @interface SLTriggerView : UIView
+- (void)attachRecognizerToHostView:(UIView *)hostView;
 @end

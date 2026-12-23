@@ -5,7 +5,7 @@
 extern "C" {
 #endif
 
-#define SL_VERSION "0.1.1"
+#define SL_VERSION "0.1.2"
 
 /// 外部唤起通知名（可在越狱终端 `notifyutil -p com.yxh41.slip.open` 触发）
 #define SL_OPEN_NOTIFICATION "com.yxh41.slip.open"
@@ -27,8 +27,13 @@ CGFloat SLDockedWidth(void);
 CGFloat SLTriggerZoneWidth(void);
 CGFloat SLTriggerZoneHeight(void);
 
-/// 安全闸门：锁屏可见 / 前台不是 SpringBoard 时返回 YES
+/// 安全闸门：锁屏可见 / 前台不是 SpringBoard 且不是 Slip 自己托管的 App 时返回 YES
 BOOL SLInteractionBlocked(void);
+
+/// Slip 当前托管的 bundleID（未开窗时 nil）。
+/// 🔴 开窗后托管 App 会被带到前台，闸门必须放行它，否则打开一次后触发层永久失效。
+void SLSetHostedBundleId(NSString *bid);
+NSString *SLHostedBundleId(void);
 
 #ifdef __cplusplus
 }

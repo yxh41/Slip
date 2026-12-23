@@ -14,16 +14,19 @@
 
 static SLTriggerView *SLEnsureTriggerOnView(UIView *hostView) {
     if (!hostView) return nil;
+    SLTriggerView *tv = nil;
     for (UIView *v in hostView.subviews) {
-        if ([v isKindOfClass:[SLTriggerView class]]) {
-            v.frame = hostView.bounds;
-            return (SLTriggerView *)v;
-        }
+        if ([v isKindOfClass:[SLTriggerView class]]) { tv = (SLTriggerView *)v; break; }
     }
-    SLTriggerView *tv = [[SLTriggerView alloc] initWithFrame:hostView.bounds];
-    tv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    [hostView addSubview:tv];
-    SLLog(@"[trigger] 已挂到 %@", NSStringFromClass([hostView class]));
+    if (!tv) {
+        tv = [[SLTriggerView alloc] initWithFrame:hostView.bounds];
+        tv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [hostView addSubview:tv];
+        SLLog(@"[trigger] 已挂到 %@", NSStringFromClass([hostView class]));
+    }
+    tv.frame = hostView.bounds;
+    // 每次布局都尝试把识别器挂到（已存在的）主屏 window 上；viewDidLoad 时 window 还是 nil。
+    [tv attachRecognizerToHostView:hostView];
     return tv;
 }
 
@@ -35,6 +38,11 @@ static SLTriggerView *SLEnsureTriggerOnView(UIView *hostView) {
 }
 
 - (void)viewDidLayoutSubviews {
+    %orig;
+    SLEnsureTriggerOnView(self.view);
+}
+
+- (void)viewDidAppear:(BOOL)animated {
     %orig;
     SLEnsureTriggerOnView(self.view);
 }

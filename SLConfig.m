@@ -99,11 +99,27 @@ CGFloat SLDockedWidth(void) {
 }
 
 CGFloat SLTriggerZoneWidth(void) {
-    return 58.0;
+    return 64.0;
 }
 
 CGFloat SLTriggerZoneHeight(void) {
-    return 65.0;
+    return 80.0;
+}
+
+static NSString *sSLHostedBundleId = nil;
+static pthread_mutex_t sSLHostedLock = PTHREAD_MUTEX_INITIALIZER;
+
+void SLSetHostedBundleId(NSString *bid) {
+    pthread_mutex_lock(&sSLHostedLock);
+    sSLHostedBundleId = bid.length ? [bid copy] : nil;
+    pthread_mutex_unlock(&sSLHostedLock);
+}
+
+NSString *SLHostedBundleId(void) {
+    pthread_mutex_lock(&sSLHostedLock);
+    NSString *v = sSLHostedBundleId;
+    pthread_mutex_unlock(&sSLHostedLock);
+    return v;
 }
 
 /// 取对象的 bundleIdentifier / displayIdentifier。
@@ -130,7 +146,15 @@ BOOL SLInteractionBlocked(void) {
     if (sbApp && [sbApp respondsToSelector:frontSel]) {
         id front = ((id (*)(id, SEL))objc_msgSend)(sbApp, frontSel);
         NSString *fb = SLFrontBundleId(front);
-        if (fb.length) return ![fb isEqualToString:@"com.apple.springboard"];
+        if (fb.length) {
+            if (![fb isEqualToString:@"com.apple.springboard"]) {
+                // 🔴 v0.1.2：Slip 打开后 launchApplicationWithIdentifier 会把托管 App 变成前台，
+                // 旧逻辑对「前台≠SpringBoard」一律阻塞 ⇒ 成功触发一次后，窗口没关之前触发区永远失效。
+                // 只放行「前台正是 Slip 当前托管的那个 App」（挂靠态再触发同目标会拉回浮卡；换目标走新开先关旧）。
+                NSString *hosted = SLHostedBundleId();
+                if (!(hosted.length && [fb isEqualToString:hosted])) return YES;
+            }
+        }
     }
     Class ls = NSClassFromString(@"SBLockScreenManager");
     id lsMgr = (ls && [ls respondsToSelector:@selector(sharedInstance)])

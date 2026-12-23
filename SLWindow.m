@@ -132,10 +132,21 @@ typedef NS_ENUM(NSInteger, SLWindowState) {
 
 - (void)openWithBundleId:(NSString *)bundleId {
     if (bundleId.length == 0) return;
-    if (_open && [_bundleId isEqualToString:bundleId]) return;
+    if (_open && !_closing && [_bundleId isEqualToString:bundleId]) {
+        // 🔴 v0.1.2：同一目标已开着时不再无声返回——挂靠态再触发把卡片拉回居中浮卡，给用户明确反馈。
+        _autoDockScheduled = NO;
+        if (_state != SLWindowStateFloat) {
+            [self animateCardToFrame:[self floatFrame] state:SLWindowStateFloat];
+            SLLog(@"[window] 同目标再触发 ⇒ 浮卡居中 %@", bundleId);
+        } else {
+            SLLog(@"[window] 同目标再触发（已在浮卡）%@", bundleId);
+        }
+        return;
+    }
     if (_open) [self close];
 
     _bundleId = [bundleId copy];
+    SLSetHostedBundleId(_bundleId);
     _open = YES;
     _closing = NO;
     _state = SLWindowStateFloat;
@@ -171,6 +182,7 @@ typedef NS_ENUM(NSInteger, SLWindowState) {
     _closing = YES;
     _autoDockScheduled = NO;
     SLLog(@"[window] close");
+    SLSetHostedBundleId(nil);
     [[SLSceneHost shared] close];
     _bundleId = nil;
     [UIView animateWithDuration:0.22
@@ -286,39 +298,99 @@ typedef NS_ENUM(NSInteger, SLWindowState) {
 
 #pragma mark - 左右下角触发层
 
-@implementation SLTriggerView
+static BOOL SLPointInTriggerCorner(CGPoint p, CGSize size) {
+    CGFloat w = SLTriggerZoneWidth();
+    CGFloat h = SLTriggerZoneHeight();
+    BOOL left  = (p.x >= 0.0 && p.x <= w && p.y >= size.height - h && p.y <= size.height);
+    BOOL right = (p.x >= size.width - w && p.x <= size.width && p.y >= size.height - h && p.y <= size.height);
+    return left || right;
+}
+
+@interface SLTriggerView () <UIGestureRecognizerDelegate>
+@end
+
+@implementation SLTriggerView {
+    UIPanGestureRecognizer *_pan;
+    __weak UIView *_recognizerHost;
+    BOOL _fired;
+}
 
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
     if (self) {
         self.backgroundColor = [UIColor clearColor];
-        self.userInteractionEnabled = YES;
-        UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleTriggerPan:)];
-        [self addGestureRecognizer:pan];
+        // 🔴 v0.1.2：旧版靠满屏视图 hitTest 抢下角触摸，会吞掉 Dock 图标点击，也容易被上层/别的手势压住。
+        // 现在本视图只当几何标记（userInteractionEnabled=NO + hitTest 恒 nil），
+        // 识别器挂到主屏 window 上：子视图照常收触摸，pan 与主屏滚动/系统/其他插件手势同时识别。
+        self.userInteractionEnabled = NO;
+        _pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleTriggerPan:)];
+        _pan.maximumNumberOfTouches = 1;
+        _pan.cancelsTouchesInView = NO;
+        _pan.delaysTouchesEnded = NO;
+        _pan.delegate = self;
     }
     return self;
 }
 
-- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    if (self.hidden || SLInteractionBlocked()) return nil;
-    CGRect b = self.bounds;
-    CGFloat w = SLTriggerZoneWidth();
-    CGFloat h = SLTriggerZoneHeight();
-    BOOL left  = CGRectContainsPoint(CGRectMake(0, b.size.height - h, w, h), point);
-    BOOL right = CGRectContainsPoint(CGRectMake(b.size.width - w, b.size.height - h, w, h), point);
-    if (!left && !right) return nil;
-    return [super hitTest:point withEvent:event];
+- (void)attachRecognizerToHostView:(UIView *)hostView {
+    UIView *target = hostView.window ?: hostView;
+    if (!target || _recognizerHost == target) return;
+    if (_pan.view) [_pan.view removeGestureRecognizer:_pan];
+    [target addGestureRecognizer:_pan];
+    _recognizerHost = target;
 }
 
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    return nil;
+}
+
+#pragma mark - UIGestureRecognizerDelegate
+
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
+    if (g != _pan) return YES;
+    if (self.hidden || !self.window) return NO;
+    CGPoint p = [g locationInView:self];
+    if (!SLPointInTriggerCorner(p, self.bounds.size)) return NO;
+    _fired = NO;
+    SLLog(@"[trigger] 下角触摸落脚 (%.0f, %.0f) 区=%.0fx%.0f", p.x, p.y, SLTriggerZoneWidth(), SLTriggerZoneHeight());
+    return YES;
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    return YES;
+}
+
+#pragma mark - 上滑判定
+
 - (void)handleTriggerPan:(UIPanGestureRecognizer *)pan {
-    if (pan.state != UIGestureRecognizerStateEnded) return;
-    if (SLInteractionBlocked()) return;
+    UIGestureRecognizerState st = pan.state;
+    if (st == UIGestureRecognizerStateBegan) {
+        _fired = NO;
+        return;
+    }
+    if (st != UIGestureRecognizerStateChanged && st != UIGestureRecognizerStateEnded &&
+        st != UIGestureRecognizerStateCancelled) return;
+    if (_fired) return;
+    if (SLInteractionBlocked()) {
+        if (st != UIGestureRecognizerStateChanged) {
+            SLLog(@"[trigger] 闸门阻塞（前台非主屏且非 Slip 托管 App / 锁屏）state=%ld", (long)st);
+        }
+        return;
+    }
     CGPoint t = [pan translationInView:self];
     CGPoint v = [pan velocityInView:self];
-    if (t.y < -55 && v.y < -200) {
-        SLLog(@"[trigger] 下角上滑命中 translation=(%.0f, %.0f)", t.x, t.y);
-        [[SLWindow shared] openWithBundleId:SLTargetBundleId()];
+    // 0.1.2 放宽 + 提前判定：手指还在屏上（Changed）满足也算命中，不必等 Ended（等 Ended 常已被系统手势 cancel）。
+    BOOL upEnough = (t.y < -48.0 && v.y < -120.0) || (t.y < -72.0 && fabs(t.x) < fabs(t.y) * 1.5);
+    if (!upEnough) {
+        if (st != UIGestureRecognizerStateChanged) {
+            SLLog(@"[trigger] 未达阈值 state=%ld translation=(%.0f, %.0f) v=(%.0f, %.0f)", (long)st, t.x, t.y, v.x, v.y);
+        }
+        return;
     }
+    _fired = YES;
+    SLLog(@"[trigger] 下角上滑命中 translation=(%.0f, %.0f) v=(%.0f, %.0f) state=%ld",
+          t.x, t.y, v.x, v.y, (long)st);
+    [[SLWindow shared] openWithBundleId:SLTargetBundleId()];
 }
 
 @end
