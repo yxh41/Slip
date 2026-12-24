@@ -485,22 +485,28 @@ static NSString *SLWindowStateName(SLWindowState st) {
         return;
     }
     CGRect cur = [self visualCardFrame];
-    CGPoint c = CGPointMake(CGRectGetMidX(cur), CGRectGetMidY(cur));
     CGFloat sw = self.bounds.size.width;
     CGFloat sh = self.bounds.size.height;
-    // 🔴 v0.1.11：吸附下边界从 55% 收到 70%。挂靠卡中心本来就在 ~76% 高度，
-    // 旧阈值要从挂靠态拖出 170pt 才脱角（真机连续 6 次被吸回左下）；现在上拖约 65pt 即脱角回浮卡。
-    BOOL nearRight = c.x > sw * 0.62 && c.y > sh * 0.70;
-    BOOL nearLeft  = c.x < sw * 0.38 && c.y > sh * 0.70;
+    // 🔴 v0.1.12：改用「卡片可视矩形到屏幕边的缝」判吸附，不再用中心点屏高百分比。
+    // v0.1.11 把下边界提到 70%（844*0.70=590.8pt）后，浮卡（可视高 608pt）中心最高只到 540pt（屏高 64%）
+    // ⇒ 浮卡永远够不到吸附线，拖到右下角松手也判「未靠角」被弹回中间（v0.1.11 日志 19 次浮卡拖动全回、
+    // 吸附 0 次）。现在：底缝 ≤70pt 且 左/右缝 ≤48pt 即吸附对应角；浮卡居中时左右缝各 54.5pt，不会误吸。
+    CGFloat gapLeft = CGRectGetMinX(cur);
+    CGFloat gapRight = sw - CGRectGetMaxX(cur);
+    CGFloat gapBottom = sh - CGRectGetMaxY(cur);
+    BOOL nearRight = gapRight <= 48.0 && gapBottom <= 70.0;
+    BOOL nearLeft  = gapLeft <= 48.0 && gapBottom <= 70.0;
     if (nearRight || nearLeft) {
         SLWindowState st = nearRight ? SLWindowStateDockedRight : SLWindowStateDockedLeft;
         [self animateCardToFrame:[self dockFrame:st] state:st];
-        SLLog(@"[window] 吸附 %@", nearRight ? @"右下角" : @"左下角");
+        SLLog(@"[window] 吸附 %@ 缝=(左%.0f 右%.0f 底%.0f)",
+              nearRight ? @"右下角" : @"左下角", gapLeft, gapRight, gapBottom);
     } else {
         CGPoint curMid = CGPointMake(CGRectGetMidX(cur), CGRectGetMidY(cur));
         BOOL moved = hypot(curMid.x - _dragStartCenter.x, curMid.y - _dragStartCenter.y) > 6.0;
         [self animateCardToFrame:[self floatFrame] state:SLWindowStateFloat];
-        if (moved) SLLog(@"[window] 松手未靠角 ⇒ 回浮卡");
+        if (moved) SLLog(@"[window] 松手未靠角 ⇒ 回浮卡 缝=(左%.0f 右%.0f 底%.0f)",
+                         gapLeft, gapRight, gapBottom);
     }
 }
 
