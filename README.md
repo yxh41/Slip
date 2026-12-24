@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.9）
+# 轻窗 Slip（PoC · v0.1.10）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -37,6 +37,10 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.10**：触发上滑放宽快速轻扫（v0.1.7 日志 `10:11:43 未达阈值 … translation=(-24, -36) v=(-519, -736)`）。
+  - 新增 `fastFlick = t.y < -28 && v.y < -450 && |tx| < |ty|*1.8`，高速度小位移向上轻扫也能唤出；
+    原 `t.y<-48 && v.y<-120` 与 `t.y<-72` 两条判定保留；其余触发/手势未动。
+  - 判据升至 v0.1.10。
 - **v0.1.9**：修 v0.1.8 键盘切换仍判成主栈变化（真机 v0.1.8 日志）。
   - 现象：`10:22:04~32` 每次键盘弹出/收起仍 `sceneStack 构造 main=2 keyboard=1/0` +
     `已装入 … 主栈=重挂`，从未出现 `键盘栈重建`。
@@ -143,7 +147,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 真机验证清单
 
-1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.9 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
+1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.10 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
 2. 主屏右下角上滑，日志应依次出现 `下角触摸落脚` → `下角上滑命中` →
    `open` → `launchApplicationWithIdentifier` → `命中 scene` → `[keeper] 保护 scene=…` →
    `settings foreground=1` →（冷启动 App 首批 layer 未到时会有一条 `暂无可渲染 layer，等 KVO/退避重试`，

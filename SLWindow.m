@@ -643,7 +643,9 @@ static BOOL SLPointInTriggerCorner(CGPoint p, CGSize size) {
     CGPoint t = [pan translationInView:self];
     CGPoint v = [pan velocityInView:self];
     // 0.1.2 放宽 + 提前判定：手指还在屏上（Changed）满足也算命中，不必等 Ended（等 Ended 常已被系统手势 cancel）。
-    BOOL upEnough = (t.y < -48.0 && v.y < -120.0) || (t.y < -72.0 && fabs(t.x) < fabs(t.y) * 1.5);
+    // 0.1.10 补快速轻扫：高速向上但位移不大（如 t.y=-36, v.y=-736）也算命中，避免「滑了没反应」。
+    BOOL fastFlick = (t.y < -28.0 && v.y < -450.0 && fabs(t.x) < fabs(t.y) * 1.8);
+    BOOL upEnough = fastFlick || (t.y < -48.0 && v.y < -120.0) || (t.y < -72.0 && fabs(t.x) < fabs(t.y) * 1.5);
     if (!upEnough) {
         if (st != UIGestureRecognizerStateChanged) {
             SLLog(@"[trigger] 未达阈值 state=%ld translation=(%.0f, %.0f) v=(%.0f, %.0f)", (long)st, t.x, t.y, v.x, v.y);
