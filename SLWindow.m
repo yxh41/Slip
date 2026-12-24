@@ -118,15 +118,15 @@ static const CGFloat SLStatusBarCanvasRatio = 47.0 / 844.0;
 }
 @end
 
-#pragma mark - 卡片顶部一体条（v0.1.15 取代卡外悬浮胶囊）
+#pragma mark - 卡片顶部不可见操作区（v0.1.16：常驻控件全部撤掉）
 
-/// 🔴 v0.1.15：用户反馈卡外悬浮胶囊+关闭按钮破坏小窗整体观感（像飘在卡片上方的一颗外来药丸）。
-/// 改成贴在卡片顶部内侧的一体条：顶部两角与卡片圆角一致、背景自上而下黑色渐隐（像卡片自己的
-/// 标题/把手区），中间一枚小拉条、右侧一枚淡 × 圆钮。整条可拖动卡片、点按切 浮卡↔挂靠、上滑收起。
+/// 🔴 v0.1.15 的一体条虽然贴进卡片，但渐变底在浅色页面上仍显出一条「灰层」，× 圆钮也像外挂件。
+/// v0.1.16：卡片表面默认零多余元素——顶部只留一块不可见操作区（高度按画布状态栏 47/844 夹 24~34pt）：
+///   拖动 = 移动卡片；点按 = 切 浮卡↔挂靠；上滑 = 收起交还全屏；
+///   长按 0.35s = 显形一枚白 × 深色圆钮（3s 自动隐去），点它 = 纯关闭。
 @interface SLGrabberView : UIView
-@property (nonatomic, strong) CAGradientLayer *scrim;
-@property (nonatomic, strong) UIView *pill;
 @property (nonatomic, strong) UIButton *closeButton;
+- (void)setCloseVisible:(BOOL)visible animated:(BOOL)animated;
 @end
 
 @implementation SLGrabberView
@@ -135,52 +135,45 @@ static const CGFloat SLStatusBarCanvasRatio = 47.0 / 844.0;
     if (self) {
         self.backgroundColor = [UIColor clearColor];
         self.userInteractionEnabled = YES;
-        self.clipsToBounds = YES;
-        self.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
-
-        _scrim = [CAGradientLayer layer];
-        _scrim.colors = @[ (id)[UIColor colorWithWhite:0.0 alpha:0.60].CGColor,
-                           (id)[UIColor colorWithWhite:0.0 alpha:0.0].CGColor ];
-        _scrim.locations = @[ @0.0, @1.0 ];
-        [self.layer addSublayer:_scrim];
-
-        _pill = [[UIView alloc] initWithFrame:CGRectZero];
-        _pill.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.85];
-        _pill.layer.cornerRadius = 2.0;
-        _pill.userInteractionEnabled = NO;
-        [self addSubview:_pill];
 
         _closeButton = [UIButton buttonWithType:UIButtonTypeCustom];
-        _closeButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
-        _closeButton.tintColor = [UIColor colorWithWhite:1.0 alpha:0.95];
+        _closeButton.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.55];
+        _closeButton.tintColor = [UIColor whiteColor];
+        _closeButton.alpha = 0.0;
+        _closeButton.hidden = YES;
         UIImageSymbolConfiguration *cfg =
-            [UIImageSymbolConfiguration configurationWithPointSize:9.0 weight:UIImageSymbolWeightSemibold];
+            [UIImageSymbolConfiguration configurationWithPointSize:11.0 weight:UIImageSymbolWeightSemibold];
         UIImage *xmark = [UIImage systemImageNamed:@"xmark" withConfiguration:cfg];
         if (xmark) {
             [_closeButton setImage:xmark forState:UIControlStateNormal];
         } else {
-            // 无 SF Symbol 时退回字符 ×，保证关闭入口始终可见可点
+            // 无 SF Symbol 时退回字符 ×，保证显形后能关
             [_closeButton setTitle:@"×" forState:UIControlStateNormal];
-            _closeButton.titleLabel.font = [UIFont boldSystemFontOfSize:14.0];
-            [_closeButton setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.95] forState:UIControlStateNormal];
+            _closeButton.titleLabel.font = [UIFont boldSystemFontOfSize:15.0];
+            [_closeButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
         }
         [self addSubview:_closeButton];
     }
     return self;
 }
 
+- (void)setCloseVisible:(BOOL)visible animated:(BOOL)animated {
+    if (visible) _closeButton.hidden = NO;
+    [UIView animateWithDuration:(animated ? 0.16 : 0.0)
+                     animations:^{
+        self->_closeButton.alpha = visible ? 1.0 : 0.0;
+    } completion:^(BOOL finished) {
+        if (!visible) self->_closeButton.hidden = YES;
+    }];
+}
+
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGSize s = self.bounds.size;
     if (s.width < 1.0 || s.height < 1.0) return;
-    _scrim.frame = self.bounds;
-    // 顶部两角与卡片可视圆角一致（卡片 radius 24 随卡片等比缩放）
-    self.layer.cornerRadius = MIN(24.0, round(s.height * 0.7));
-    CGFloat btn = MAX(18.0, s.height - 8.0);
+    CGFloat btn = MIN(30.0, MAX(22.0, round(s.height - 2.0)));
     _closeButton.frame = CGRectMake(s.width - btn - 6.0, round((s.height - btn) / 2.0), btn, btn);
     _closeButton.layer.cornerRadius = btn / 2.0;
-    CGFloat pillW = MIN(34.0, MAX(22.0, round(s.width * 0.12)));
-    _pill.frame = CGRectMake(round((s.width - pillW) / 2.0), round((s.height - 4.0) / 2.0), pillW, 4.0);
 }
 @end
 
@@ -209,8 +202,10 @@ static NSString *SLWindowStateName(SLWindowState st) {
     // v0.1.8：当前已挂载的主画面栈 / 键盘栈（主栈指针没变就原地复用，不再摘掉重挂）
     UIView *_mountedSceneStack;
     UIView *_mountedKeyboardStack;
-    // v0.1.14：触摸认领诊断（前 2 次打日志，证明卡片/胶囊内触摸没穿透）
+    // v0.1.14：触摸认领诊断（前 2 次打日志，证明卡片内触摸没穿透）
     NSUInteger _hitLogCount;
+    // v0.1.16：长按显形关闭钮的自动隐去序号
+    NSUInteger _closeRevealSeq;
 }
 
 + (instancetype)shared {
@@ -258,6 +253,13 @@ static NSString *SLWindowStateName(SLWindowState st) {
             [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleGrabberTap:)];
         [tap requireGestureRecognizerToFail:pan];
         [_grabberHost addGestureRecognizer:tap];
+        // v0.1.16：长按顶部显形关闭钮（平时不显示任何常驻控件）；短按松手时 longPress 先失败，tap 不延迟。
+        UILongPressGestureRecognizer *longPress =
+            [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleGrabberLongPress:)];
+        longPress.minimumPressDuration = 0.35;
+        longPress.allowableMovement = 12.0;
+        [_grabberHost addGestureRecognizer:longPress];
+        [tap requireGestureRecognizerToFail:longPress];
         [_grabberHost.closeButton addTarget:self
                                      action:@selector(handleCloseTap:)
                            forControlEvents:UIControlEventTouchUpInside];
@@ -355,6 +357,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
     _open = YES;
     _closing = NO;
     _state = SLWindowStateFloat;
+    [_grabberHost setCloseVisible:NO animated:NO];
     _autoDockPending = YES;
     _autoDockSeq++;
     _loggedContentScale = NO;
@@ -467,11 +470,33 @@ static NSString *SLWindowStateName(SLWindowState st) {
 
 - (void)handleCloseTap:(UIButton *)button {
     SLLog(@"[window] 点关闭按钮");
+    [self hideCloseButton];
     [self close];
+}
+
+/// v0.1.16：长按顶部 0.35s 显形关闭钮（3s 自动隐去），平时卡片表面零多余元素。
+- (void)handleGrabberLongPress:(UILongPressGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateBegan) return;
+    [_grabberHost setCloseVisible:YES animated:YES];
+    SLLog(@"[window] 长按顶部 ⇒ 显形关闭钮");
+    NSUInteger seq = ++_closeRevealSeq;
+    __weak SLWindow *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        SLWindow *ws = weakSelf;
+        if (!ws || seq != ws->_closeRevealSeq) return;
+        [ws hideCloseButton];
+    });
+}
+
+- (void)hideCloseButton {
+    _closeRevealSeq++;
+    [_grabberHost setCloseVisible:NO animated:YES];
 }
 
 - (void)handleGrabberTap:(UITapGestureRecognizer *)g {
     if (g.state != UIGestureRecognizerStateEnded) return;
+    [self hideCloseButton];
     _autoDockPending = NO;
     _autoDockSeq++;
     if (_state == SLWindowStateFloat) {
@@ -485,6 +510,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
 
 - (void)handleGrabberPan:(UIPanGestureRecognizer *)pan {
     if (pan.state == UIGestureRecognizerStateBegan) {
+        [self hideCloseButton];
         _autoDockPending = NO;
         _autoDockSeq++;
         _dragStartCenter = _card.center;
