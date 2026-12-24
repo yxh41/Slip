@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.14）
+# 轻窗 Slip（PoC · v0.1.15）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -37,6 +37,13 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.15**：卡外悬浮胶囊 → 卡片顶部一体条（用户反馈「顶部胶囊跟关闭按钮换种更整体美观的形式」）
+  - 去掉悬空在卡片上方 8pt 的 92x44 host + 88x30 药丸胶囊，改为贴在卡片**顶内侧**的一体条：
+    整宽 × 高度 `round(卡片高 × 47/844)` 夹在 24~34pt（浮卡 34pt、挂靠 24pt），顶部两角圆角与卡片一致，
+    背景改为自上而下黑 0.60→0 的 CAGradientLayer 渐变（像卡片自己的标题/把手区），中间 4pt 白拉条、
+    右侧淡 × 圆钮（直径 = 条高-8，最小 18pt）。手势不变：整条可拖动卡片、点按切 浮卡↔挂靠、上滑收起交还全屏、× 关闭。
+  - 认领区随之只剩卡片可视矩形（去掉 `visualCapsuleFrame` 第二次判定）；`handleHostFrameForCardFrame:` 改为返回卡片顶内侧条。
+  - 判据升至 v0.1.15。
 - **v0.1.14**：A 触摸与关闭 + B 键盘与视口一批
   - A1 触摸认领收口：`hitTest:` 只在 `_open && !_closing && !hidden` 时认领；认领区 = 卡片可视矩形 ∪ 胶囊实际矩形
     （88x30，去掉旧版 host 92x44 顶部 14pt 透明死区吞点击），关闭动画期间一律穿透；前 2 次认领打
@@ -178,7 +185,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 真机验证清单
 
-1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.14 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
+1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.15 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
 2. 主屏右下角上滑，日志应依次出现 `下角触摸落脚` → `下角上滑命中` →
    `open` → `launchApplicationWithIdentifier` → `命中 scene` → `[keeper] 保护 scene=…` →
    `settings foreground=1` →（冷启动 App 首批 layer 未到时会有一条 `暂无可渲染 layer，等 KVO/退避重试`，
@@ -195,7 +202,8 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
    `[host] 键盘栈重建 keyboard=N（主画面复用）` 与
    `[window] 已装入 sceneStack … 主栈=复用 键盘=有/无`，不应再出现 `sceneStack 构造` 或 `主栈=重挂`；
    主画面不闪、卡片内滚动位置不重置。
-4. **A 触摸与关闭（v0.1.14）**：卡片/胶囊内首次点按日志有 `触摸认领 于=卡片` / `于=胶囊`；胶囊正上方 14pt 空白处点按应落到背后图标（不吞）；
+4. **A 触摸与关闭 + 外观（v0.1.14/15）**：卡片内首次点按日志有 `触摸认领 于=卡片`；卡片顶部是贴边渐变条（中间拉条、右侧淡 ×，
+   不再有悬空胶囊）；点顶部条空白处 = 切 浮卡↔挂靠，拖顶部条 = 移动/吸附，顶部条上滑 = 收起交还全屏；
    点胶囊 `×` 关闭时不误触背后 App（动画期间穿透）；胶囊上滑收起应出现 `上滑收起 ⇒ 交还全屏 com.apple.mobilesafari` →
    `交还全屏 com.apple.mobilesafari` → `[host] 交还全屏 … ⇒ 已发出`，随后 Safari 以全屏打开。
 5. 操作胶囊（卡片上方小胶囊）：点一下切 浮卡 ↔ 右下挂靠；按住拖动卡片，松手靠近左下/右下吸附

@@ -11,10 +11,11 @@ typedef NS_ENUM(NSInteger, SLWindowState) {
     SLWindowStateDockedLeft,
 };
 
-// 悬浮操作胶囊（在卡片上方，不遮挡 App 内容）：左半拖动条、右半关闭按钮。
-static const CGFloat SLHandleHostWidth = 92.0;
-static const CGFloat SLHandleHostHeight = 44.0;
-static const CGFloat SLHandleGap = 8.0;
+// v0.1.15：卡外悬浮胶囊改为卡片顶部一体条（贴在卡片顶内侧，像卡片自己的标题/把手区）。
+// 高度按画布状态栏 47/844 比例随卡片缩放，夹在 24~34pt：浮卡 34pt、挂靠 24pt。
+static const CGFloat SLChromeMinHeight = 24.0;
+static const CGFloat SLChromeMaxHeight = 34.0;
+static const CGFloat SLStatusBarCanvasRatio = 47.0 / 844.0;
 
 #pragma mark - 卡片（整屏画布等比缩放呈现面）
 
@@ -117,10 +118,13 @@ static const CGFloat SLHandleGap = 8.0;
 }
 @end
 
-#pragma mark - 悬浮操作胶囊
+#pragma mark - 卡片顶部一体条（v0.1.15 取代卡外悬浮胶囊）
 
+/// 🔴 v0.1.15：用户反馈卡外悬浮胶囊+关闭按钮破坏小窗整体观感（像飘在卡片上方的一颗外来药丸）。
+/// 改成贴在卡片顶部内侧的一体条：顶部两角与卡片圆角一致、背景自上而下黑色渐隐（像卡片自己的
+/// 标题/把手区），中间一枚小拉条、右侧一枚淡 × 圆钮。整条可拖动卡片、点按切 浮卡↔挂靠、上滑收起。
 @interface SLGrabberView : UIView
-@property (nonatomic, strong) UIView *capsule;
+@property (nonatomic, strong) CAGradientLayer *scrim;
 @property (nonatomic, strong) UIView *pill;
 @property (nonatomic, strong) UIButton *closeButton;
 @end
@@ -131,37 +135,36 @@ static const CGFloat SLHandleGap = 8.0;
     if (self) {
         self.backgroundColor = [UIColor clearColor];
         self.userInteractionEnabled = YES;
+        self.clipsToBounds = YES;
+        self.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
 
-        _capsule = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 88, 30)];
-        _capsule.backgroundColor = [UIColor colorWithWhite:0.06 alpha:0.78];
-        _capsule.layer.cornerRadius = 15.0;
-        _capsule.layer.borderWidth = 0.5;
-        _capsule.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
-        _capsule.userInteractionEnabled = YES;   // 关闭按钮需要收触摸；父级 host 的 pan 照样能识别胶囊内滑动
-        [self addSubview:_capsule];
+        _scrim = [CAGradientLayer layer];
+        _scrim.colors = @[ (id)[UIColor colorWithWhite:0.0 alpha:0.60].CGColor,
+                           (id)[UIColor colorWithWhite:0.0 alpha:0.0].CGColor ];
+        _scrim.locations = @[ @0.0, @1.0 ];
+        [self.layer addSublayer:_scrim];
 
-        _pill = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 28, 4)];
-        _pill.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.75];
+        _pill = [[UIView alloc] initWithFrame:CGRectZero];
+        _pill.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.85];
         _pill.layer.cornerRadius = 2.0;
         _pill.userInteractionEnabled = NO;
-        [_capsule addSubview:_pill];
+        [self addSubview:_pill];
 
         _closeButton = [UIButton buttonWithType:UIButtonTypeCustom];
-        _closeButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
-        _closeButton.layer.cornerRadius = 13.0;
-        _closeButton.tintColor = [UIColor colorWithWhite:1.0 alpha:0.90];
+        _closeButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
+        _closeButton.tintColor = [UIColor colorWithWhite:1.0 alpha:0.95];
         UIImageSymbolConfiguration *cfg =
-            [UIImageSymbolConfiguration configurationWithPointSize:10.0 weight:UIImageSymbolWeightBold];
+            [UIImageSymbolConfiguration configurationWithPointSize:9.0 weight:UIImageSymbolWeightSemibold];
         UIImage *xmark = [UIImage systemImageNamed:@"xmark" withConfiguration:cfg];
         if (xmark) {
             [_closeButton setImage:xmark forState:UIControlStateNormal];
         } else {
             // 无 SF Symbol 时退回字符 ×，保证关闭入口始终可见可点
             [_closeButton setTitle:@"×" forState:UIControlStateNormal];
-            _closeButton.titleLabel.font = [UIFont boldSystemFontOfSize:16.0];
-            [_closeButton setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.90] forState:UIControlStateNormal];
+            _closeButton.titleLabel.font = [UIFont boldSystemFontOfSize:14.0];
+            [_closeButton setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.95] forState:UIControlStateNormal];
         }
-        [_capsule addSubview:_closeButton];
+        [self addSubview:_closeButton];
     }
     return self;
 }
@@ -169,10 +172,15 @@ static const CGFloat SLHandleGap = 8.0;
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGSize s = self.bounds.size;
-    const CGFloat cw = 88.0, ch = 30.0;
-    _capsule.frame = CGRectMake(round((s.width - cw) / 2.0), s.height - ch, cw, ch);
-    _pill.center = CGPointMake(28.0, ch / 2.0);
-    _closeButton.frame = CGRectMake(cw - 38.0, (ch - 26.0) / 2.0, 26.0, 26.0);
+    if (s.width < 1.0 || s.height < 1.0) return;
+    _scrim.frame = self.bounds;
+    // 顶部两角与卡片可视圆角一致（卡片 radius 24 随卡片等比缩放）
+    self.layer.cornerRadius = MIN(24.0, round(s.height * 0.7));
+    CGFloat btn = MAX(18.0, s.height - 8.0);
+    _closeButton.frame = CGRectMake(s.width - btn - 6.0, round((s.height - btn) / 2.0), btn, btn);
+    _closeButton.layer.cornerRadius = btn / 2.0;
+    CGFloat pillW = MIN(34.0, MAX(22.0, round(s.width * 0.12)));
+    _pill.frame = CGRectMake(round((s.width - pillW) / 2.0), round((s.height - 4.0) / 2.0), pillW, 4.0);
 }
 @end
 
@@ -239,7 +247,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
         _card.center = CGPointMake(self.bounds.size.width / 2.0, self.bounds.size.height / 2.0);
         [vc.view addSubview:_card];
 
-        // 操作胶囊挂在卡片上方（root view 里独立于卡片缩放），不遮挡 App 内容区。
+        // v0.1.15：顶部一体条与卡片同为 root view 子视图，几何由 handleHostFrameForCardFrame: 贴到卡片顶内侧。
         _grabberHost = [[SLGrabberView alloc] initWithFrame:CGRectZero];
         [vc.view addSubview:_grabberHost];
 
@@ -271,31 +279,25 @@ static NSString *SLWindowStateName(SLWindowState st) {
     return CGRectMake(c.x - v.width / 2.0, c.y - v.height / 2.0, v.width, v.height);
 }
 
+/// v0.1.15：一体条贴在卡片顶内侧（整宽 × 状态栏比例高度），不再悬空在卡片上方。
+- (CGFloat)chromeHeightForCardFrame:(CGRect)cf {
+    CGFloat h = round(cf.size.height * SLStatusBarCanvasRatio);
+    return MIN(SLChromeMaxHeight, MAX(SLChromeMinHeight, h));
+}
+
 - (CGRect)handleHostFrameForCardFrame:(CGRect)cf {
-    return CGRectMake(round(CGRectGetMidX(cf) - SLHandleHostWidth / 2.0),
-                      round(CGRectGetMinY(cf) - SLHandleHostHeight - SLHandleGap),
-                      SLHandleHostWidth, SLHandleHostHeight);
+    return CGRectMake(CGRectGetMinX(cf), CGRectGetMinY(cf), cf.size.width, [self chromeHeightForCardFrame:cf]);
 }
 
-/// 胶囊实际可视矩形（88x30，位于 host 底部；host 顶部 14pt 是透明死区，不认领触摸）。
-- (CGRect)visualCapsuleFrame {
-    CGRect cf = [self visualCardFrame];
-    CGRect host = [self handleHostFrameForCardFrame:cf];
-    return CGRectMake(round(CGRectGetMidX(host) - 44.0), CGRectGetMaxY(host) - 30.0, 88.0, 30.0);
-}
-
-// 窗口铺满整屏但只在卡片矩形与胶囊实际矩形内认领触摸，其余（以及关闭动画期间）完全穿透。
-// 🔴 v0.1.14：旧版按 host 92x44 认领，胶囊上方 14pt 透明死区会吞掉背后图标的点按；
-// 关闭动画期间也还认领触摸（挡住刚点下去的位置）。
+// 窗口铺满整屏但只在卡片可视矩形内认领触摸（顶部一体条就在卡片顶内侧，不再有卡外区域），
+// 其余区域以及关闭动画期间一律穿透。🔴 v0.1.14：关闭动画期间不认领。
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     if (!_open || _closing || self.hidden || !self.userInteractionEnabled) return nil;
     CGPoint local = [self convertPoint:point toView:self.rootViewController.view];
-    BOOL inCard = CGRectContainsPoint([self visualCardFrame], local);
-    BOOL inCapsule = !inCard && CGRectContainsPoint([self visualCapsuleFrame], local);
-    if (!inCard && !inCapsule) return nil;
+    if (!CGRectContainsPoint([self visualCardFrame], local)) return nil;
     if (_hitLogCount < 2) {
         _hitLogCount++;
-        SLLog(@"[window] 触摸认领 于=%@", inCard ? @"卡片" : @"胶囊");
+        SLLog(@"[window] 触摸认领 于=卡片");
     }
     return [super hitTest:point withEvent:event];
 }
