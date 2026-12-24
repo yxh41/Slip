@@ -488,8 +488,10 @@ static NSString *SLWindowStateName(SLWindowState st) {
     CGPoint c = CGPointMake(CGRectGetMidX(cur), CGRectGetMidY(cur));
     CGFloat sw = self.bounds.size.width;
     CGFloat sh = self.bounds.size.height;
-    BOOL nearRight = c.x > sw * 0.62 && c.y > sh * 0.55;
-    BOOL nearLeft  = c.x < sw * 0.38 && c.y > sh * 0.55;
+    // 🔴 v0.1.11：吸附下边界从 55% 收到 70%。挂靠卡中心本来就在 ~76% 高度，
+    // 旧阈值要从挂靠态拖出 170pt 才脱角（真机连续 6 次被吸回左下）；现在上拖约 65pt 即脱角回浮卡。
+    BOOL nearRight = c.x > sw * 0.62 && c.y > sh * 0.70;
+    BOOL nearLeft  = c.x < sw * 0.38 && c.y > sh * 0.70;
     if (nearRight || nearLeft) {
         SLWindowState st = nearRight ? SLWindowStateDockedRight : SLWindowStateDockedLeft;
         [self animateCardToFrame:[self dockFrame:st] state:st];
