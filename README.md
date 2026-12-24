@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.7）
+# 轻窗 Slip（PoC · v0.1.8）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -37,6 +37,17 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.8**：键盘弹出/收起不再整套重建主画面（真机 v0.1.7 日志）。
+  - v0.1.7 真机日志确认切 App 保护生效：`10:11:52 [keeper] 拦截降级 reasons=32 ⇒ 0` 后画面
+    保持 `main=2`、未掉层未黑卡。同时键盘弹出/收起 4 次（`10:12:04~11`）每次都把整个
+    `sceneStack` 删掉重挂（`main=2 keyboard=1/0` 全量重建），会闪一下、打断触摸状态。
+  - `SLSceneHost`：layer 签名拆成主画面 `_lastMainSignature` 与键盘 `_lastKeyboardSignature`
+    两个；主画面层变化才重建主栈（`SLBuildSceneStack`），只有键盘层变化时复用
+    `_currentSceneStack`，仅用 `SLBuildKeyboardStack` 重建/移除键盘层
+    （日志 `[host] 键盘栈重建 keyboard=N（主画面复用）`）。
+  - `SLWindow`：记录 `_mountedSceneStack/_mountedKeyboardStack`；收到同一个主栈指针时
+    不摘主画面，只替换键盘层；`已装入 sceneStack` 日志追加 `主栈=复用/重挂 键盘=有/无`。
+  - 判据升至 v0.1.8。
 - **v0.1.7**：补 v0.1.6 场景保护的两个盲点（真机 v0.1.6 日志）。
   - 日志里 `[keeper] 保护 … handle=无`：iOS 16 的 FBScene 没有 `sceneHandle/handle` 选择器，
     之前 `SLIsProtectedScene` 只按「scene/handle 指针相等」匹配；而
@@ -122,7 +133,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 真机验证清单
 
-1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.7 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
+1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.8 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
 2. 主屏右下角上滑，日志应依次出现 `下角触摸落脚` → `下角上滑命中` →
    `open` → `launchApplicationWithIdentifier` → `命中 scene` → `[keeper] 保护 scene=…` →
    `settings foreground=1` →（冷启动 App 首批 layer 未到时会有一条 `暂无可渲染 layer，等 KVO/退避重试`，
@@ -134,6 +145,9 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
    - 冷启动首次打开 Safari 可能要等几秒才有 layer，期间是转圈加载卡，别急着关。
 3. 观察卡片里是否是**整屏 Safari 缩小后的完整画面**（顶部地址栏、底部工具栏都在卡片内，
    不裁切不黑边），在卡片里点地址栏/按钮/滚动是否与所见对得上。
+   点卡片里地址栏弹键盘 / 收起键盘时：日志应只有 `[host] 键盘栈重建 keyboard=N（主画面复用）`
+   与 `[window] 已装入 sceneStack … 主栈=复用 键盘=有/无`，不应再出现 `sceneStack 构造` 或 `主栈=重挂`；
+   主画面不闪、卡片内滚动位置不重置。
 4. 操作胶囊（卡片上方小胶囊）：点一下切 浮卡 ↔ 右下挂靠；按住拖动卡片，松手靠近左下/右下吸附
    （`吸附 左下角/右下角`）、其他位置回浮卡（`松手未靠角 ⇒ 回浮卡`）；胶囊上滑收起；点胶囊
    右侧 `×` 直接关闭（日志 `点关闭按钮` + `close`）。每次切换完成会看到 `形态 … 可视=… 内容比例=…`。

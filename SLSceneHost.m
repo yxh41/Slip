@@ -185,6 +185,49 @@ static UIView *SLBuildSceneStack(FBScene *scene, UIView **keyboardStackOut) {
     return sceneStack;
 }
 
+/// v0.1.8：只重建键盘层栈（主画面 layer 组没变时复用已挂载的 sceneStack，不再整栈摘掉重挂）。
+static UIView *SLBuildKeyboardStack(FBScene *scene) {
+    UIView *keyboardStack = nil;
+    @try {
+        FBSceneLayerManager *lm = nil;
+        if ([scene respondsToSelector:@selector(layerManager)]) lm = [scene layerManager];
+        if (!lm) lm = (FBSceneLayerManager *)[scene valueForKey:@"_layerManager"];
+        id raw = [lm respondsToSelector:@selector(layers)] ? [lm layers] : nil;
+        NSArray *layers = nil;
+        if ([raw respondsToSelector:@selector(array)]) layers = [raw array];
+        else if ([raw isKindOfClass:[NSArray class]]) layers = (NSArray *)raw;
+
+        CGRect frame = (CGRect){ CGPointZero, SLCanonicalSceneFrame().size };
+        keyboardStack = [[UIView alloc] initWithFrame:frame];
+        NSUInteger kbCount = 0;
+        for (FBSceneLayer *layer in layers) {
+            @try {
+                BOOL isKB = [layer respondsToSelector:@selector(isKeyboardLayer)] && [layer isKeyboardLayer];
+                if (!isKB) continue;
+                Class kc = NSClassFromString(@"_UIKeyboardLayerHostView");
+                if ([kc respondsToSelector:@selector(alloc)]) {
+                    UIView *v = ((UIView *(*)(id, SEL))objc_msgSend)(kc, NSSelectorFromString(@"alloc"));
+                    SEL initSel = NSSelectorFromString(@"initWithKeyboardLayer:owningScene:");
+                    if ([v respondsToSelector:initSel]) {
+                        v = ((UIView *(*)(id, SEL, id, id))objc_msgSend)(v, initSel, layer, scene);
+                        v.frame = keyboardStack.bounds;
+                        v.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+                        [keyboardStack addSubview:v];
+                        kbCount++;
+                    }
+                }
+            } @catch (NSException *e) {
+                SLLog(@"[host] keyboard layer 构造异常: %@", e.reason);
+            }
+        }
+        SLLog(@"[host] 键盘栈重建 keyboard=%lu（主画面复用）", (unsigned long)kbCount);
+        if (kbCount == 0) keyboardStack = nil;
+    } @catch (NSException *e) {
+        SLLog(@"[host] keyboard layerManager 异常: %@", e.reason);
+    }
+    return keyboardStack;
+}
+
 static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager **hmOut) {
     @try {
         FBSceneHostManager *hm = nil;
@@ -224,7 +267,11 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
     BOOL _hostingEnabled;
     NSUInteger _layerWaitSeq;
     // v0.1.5：上一次已构造/发布过的 layer 组签名，用于 KVO 去重
-    NSString *_lastLayerSignature;
+    // v0.1.8：拆成主画面/键盘两个签名，键盘变化只换键盘层，主画面栈复用
+    NSString *_lastMainSignature;
+    NSString *_lastKeyboardSignature;
+    UIView *_currentSceneStack;
+    UIView *_currentKeyboardStack;
 }
 
 + (instancetype)shared {
@@ -256,7 +303,10 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
     _settingsApplied = NO;
     _hostingEnabled = NO;
     _layerWaitSeq = 0;
-    _lastLayerSignature = nil;
+    _lastMainSignature = nil;
+    _lastKeyboardSignature = nil;
+    _currentSceneStack = nil;
+    _currentKeyboardStack = nil;
     SLLog(@"[host] open bundle=%@ gen=%lu", bundleId, (unsigned long)gen);
 
     BOOL launched = SLLaunchTarget(bundleId);
@@ -295,7 +345,10 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
     _settingsApplied = NO;
     _hostingEnabled = NO;
     _layerWaitSeq = 0;
-    _lastLayerSignature = nil;
+    _lastMainSignature = nil;
+    _lastKeyboardSignature = nil;
+    _currentSceneStack = nil;
+    _currentKeyboardStack = nil;
     _state = SLHostStateIdle;
 
     if (hm && [hm respondsToSelector:@selector(disableHostingForRequester:)]) {
@@ -384,7 +437,10 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
     _hostManager = nil;
     _fallbackHostView = nil;
     _activeBundleId = nil;
-    _lastLayerSignature = nil;
+    _lastMainSignature = nil;
+    _lastKeyboardSignature = nil;
+    _currentSceneStack = nil;
+    _currentKeyboardStack = nil;
     _settingsApplied = NO;
     _hostingEnabled = NO;
     _layerWaitSeq = 0;
@@ -402,8 +458,10 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
     });
 }
 
-/// 当前 layer 组的身份签名：层数 + 每层对象地址 / 是否键盘 / 是否有 externalSceneID。
-- (NSString *)layerSignatureForScene:(FBScene *)scene {
+/// 当前 layer 组拆成主画面 / 键盘两个签名：各自层对象地址（+external 长度）变化才重建对应栈。
+- (void)layerSignaturesForScene:(FBScene *)scene main:(NSString **)mainOut keyboard:(NSString **)kbOut {
+    NSString *mainSig = @"m";
+    NSString *kbSig = @"k";
     @try {
         FBSceneLayerManager *lm = nil;
         if ([scene respondsToSelector:@selector(layerManager)]) lm = [scene layerManager];
@@ -412,36 +470,61 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
         NSArray *layers = nil;
         if ([raw respondsToSelector:@selector(array)]) layers = [raw array];
         else if ([raw isKindOfClass:[NSArray class]]) layers = (NSArray *)raw;
-        NSMutableString *sig = [NSMutableString stringWithFormat:@"%lu", (unsigned long)layers.count];
+        NSMutableString *ms = [NSMutableString stringWithString:@"m"];
+        NSMutableString *ks = [NSMutableString stringWithString:@"k"];
         for (FBSceneLayer *layer in layers) {
             BOOL isKB = [layer respondsToSelector:@selector(isKeyboardLayer)] && [layer isKeyboardLayer];
             NSString *extID = [layer respondsToSelector:@selector(externalSceneID)] ? [layer externalSceneID] : nil;
-            [sig appendFormat:@"|%p:%d:%lu", (__bridge void *)layer, isKB ? 1 : 0, (unsigned long)extID.length];
+            if (isKB) {
+                [ks appendFormat:@"|%p:%lu", (__bridge void *)layer, (unsigned long)extID.length];
+            } else if (extID == nil) {
+                [ms appendFormat:@"|%p", (__bridge void *)layer];
+            }
         }
-        if (_fallbackHostView) [sig appendString:@"|fb"];
-        return sig;
-    } @catch (NSException *e) {
-        return @"";
-    }
+        if (_fallbackHostView) [ms appendString:@"|fb"];
+        mainSig = ms;
+        kbSig = ks;
+    } @catch (NSException *e) {}
+    if (mainOut) *mainOut = mainSig;
+    if (kbOut) *kbOut = kbSig;
 }
 
 /// 仅当 layer 组变化时重建并发布 sceneStack。
-/// 🔴 v0.1.5：旧版 KVO 每次 `layers` 通知都整套 remove + 重建，冷启动等 layer 时 0.24s 空转 12 次、
-/// 上屏后每次 layer 变化又整体重挂一次宿主视图（画面闪一下 / 触摸状态重置）。这里按签名去重。
+/// 🔴 v0.1.5：按签名去重，同一组 layer 不重复构造。
+/// 🔴 v0.1.8：主画面层与键盘层分开判定——键盘弹出/收起只换键盘层，主画面宿主视图原地复用
+///   （旧版每次键盘变化都 remove 整个 sceneStack 再重挂主画面，画面闪、触摸状态被打断）。
 - (BOOL)tryPublishFromLayersForGeneration:(NSUInteger)gen {
     if (gen != _generation || !_scene) return NO;
     if (_state == SLHostStateIdle || _state == SLHostStateReleasing) return NO;
-    NSString *sig = [self layerSignatureForScene:_scene];
-    if ([sig isEqualToString:_lastLayerSignature]) return NO;
-    _lastLayerSignature = sig;
-    UIView *keyboardStack = nil;
-    UIView *stack = SLBuildSceneStack(_scene, &keyboardStack);
-    if (!stack && _fallbackHostView) {
-        stack = [[UIView alloc] initWithFrame:(CGRect){ CGPointZero, SLCanonicalSceneFrame().size }];
-        [stack addSubview:_fallbackHostView];
+    NSString *mainSig = nil, *kbSig = nil;
+    [self layerSignaturesForScene:_scene main:&mainSig keyboard:&kbSig];
+    BOOL mainChanged = ![_lastMainSignature isEqualToString:mainSig];
+    BOOL kbChanged = ![_lastKeyboardSignature isEqualToString:kbSig];
+    if (!mainChanged && !kbChanged) return NO;
+
+    if (mainChanged) {
+        _lastMainSignature = mainSig;
+        _lastKeyboardSignature = kbSig;
+        UIView *keyboardStack = nil;
+        UIView *stack = SLBuildSceneStack(_scene, &keyboardStack);
+        if (!stack && _fallbackHostView) {
+            stack = [[UIView alloc] initWithFrame:(CGRect){ CGPointZero, SLCanonicalSceneFrame().size }];
+            [stack addSubview:_fallbackHostView];
+        }
+        if (!stack || stack.subviews.count == 0) return NO;
+        _currentSceneStack = stack;
+        _currentKeyboardStack = keyboardStack;
+        [self publishStack:stack keyboardStack:keyboardStack generation:gen];
+        return YES;
     }
-    if (!stack || stack.subviews.count == 0) return NO;
-    [self publishStack:stack keyboardStack:keyboardStack generation:gen];
+
+    // 只有键盘层变化：主画面栈不动，仅重建/移除键盘层
+    if (!_currentSceneStack) return NO;
+    _lastKeyboardSignature = kbSig;
+    BOOL hasKb = kbSig.length > 1;
+    UIView *keyboardStack = hasKb ? SLBuildKeyboardStack(_scene) : nil;
+    _currentKeyboardStack = keyboardStack;
+    [self publishStack:_currentSceneStack keyboardStack:keyboardStack generation:gen];
     return YES;
 }
 

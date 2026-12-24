@@ -198,6 +198,9 @@ static NSString *SLWindowStateName(SLWindowState st) {
     BOOL _loggedContentScale;
     CGPoint _dragStartCenter;
     CGSize _dragVisualSize;
+    // v0.1.8：当前已挂载的主画面栈 / 键盘栈（主栈指针没变就原地复用，不再摘掉重挂）
+    UIView *_mountedSceneStack;
+    UIView *_mountedKeyboardStack;
 }
 
 + (instancetype)shared {
@@ -339,6 +342,8 @@ static NSString *SLWindowStateName(SLWindowState st) {
     _autoDockSeq++;
     _loggedContentScale = NO;
     for (UIView *v in _card.sceneContainer.subviews) [v removeFromSuperview];
+    _mountedSceneStack = nil;
+    _mountedKeyboardStack = nil;
     [_card setLoading:YES];
 
     [SLSceneHost shared].delegate = self;
@@ -404,6 +409,8 @@ static NSString *SLWindowStateName(SLWindowState st) {
         self->_grabberHost.frame = CGRectZero;
         self->_state = SLWindowStateFloat;
         for (UIView *v in self->_card.sceneContainer.subviews) [v removeFromSuperview];
+        self->_mountedSceneStack = nil;
+        self->_mountedKeyboardStack = nil;
         [self->_card setLoading:NO];
     }];
 }
@@ -504,15 +511,28 @@ static NSString *SLWindowStateName(SLWindowState st) {
          generation:(NSUInteger)generation {
     if (!_open || ![_bundleId isEqualToString:bundleId]) return;
     UIView *container = _card.sceneContainer;
-    for (UIView *v in container.subviews) [v removeFromSuperview];
-    // 画布保持整屏逻辑尺寸（390x844），由 SLCardView 统一等比缩放到卡片；不再把 stack 压进卡片 bounds。
-    stack.frame = container.bounds;
-    stack.autoresizingMask = UIViewAutoresizingNone;
-    [container addSubview:stack];
-    if (keyboardStack) {
-        keyboardStack.frame = container.bounds;
-        keyboardStack.autoresizingMask = UIViewAutoresizingNone;
-        [container addSubview:keyboardStack];
+    // v0.1.8：主机层发布同一个 stack 指针时（仅键盘层变化）不摘主画面，只换键盘层。
+    BOOL mainChanged = (stack != _mountedSceneStack || stack.superview != container);
+    if (mainChanged) {
+        [_mountedSceneStack removeFromSuperview];
+        [_mountedKeyboardStack removeFromSuperview];
+        _mountedSceneStack = nil;
+        _mountedKeyboardStack = nil;
+        // 画布保持整屏逻辑尺寸（390x844），由 SLCardView 统一等比缩放到卡片；不再把 stack 压进卡片 bounds。
+        stack.frame = container.bounds;
+        stack.autoresizingMask = UIViewAutoresizingNone;
+        [container addSubview:stack];
+        _mountedSceneStack = stack;
+    }
+    if (keyboardStack != _mountedKeyboardStack || (keyboardStack && keyboardStack.superview != container)) {
+        [_mountedKeyboardStack removeFromSuperview];
+        _mountedKeyboardStack = nil;
+        if (keyboardStack) {
+            keyboardStack.frame = container.bounds;
+            keyboardStack.autoresizingMask = UIViewAutoresizingNone;
+            [container addSubview:keyboardStack];
+            _mountedKeyboardStack = keyboardStack;
+        }
     }
     [_card setLoading:NO];
     if (!_loggedContentScale) {
@@ -524,7 +544,8 @@ static NSString *SLWindowStateName(SLWindowState st) {
               cf.size.width / MAX(1.0, canvas.width));
         [self scheduleAutoDockIfPending];
     }
-    SLLog(@"[window] 已装入 sceneStack gen=%lu", (unsigned long)generation);
+    SLLog(@"[window] 已装入 sceneStack gen=%lu 主栈=%@ 键盘=%@", (unsigned long)generation,
+          mainChanged ? @"重挂" : @"复用", keyboardStack ? @"有" : @"无");
 }
 
 - (void)sceneHost:(SLSceneHost *)host
