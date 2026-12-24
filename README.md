@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.12）
+# 轻窗 Slip（PoC · v0.1.13）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -37,6 +37,12 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.13**：放宽「短距中速」上滑触发（v0.1.12 日志 `11:07:23.657 未达阈值 state=4 translation=(-17, -30) v=(-156, -248)`）。
+  - 根因：这次手指抬得早，`t.y=-30` 够不着 `-48`（第二条），速度 `v.y=-248` 够不着 `-450`（`fastFlick`），
+    两条都不中 ⇒ 被拒；紧接着 11:07:26 那次是「几乎没位移」（连 Pan 回调都没起），31.0 那次才命中。
+  - 新增 `shortPush = t.y < -26 && v.y < -180 && |tx| < |ty|*1.8` 并入 `upEnough`，与 `fastFlick` 同形只放宽度量；
+    原 `fastFlick` / `t.y<-48 && v.y<-120` / `t.y<-72` 三条保留。
+  - 判据升至 v0.1.13。
 - **v0.1.12**：修「浮卡拖到角落松不了手（回弹居中）」（v0.1.11 日志 19 次浮卡拖动全 `松手未靠角 ⇒ 回浮卡`、`吸附` 0 次，挂靠只能点胶囊）。
   - 根因：v0.1.11 把吸附下边界提到 `y > sh*0.70`（844 屏 = 590.8pt），而浮卡可视高 608pt，
     拖拽夹取后中心最高只到 `844-304 = 540pt`（屏高 64%）⇒ 浮卡永远够不到吸附线，
@@ -161,7 +167,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 真机验证清单
 
-1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.12 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
+1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.13 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
 2. 主屏右下角上滑，日志应依次出现 `下角触摸落脚` → `下角上滑命中` →
    `open` → `launchApplicationWithIdentifier` → `命中 scene` → `[keeper] 保护 scene=…` →
    `settings foreground=1` →（冷启动 App 首批 layer 未到时会有一条 `暂无可渲染 layer，等 KVO/退避重试`，
