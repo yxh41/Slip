@@ -201,6 +201,8 @@ static NSString *SLWindowStateName(SLWindowState st) {
     // v0.1.8：当前已挂载的主画面栈 / 键盘栈（主栈指针没变就原地复用，不再摘掉重挂）
     UIView *_mountedSceneStack;
     UIView *_mountedKeyboardStack;
+    // v0.1.14：触摸认领诊断（前 2 次打日志，证明卡片/胶囊内触摸没穿透）
+    NSUInteger _hitLogCount;
 }
 
 + (instancetype)shared {
@@ -275,13 +277,26 @@ static NSString *SLWindowStateName(SLWindowState st) {
                       SLHandleHostWidth, SLHandleHostHeight);
 }
 
-// 窗口铺满整屏但只在卡片矩形与上方操作胶囊内认领触摸，其余区域完全穿透给 SpringBoard / 其他 App。
+/// 胶囊实际可视矩形（88x30，位于 host 底部；host 顶部 14pt 是透明死区，不认领触摸）。
+- (CGRect)visualCapsuleFrame {
+    CGRect cf = [self visualCardFrame];
+    CGRect host = [self handleHostFrameForCardFrame:cf];
+    return CGRectMake(round(CGRectGetMidX(host) - 44.0), CGRectGetMaxY(host) - 30.0, 88.0, 30.0);
+}
+
+// 窗口铺满整屏但只在卡片矩形与胶囊实际矩形内认领触摸，其余（以及关闭动画期间）完全穿透。
+// 🔴 v0.1.14：旧版按 host 92x44 认领，胶囊上方 14pt 透明死区会吞掉背后图标的点按；
+// 关闭动画期间也还认领触摸（挡住刚点下去的位置）。
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    if (self.hidden || !self.userInteractionEnabled) return nil;
+    if (!_open || _closing || self.hidden || !self.userInteractionEnabled) return nil;
     CGPoint local = [self convertPoint:point toView:self.rootViewController.view];
-    CGRect card = [self visualCardFrame];
-    if (!CGRectContainsPoint(card, local) &&
-        !CGRectContainsPoint([self handleHostFrameForCardFrame:card], local)) return nil;
+    BOOL inCard = CGRectContainsPoint([self visualCardFrame], local);
+    BOOL inCapsule = !inCard && CGRectContainsPoint([self visualCapsuleFrame], local);
+    if (!inCard && !inCapsule) return nil;
+    if (_hitLogCount < 2) {
+        _hitLogCount++;
+        SLLog(@"[window] 触摸认领 于=%@", inCard ? @"卡片" : @"胶囊");
+    }
     return [super hitTest:point withEvent:event];
 }
 
@@ -384,10 +399,16 @@ static NSString *SLWindowStateName(SLWindowState st) {
 }
 
 - (void)close {
+    [self closeHandingBack:NO];
+}
+
+/// handBack=YES：关窗后把该 App 交还全屏（上滑收起用）。
+- (void)closeHandingBack:(BOOL)handBack {
     if (!_open || _closing) return;
     _closing = YES;
     _autoDockPending = NO;
     _autoDockSeq++;
+    NSString *handBackBundle = handBack ? [_bundleId copy] : nil;
     SLLog(@"[window] close");
     SLSetHostedBundleId(nil);
     [[SLSceneHost shared] close];
@@ -412,6 +433,10 @@ static NSString *SLWindowStateName(SLWindowState st) {
         self->_mountedSceneStack = nil;
         self->_mountedKeyboardStack = nil;
         [self->_card setLoading:NO];
+        if (handBackBundle.length > 0) {
+            SLLog(@"[window] 交还全屏 %@", handBackBundle);
+            SLBringBundleToForeground(handBackBundle);
+        }
     }];
 }
 
@@ -479,9 +504,10 @@ static NSString *SLWindowStateName(SLWindowState st) {
 
     CGPoint t = [pan translationInView:self.rootViewController.view];
     CGPoint v = [pan velocityInView:self.rootViewController.view];
-    // 胶囊上滑快速收起
+    // 胶囊上滑快速收起：交还全屏（v0.1.14）
     if (t.y < -80 && v.y < -250) {
-        [self close];
+        SLLog(@"[window] 上滑收起 ⇒ 交还全屏 %@", _bundleId ?: @"nil");
+        [self closeHandingBack:YES];
         return;
     }
     CGRect cur = [self visualCardFrame];
@@ -541,6 +567,13 @@ static NSString *SLWindowStateName(SLWindowState st) {
             [container addSubview:keyboardStack];
             _mountedKeyboardStack = keyboardStack;
         }
+    }
+    // v0.1.14：挂靠态弹键盘时自动切回居中浮卡（156 宽挂靠里键盘小到点不准，输入框也只剩一条缝）。
+    if (keyboardStack && _state != SLWindowStateFloat) {
+        _autoDockPending = NO;
+        _autoDockSeq++;
+        [self animateCardToFrame:[self floatFrame] state:SLWindowStateFloat];
+        SLLog(@"[window] 键盘弹出 ⇒ 挂靠切浮卡");
     }
     [_card setLoading:NO];
     if (!_loggedContentScale) {

@@ -26,3 +26,6 @@
 /// v0.1.6：钩子发现受保护 FBScene 被系统销毁时调用；清理并让窗口 fail-close，避免留黑卡。
 - (void)protectedSceneDidDie;
 @end
+
+/// v0.1.14：把 App 交还全屏（上滑收起小窗后调用）。
+void SLBringBundleToForeground(NSString *bundleId);

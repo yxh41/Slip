@@ -45,6 +45,37 @@ static BOOL SLLaunchTarget(NSString *bundleId) {
     return NO;
 }
 
+/// v0.1.14：上滑收起时把 App 交还全屏（suspended:NO ⇒ SpringBoard 切回该 App 全屏）。
+void SLBringBundleToForeground(NSString *bundleId) {
+    if (bundleId.length == 0) return;
+    BOOL ok = NO;
+    UIApplication *app = [UIApplication sharedApplication];
+    SEL sel = @selector(launchApplicationWithIdentifier:suspended:);
+    if ([app respondsToSelector:sel]) {
+        @try {
+            [app launchApplicationWithIdentifier:bundleId suspended:NO];
+            ok = YES;
+        } @catch (NSException *e) {
+            SLLog(@"[host] 交还全屏异常: %@", e.reason);
+        }
+    }
+    if (!ok) {
+        Class ws = NSClassFromString(@"LSApplicationWorkspace");
+        id space = (ws && [ws respondsToSelector:@selector(defaultWorkspace)])
+            ? ((id (*)(id, SEL))objc_msgSend)(ws, @selector(defaultWorkspace)) : nil;
+        SEL openSel = NSSelectorFromString(@"openApplicationWithBundleID:");
+        if (space && [space respondsToSelector:openSel]) {
+            @try {
+                ((void (*)(id, SEL, id))objc_msgSend)(space, openSel, bundleId);
+                ok = YES;
+            } @catch (NSException *e) {
+                SLLog(@"[host] 交还全屏 workspace 异常: %@", e.reason);
+            }
+        }
+    }
+    SLLog(@"[host] 交还全屏 %@ ⇒ %@", bundleId, ok ? @"已发出" : @"无可用入口");
+}
+
 static FBScene *SLFindScene(NSString *bundleId) {
     if (bundleId.length == 0) return nil;
     Class mgrCls = NSClassFromString(@"FBSceneManager");
