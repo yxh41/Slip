@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.8）
+# 轻窗 Slip（PoC · v0.1.9）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -37,6 +37,16 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.9**：修 v0.1.8 键盘切换仍判成主栈变化（真机 v0.1.8 日志）。
+  - 现象：`10:22:04~32` 每次键盘弹出/收起仍 `sceneStack 构造 main=2 keyboard=1/0` +
+    `已装入 … 主栈=重挂`，从未出现 `键盘栈重建`。
+  - 根因：v0.1.8 的主画面签名用 `FBSceneLayer` **对象指针**，但 `layerManager.layers`
+    返回的包装对象跨回调不保证同一指针（每次键盘 KVO 主层对象地址也变）⇒ 主签名每次都变。
+  - 修复：新增 `SLLayerStableToken()`，优先用层对象稳定字段 `contextID` / `layerID` /
+    `sceneLayerID` / `layerIdentifier` / `level`（按选择器返回编码安全取值）做身份，
+    都取不到才退回对象指针；主/键盘签名改用它。新增 `[host] 层签名变化 主=… 键=…`
+    诊断日志（每次签名变化一条），可直接确认键盘切换时主签名是否保持。
+  - 判据升至 v0.1.9。
 - **v0.1.8**：键盘弹出/收起不再整套重建主画面（真机 v0.1.7 日志）。
   - v0.1.7 真机日志确认切 App 保护生效：`10:11:52 [keeper] 拦截降级 reasons=32 ⇒ 0` 后画面
     保持 `main=2`、未掉层未黑卡。同时键盘弹出/收起 4 次（`10:12:04~11`）每次都把整个
@@ -133,7 +143,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 真机验证清单
 
-1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.8 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
+1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.9 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
 2. 主屏右下角上滑，日志应依次出现 `下角触摸落脚` → `下角上滑命中` →
    `open` → `launchApplicationWithIdentifier` → `命中 scene` → `[keeper] 保护 scene=…` →
    `settings foreground=1` →（冷启动 App 首批 layer 未到时会有一条 `暂无可渲染 layer，等 KVO/退避重试`，
@@ -145,8 +155,9 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
    - 冷启动首次打开 Safari 可能要等几秒才有 layer，期间是转圈加载卡，别急着关。
 3. 观察卡片里是否是**整屏 Safari 缩小后的完整画面**（顶部地址栏、底部工具栏都在卡片内，
    不裁切不黑边），在卡片里点地址栏/按钮/滚动是否与所见对得上。
-   点卡片里地址栏弹键盘 / 收起键盘时：日志应只有 `[host] 键盘栈重建 keyboard=N（主画面复用）`
-   与 `[window] 已装入 sceneStack … 主栈=复用 键盘=有/无`，不应再出现 `sceneStack 构造` 或 `主栈=重挂`；
+   点卡片里地址栏弹键盘 / 收起键盘时：日志应只有 `[host] 层签名变化 主=… 键=…`（主部分应保持不变）、
+   `[host] 键盘栈重建 keyboard=N（主画面复用）` 与
+   `[window] 已装入 sceneStack … 主栈=复用 键盘=有/无`，不应再出现 `sceneStack 构造` 或 `主栈=重挂`；
    主画面不闪、卡片内滚动位置不重置。
 4. 操作胶囊（卡片上方小胶囊）：点一下切 浮卡 ↔ 右下挂靠；按住拖动卡片，松手靠近左下/右下吸附
    （`吸附 左下角/右下角`）、其他位置回浮卡（`松手未靠角 ⇒ 回浮卡`）；胶囊上滑收起；点胶囊

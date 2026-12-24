@@ -458,7 +458,45 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
     });
 }
 
-/// 当前 layer 组拆成主画面 / 键盘两个签名：各自层对象地址（+external 长度）变化才重建对应栈。
+/// v0.1.9：FBSceneLayer 包装对象不保证跨回调同指针（v0.1.8 真机日志键盘每次切换都判主栈变了）。
+/// 优先取层的稳定字段（contextID / layerID / level 等）做身份；都取不到才退回对象指针。
+static NSString *SLLayerStableToken(FBSceneLayer *layer) {
+    if (!layer) return @"nil";
+    for (NSString *nm in @[ @"contextID", @"layerID", @"sceneLayerID", @"layerIdentifier", @"level" ]) {
+        SEL sel = NSSelectorFromString(nm);
+        if (![layer respondsToSelector:sel]) continue;
+        Method m = class_getInstanceMethod(object_getClass(layer), sel);
+        const char *types = m ? method_getTypeEncoding(m) : NULL;
+        if (!types || types[0] == '\0') continue;
+        @try {
+            char t = types[0];
+            if (t == '@') {
+                id v = ((id (*)(id, SEL))objc_msgSend)(layer, sel);
+                if ([v isKindOfClass:[NSString class]] || [v isKindOfClass:[NSNumber class]]) {
+                    return [NSString stringWithFormat:@"%@:%@", nm, v];
+                }
+            } else if (t == 'I' || t == 'i') {
+                unsigned int v = ((unsigned int (*)(id, SEL))objc_msgSend)(layer, sel);
+                return [NSString stringWithFormat:@"%@:%u", nm, v];
+            } else if (t == 'Q' || t == 'L') {
+                unsigned long long v = ((unsigned long long (*)(id, SEL))objc_msgSend)(layer, sel);
+                return [NSString stringWithFormat:@"%@:%llu", nm, v];
+            } else if (t == 'q' || t == 'l') {
+                long long v = ((long long (*)(id, SEL))objc_msgSend)(layer, sel);
+                return [NSString stringWithFormat:@"%@:%lld", nm, v];
+            } else if (t == 'd') {
+                double v = ((double (*)(id, SEL))objc_msgSend)(layer, sel);
+                return [NSString stringWithFormat:@"%@:%.3f", nm, v];
+            } else if (t == 'f') {
+                float v = ((float (*)(id, SEL))objc_msgSend)(layer, sel);
+                return [NSString stringWithFormat:@"%@:%.3f", nm, v];
+            }
+        } @catch (NSException *e) {}
+    }
+    return [NSString stringWithFormat:@"ptr:%p", (__bridge void *)layer];
+}
+
+/// 当前 layer 组拆成主画面 / 键盘两个签名：各自层的稳定身份（+external 长度）变化才重建对应栈。
 - (void)layerSignaturesForScene:(FBScene *)scene main:(NSString **)mainOut keyboard:(NSString **)kbOut {
     NSString *mainSig = @"m";
     NSString *kbSig = @"k";
@@ -476,9 +514,9 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
             BOOL isKB = [layer respondsToSelector:@selector(isKeyboardLayer)] && [layer isKeyboardLayer];
             NSString *extID = [layer respondsToSelector:@selector(externalSceneID)] ? [layer externalSceneID] : nil;
             if (isKB) {
-                [ks appendFormat:@"|%p:%lu", (__bridge void *)layer, (unsigned long)extID.length];
+                [ks appendFormat:@"|%@:%lu", SLLayerStableToken(layer), (unsigned long)extID.length];
             } else if (extID == nil) {
-                [ms appendFormat:@"|%p", (__bridge void *)layer];
+                [ms appendFormat:@"|%@", SLLayerStableToken(layer)];
             }
         }
         if (_fallbackHostView) [ms appendString:@"|fb"];
@@ -501,6 +539,7 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
     BOOL mainChanged = ![_lastMainSignature isEqualToString:mainSig];
     BOOL kbChanged = ![_lastKeyboardSignature isEqualToString:kbSig];
     if (!mainChanged && !kbChanged) return NO;
+    SLLog(@"[host] 层签名变化 主=%@ 键=%@", mainSig, kbSig);
 
     if (mainChanged) {
         _lastMainSignature = mainSig;
