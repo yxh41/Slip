@@ -11,8 +11,8 @@ typedef NS_ENUM(NSInteger, SLWindowState) {
     SLWindowStateDockedLeft,
 };
 
-// v0.1.22：挂靠小卡顶部区太窄、且 requireGestureRecognizerToFail 链带来 ~0.3s 手感延迟。
-// 顶部可操作区统一放宽到 56pt（另加 6pt 边缘容差），拉条仍是 32x4pt 白线（无背景/渐变/×）。
+// v0.1.23：吸附阈值放宽（右/左缝<=80、底缝<=100），非靠角松手留在原地不弹回居中；
+// 顶部操作区 56pt + 6pt 容差，拉条仍是 32x4pt 白线（无背景/渐变/×）。
 static const CGFloat SLChromeMinHeight = 56.0;
 static const CGFloat SLChromeMaxHeight = 60.0;
 static const CGFloat SLStatusBarCanvasRatio = 72.0 / 844.0;
@@ -242,6 +242,8 @@ static NSString *SLWindowStateName(SLWindowState st) {
         _topTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleGrabberTap:)];
         _topTap.delegate = self;
         _topTap.delaysTouchesBegan = NO;
+        // v0.1.23：只让 tap 等 pan 失败（pan 零延迟，杜绝拖动手抖误切形态）；不再等任何双击识别器。
+        [_topTap requireGestureRecognizerToFail:_topPan];
         [vc.view addGestureRecognizer:_topTap];
     }
     return self;
@@ -323,6 +325,15 @@ static NSString *SLWindowStateName(SLWindowState st) {
     CGSize f = _card.bounds.size;
     return CGRectMake(round((s.width - f.width) / 2.0), round((s.height - f.height) / 2.0),
                       f.width, f.height);
+}
+
+/// v0.1.23：以当前中心摆放浮卡尺寸并夹回屏内，松手不再强制弹回屏幕正中。
+- (CGRect)floatFrameAtCenter:(CGPoint)center {
+    CGSize s = self.bounds.size;
+    CGSize f = _card.bounds.size;
+    CGFloat x = MAX(f.width / 2.0, MIN(s.width - f.width / 2.0, center.x));
+    CGFloat y = MAX(f.height / 2.0, MIN(s.height - f.height / 2.0, center.y));
+    return CGRectMake(round(x - f.width / 2.0), round(y - f.height / 2.0), f.width, f.height);
 }
 
 - (CGRect)dockFrame:(SLWindowState)side {
@@ -512,7 +523,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
 - (void)handleGrabberTap:(UITapGestureRecognizer *)g {
     if (g.state != UIGestureRecognizerStateEnded) return;
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    BOOL isDouble = (_lastTopTapTime > 0.0 && (now - _lastTopTapTime) < 0.32);
+    BOOL isDouble = (_lastTopTapTime > 0.0 && (now - _lastTopTapTime) < 0.40);
     _lastTopTapTime = isDouble ? 0.0 : now;
     if (isDouble) {
         SLLog(@"[window] 双击顶部区 ⇒ 关闭");
@@ -562,15 +573,13 @@ static NSString *SLWindowStateName(SLWindowState st) {
     CGRect cur = [self visualCardFrame];
     CGFloat sw = self.bounds.size.width;
     CGFloat sh = self.bounds.size.height;
-    // 🔴 v0.1.12：改用「卡片可视矩形到屏幕边的缝」判吸附，不再用中心点屏高百分比。
-    // v0.1.11 把下边界提到 70%（844*0.70=590.8pt）后，浮卡（可视高 608pt）中心最高只到 540pt（屏高 64%）
-    // ⇒ 浮卡永远够不到吸附线，拖到右下角松手也判「未靠角」被弹回中间（v0.1.11 日志 19 次浮卡拖动全回、
-    // 吸附 0 次）。现在：底缝 ≤70pt 且 左/右缝 ≤48pt 即吸附对应角；浮卡居中时左右缝各 54.5pt，不会误吸。
+    // v0.1.23：放宽吸附缝（左右<=80、底<=100；居中浮卡底缝=118 不会误吸），
+    // 非靠角松手不再弹回屏幕正中，而是以当前中心保持浮卡尺寸自由停留。
     CGFloat gapLeft = CGRectGetMinX(cur);
     CGFloat gapRight = sw - CGRectGetMaxX(cur);
     CGFloat gapBottom = sh - CGRectGetMaxY(cur);
-    BOOL nearRight = gapRight <= 48.0 && gapBottom <= 70.0;
-    BOOL nearLeft  = gapLeft <= 48.0 && gapBottom <= 70.0;
+    BOOL nearRight = gapRight <= 80.0 && gapBottom <= 100.0;
+    BOOL nearLeft  = gapLeft <= 80.0 && gapBottom <= 100.0;
     if (nearRight || nearLeft) {
         SLWindowState st = nearRight ? SLWindowStateDockedRight : SLWindowStateDockedLeft;
         [self animateCardToFrame:[self dockFrame:st] state:st];
@@ -579,8 +588,8 @@ static NSString *SLWindowStateName(SLWindowState st) {
     } else {
         CGPoint curMid = CGPointMake(CGRectGetMidX(cur), CGRectGetMidY(cur));
         BOOL moved = hypot(curMid.x - _dragStartCenter.x, curMid.y - _dragStartCenter.y) > 6.0;
-        [self animateCardToFrame:[self floatFrame] state:SLWindowStateFloat];
-        if (moved) SLLog(@"[window] 松手未靠角 ⇒ 回浮卡 缝=(左%.0f 右%.0f 底%.0f)",
+        [self animateCardToFrame:[self floatFrameAtCenter:curMid] state:SLWindowStateFloat];
+        if (moved) SLLog(@"[window] 松手自由停留 缝=(左%.0f 右%.0f 底%.0f)",
                          gapLeft, gapRight, gapBottom);
     }
 }

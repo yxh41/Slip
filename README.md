@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.22）
+# 轻窗 Slip（PoC · v0.1.23）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -37,6 +37,17 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.23**：修 v0.1.22「手感一般」——放宽吸附、松手不弹回、恢复 pan 优先
+  - 日志证据：`Slip-Diagnostic(9).log` v0.1.22 手势已全通（`hitTest 入口 于=顶部`、`raw==p`、
+    拖动/点按/吸附/上滑收起交还全屏都生效），但高频 `松手未靠角 ⇒ 回浮卡`：
+    10:51:42 右缝 74（阈值 48）弹回、10:52:35/39 贴右但底缝 236/132（阈值 70）弹回、
+    10:52:40 右缝 49 仅差 1pt 弹回；10:51:43~54 连续 `点按顶部区` 误切形态。
+  - 吸附缝阈值放宽到 **左右 ≤80pt 且底 ≤100pt**（居中浮卡底缝 118 不会误吸）；
+    非靠角松手改为 `floatFrameAtCenter:` **以当前中心保持浮卡尺寸自由停留**，不再弹回屏幕正中
+    （日志 `[window] 松手自由停留 缝=(…)`）。
+  - 恢复 `[_topTap requireGestureRecognizerToFail:_topPan]`：pan 仍零延迟，但轻抖拖动不再误判成点按切形态；
+    双击时间戳自判窗口 0.32s → 0.40s，不引入独立双击识别器。
+  - 判据升至 v0.1.23。
 - **v0.1.22**：修 v0.1.21「挂靠小卡难拖、居中大卡要按住停一会才响应」
   - 根因：`_topTap` 同时 `requireGestureRecognizerToFail:_topPan` 与 `_topDoubleTap`，
     独立双击识别器要等 ~0.3s 超时才 fail，拖住 pan 与单击；挂靠态顶部区仅 44pt 且无边缘容差，
@@ -249,7 +260,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 真机验证清单
 
-1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.22 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
+1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.23 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
 2. 主屏右下角上滑，日志应依次出现 `下角触摸落脚` → `下角上滑命中` →
    `open` → `launchApplicationWithIdentifier` → `命中 scene` → `[keeper] 保护 scene=…` →
    `settings foreground=1` →（冷启动 App 首批 layer 未到时会有一条 `暂无可渲染 layer，等 KVO/退避重试`，
@@ -274,7 +285,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
    若 `hitTest 入口` 都不出现，说明窗口压根没拿到触摸（不是手势问题），把日志发来。
 5. 卡片顶部 56pt + 6pt 容差可见细拉条 不可见操作区：点一下切 浮卡 ↔ 右下挂靠（`点按顶部区 …`）；
    按住拖动卡片，松手靠近左下/右下吸附（`吸附 左下角/右下角 缝=(左… 右… 底…)`）、
-   其他位置回浮卡（`松手未靠角 ⇒ 回浮卡 缝=(…)`）；浮卡和挂靠态都应能拖到角落吸附，
+   其他位置自由停留（`松手自由停留 缝=(…)`）；浮卡和挂靠态都应能拖到角落吸附，
    挂靠态上拖约 36pt 即可脱角；每次切换完成会看到 `形态 … 可视=… 内容比例=…`。
 6. **切 App 保持画面**：卡片开着时，从主屏打开另一个 App（例如设置）。日志应出现
    `[keeper] 拦截降级 reasons=… ⇒ 0`（或 `命中受保护 reasons=0 ⇒ 0`）；小窗应继续显示 Safari
