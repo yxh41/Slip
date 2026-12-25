@@ -12,11 +12,11 @@ typedef NS_ENUM(NSInteger, SLWindowState) {
     SLWindowStateDockedLeft,
 };
 
-// v0.1.23：吸附阈值放宽（右/左缝<=80、底缝<=100），非靠角松手留在原地不弹回居中；
-// 顶部操作区 56pt + 6pt 容差，拉条仍是 32x4pt 白线（无背景/渐变/×）。
-static const CGFloat SLChromeMinHeight = 56.0;
-static const CGFloat SLChromeMaxHeight = 60.0;
-static const CGFloat SLStatusBarCanvasRatio = 72.0 / 844.0;
+// v0.1.26：回归卡外悬浮胶囊（顶部内嵌把手易与 App 内容抢触摸、挂靠态偏窄）。
+// 固定尺寸不随卡片缩放，贴卡片上方 8pt；无 × 按钮，双击胶囊关闭、上滑收起交还全屏。
+static const CGFloat SLCapsuleWidth = 72.0;
+static const CGFloat SLCapsuleHeight = 28.0;
+static const CGFloat SLCapsuleGap = 8.0;
 
 #pragma mark - 卡片（整屏画布等比缩放呈现面）
 
@@ -129,10 +129,13 @@ static const CGFloat SLStatusBarCanvasRatio = 72.0 / 844.0;
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
     if (self) {
-        self.backgroundColor = [UIColor clearColor];
+        self.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.48];
+        self.layer.cornerRadius = SLCapsuleHeight / 2.0;
+        self.layer.borderWidth = 0.5;
+        self.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
         self.userInteractionEnabled = NO;
         UIView *pill = [[UIView alloc] initWithFrame:CGRectZero];
-        pill.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.85];
+        pill.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.88];
         pill.layer.cornerRadius = 2.0;
         pill.userInteractionEnabled = NO;
         pill.tag = 1;
@@ -147,7 +150,7 @@ static const CGFloat SLStatusBarCanvasRatio = 72.0 / 844.0;
     if (s.width < 1.0 || s.height < 1.0) return;
     UIView *pill = [self viewWithTag:1];
     // v0.1.25：拉条靠上贴卡片顶（距顶 10pt），不再落在 56pt 操作区正中显得偏下
-    pill.frame = CGRectMake(round((s.width - 32.0) / 2.0), round(MIN(10.0, (s.height - 4.0) / 2.0)), 32.0, 4.0);
+    pill.frame = CGRectMake(round((s.width - 24.0) / 2.0), round((s.height - 4.0) / 2.0), 24.0, 4.0);
 }
 @end
 
@@ -170,6 +173,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
     UIPanGestureRecognizer *_topPan;
     UITapGestureRecognizer *_topTap;
     NSTimeInterval _lastTopTapTime;
+    NSUInteger _singleTapSeq;
     // v0.1.19：开窗前的 keyWindow，关窗后恢复（对齐 flyme-multitasking-ios）
     UIWindow *_previousKeyWindow;
     SLWindowState _state;
@@ -214,7 +218,8 @@ static NSString *SLWindowStateName(SLWindowState st) {
         // v0.1.20：0.1.19 提到 Alert+92(2092) 后，卡片区触摸仍没进 hitTest（日志 6 次落点全在卡片外）。
         // 再提到 Alert+1000(3001)，保证压过 SpringBoard 宿主窗口与其它插件窗口；
         // 本窗口透明且 hitTest 在卡片外恒 nil，不会阻挡系统 UI。
-        self.windowLevel = UIWindowLevelAlert + 1000.0;
+        // v0.1.26：降到状态栏上方 1 点（1001），低于控制中心 SBControlCenterWindow=1080，避免挡住快捷面板
+        self.windowLevel = UIWindowLevelStatusBar + 1.0;
         self.backgroundColor = [UIColor clearColor];
         self.hidden = YES;
         self.userInteractionEnabled = YES;
@@ -265,14 +270,11 @@ static NSString *SLWindowStateName(SLWindowState st) {
     return CGRectMake(c.x - v.width / 2.0, c.y - v.height / 2.0, v.width, v.height);
 }
 
-/// v0.1.15：一体条贴在卡片顶内侧（整宽 × 状态栏比例高度），不再悬空在卡片上方。
-- (CGFloat)chromeHeightForCardFrame:(CGRect)cf {
-    CGFloat h = round(cf.size.height * SLStatusBarCanvasRatio);
-    return MIN(SLChromeMaxHeight, MAX(SLChromeMinHeight, h));
-}
-
+/// v0.1.26：胶囊悬在卡片上方 8pt，水平居中、固定 72x28（不随卡片缩放）。
 - (CGRect)handleHostFrameForCardFrame:(CGRect)cf {
-    return CGRectMake(CGRectGetMinX(cf), CGRectGetMinY(cf), cf.size.width, [self chromeHeightForCardFrame:cf]);
+    return CGRectMake(round(CGRectGetMidX(cf) - SLCapsuleWidth / 2.0),
+                      CGRectGetMinY(cf) - SLCapsuleGap - SLCapsuleHeight,
+                      SLCapsuleWidth, SLCapsuleHeight);
 }
 
 /// v0.1.22：顶部区命中矩形四周放 6pt 容差，挂靠小卡边缘也能稳稳起拖。
@@ -296,7 +298,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
     CGRect card = _card.frame;
     BOOL geomInCard = CGRectContainsPoint(card, local);
     BOOL inCard = hitInCard || geomInCard;
-    BOOL inTop = inCard && CGRectContainsPoint([self topHandleHitFrameForCardFrame:card], local);
+    BOOL inTop = CGRectContainsPoint([self topHandleHitFrameForCardFrame:card], local);
     if (_entryLogCount < 20) {
         _entryLogCount++;
         SLLog(@"[window] hitTest 入口 于=%@ raw=(%.0f,%.0f) p=(%.0f,%.0f) card=(%.0f,%.0f;%.0fx%.0f) hit=%@ state=%ld",
@@ -305,7 +307,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
               CGRectGetMinX(card), CGRectGetMinY(card), card.size.width, card.size.height,
               superHit ? NSStringFromClass([superHit class]) : @"nil", (long)_state);
     }
-    if (!inCard) return nil;
+    if (!inCard && !inTop) return nil;
     if (inTop) {
         if (_topHitLogCount < 2) {
             _topHitLogCount++;
@@ -421,7 +423,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
     SLLog(@"[window] open bundle=%@ 浮卡=%.0fx%.0f 画布=%.0fx%.0f level=%.0f 前key=%@",
           bundleId, f.size.width, f.size.height, SLSceneCanvasSize().width, SLSceneCanvasSize().height,
           self.windowLevel, _previousKeyWindow ? NSStringFromClass([_previousKeyWindow class]) : @"无");
-    SLLog(@"[window] 顶部拉条 高=%.0fpt 容差=6pt 拖动/点按/双击关闭/上滑收起", [self chromeHeightForCardFrame:f]);
+    SLLog(@"[window] 卡外胶囊 %.0fx%.0f 距顶=%.0fpt 拖动/点按/双击关闭/上滑收起", SLCapsuleWidth, SLCapsuleHeight, SLCapsuleGap);
 }
 
 /// 内容首帧就绪后才启动「0.45s 后自动吸附右下角」；若用户此前已点按/拖动胶囊则不再自动吸附。
@@ -445,6 +447,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
 - (void)closeHandingBack:(BOOL)handBack {
     if (!_open || _closing) return;
     _closing = YES;
+    _singleTapSeq++;
     _autoDockPending = NO;
     _autoDockSeq++;
     NSString *handBackBundle = handBack ? [_bundleId copy] : nil;
@@ -521,26 +524,37 @@ static NSString *SLWindowStateName(SLWindowState st) {
     return [self sl_pointInTopHandle:[g locationInView:self.rootViewController.view]];
 }
 
-/// v0.1.22：单击/双击在 tap 内用时间戳自判（0.32s 内两次=双击关闭），
-/// 不再引入独立双击识别器或 requireGestureRecognizerToFail，拖动/单击零等待。
+/// v0.1.26：单击延迟 0.30s 执行，双击时取消待执行的单击并关闭。
+/// 旧版单击立刻切形态 ⇒ 卡片动画移位，第二下永远落不到把手上，双击失效。
 - (void)handleGrabberTap:(UITapGestureRecognizer *)g {
     if (g.state != UIGestureRecognizerStateEnded) return;
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     BOOL isDouble = (_lastTopTapTime > 0.0 && (now - _lastTopTapTime) < 0.40);
     _lastTopTapTime = isDouble ? 0.0 : now;
     if (isDouble) {
-        SLLog(@"[window] 双击顶部区 ⇒ 关闭");
+        _singleTapSeq++;
+        SLLog(@"[window] 双击胶囊 ⇒ 关闭");
         [self close];
         return;
     }
+    NSUInteger seq = ++_singleTapSeq;
+    __weak SLWindow *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.30 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (seq != weakSelf->_singleTapSeq || !weakSelf->_open || weakSelf->_closing) return;
+        [weakSelf performSingleTapToggle];
+    });
+}
+
+- (void)performSingleTapToggle {
     _autoDockPending = NO;
     _autoDockSeq++;
     if (_state == SLWindowStateFloat) {
         [self animateCardToFrame:[self dockFrame:SLWindowStateDockedRight] state:SLWindowStateDockedRight];
-        SLLog(@"[window] 点按顶部区 浮卡 → 右下挂靠");
+        SLLog(@"[window] 点按胶囊 浮卡 → 右下挂靠");
     } else {
         [self animateCardToFrame:[self floatFrame] state:SLWindowStateFloat];
-        SLLog(@"[window] 点按顶部区 挂靠 → 居中浮卡");
+        SLLog(@"[window] 点按胶囊 挂靠 → 居中浮卡");
     }
 }
 

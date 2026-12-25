@@ -171,8 +171,8 @@
     }
     _window = [[UIWindow alloc] initWithWindowScene:scene];
     _window.frame = scene ? scene.coordinateSpace.bounds : [UIScreen mainScreen].bounds;
-    // 高于 Slip 卡片窗口（Alert+1000）
-    _window.windowLevel = UIWindowLevelAlert + 1001.0;
+    // 高于 Slip 卡片窗口（StatusBar+1=1001），低于控制中心 1080
+    _window.windowLevel = UIWindowLevelStatusBar + 2.0;
     _window.backgroundColor = [UIColor systemBackgroundColor];
 
     _controller = [[SLAppPickerController alloc] initWithStyle:UITableViewStylePlain];
