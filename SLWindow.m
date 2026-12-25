@@ -1,6 +1,7 @@
 #import "SLWindow.h"
 #import "SLConfig.h"
 #import "SLSceneHost.h"
+#import "SLAppPicker.h"
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
 #import <objc/runtime.h>
@@ -377,6 +378,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
 
     _bundleId = [bundleId copy];
     SLSetHostedBundleId(_bundleId);
+    SLRememberTarget(_bundleId);
     _open = YES;
     _closing = NO;
     _state = SLWindowStateFloat;
@@ -673,6 +675,7 @@ static BOOL SLPointInTriggerCorner(CGPoint p, CGSize size) {
 
 @implementation SLTriggerView {
     UIPanGestureRecognizer *_pan;
+    UILongPressGestureRecognizer *_cornerLongPress;
     __weak UIView *_recognizerHost;
     BOOL _fired;
 }
@@ -690,6 +693,14 @@ static BOOL SLPointInTriggerCorner(CGPoint p, CGSize size) {
         _pan.cancelsTouchesInView = NO;
         _pan.delaysTouchesEnded = NO;
         _pan.delegate = self;
+
+        // v0.1.24（C 批）：左右下角长按 0.45s 唤出应用选择器（收藏/搜索/记住上次目标）
+        _cornerLongPress = [[UILongPressGestureRecognizer alloc] initWithTarget:self
+                                                                         action:@selector(handleCornerLongPress:)];
+        _cornerLongPress.minimumPressDuration = 0.45;
+        _cornerLongPress.allowableMovement = 12.0;
+        _cornerLongPress.cancelsTouchesInView = NO;
+        _cornerLongPress.delegate = self;
     }
     return self;
 }
@@ -698,7 +709,9 @@ static BOOL SLPointInTriggerCorner(CGPoint p, CGSize size) {
     UIView *target = hostView.window ?: hostView;
     if (!target || _recognizerHost == target) return;
     if (_pan.view) [_pan.view removeGestureRecognizer:_pan];
+    if (_cornerLongPress.view) [_cornerLongPress.view removeGestureRecognizer:_cornerLongPress];
     [target addGestureRecognizer:_pan];
+    [target addGestureRecognizer:_cornerLongPress];
     _recognizerHost = target;
 }
 
@@ -709,17 +722,29 @@ static BOOL SLPointInTriggerCorner(CGPoint p, CGSize size) {
 #pragma mark - UIGestureRecognizerDelegate
 
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
-    if (g != _pan) return YES;
+    if (g != _pan && g != _cornerLongPress) return YES;
     if (self.hidden || !self.window) return NO;
     CGPoint p = [g locationInView:self];
     if (!SLPointInTriggerCorner(p, self.bounds.size)) return NO;
-    _fired = NO;
-    SLLog(@"[trigger] 下角触摸落脚 (%.0f, %.0f) 区=%.0fx%.0f", p.x, p.y, SLTriggerZoneWidth(), SLTriggerZoneHeight());
+    if (g == _pan) {
+        _fired = NO;
+        SLLog(@"[trigger] 下角触摸落脚 (%.0f, %.0f) 区=%.0fx%.0f", p.x, p.y, SLTriggerZoneWidth(), SLTriggerZoneHeight());
+    }
     return YES;
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
     return YES;
+}
+
+- (void)handleCornerLongPress:(UILongPressGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateBegan) return;
+    if (SLInteractionBlocked()) {
+        SLLog(@"[trigger] 下角长按被闸门阻塞");
+        return;
+    }
+    SLLog(@"[trigger] 下角长按 ⇒ 应用选择器");
+    [[SLAppPicker shared] show];
 }
 
 #pragma mark - 上滑判定

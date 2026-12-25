@@ -8,8 +8,24 @@
 
 static const char *SLPrimaryLogPath = "/var/jb/var/mobile/Library/Preferences/Slip-Diagnostic.log";
 static const char *SLFallbackLogPath = "/var/mobile/Library/Preferences/Slip-Diagnostic.log";
+static const char *SLPrefsDir = "/var/jb/var/mobile/Library/Preferences";
+static const char *SLFallbackPrefsDir = "/var/mobile/Library/Preferences";
 static const char *SLTargetPath = "/var/jb/var/mobile/Library/Preferences/com.yxh41.slip.target";
+static const char *SLLastPath = "/var/jb/var/mobile/Library/Preferences/com.yxh41.slip.last";
+static const char *SLFavPath = "/var/jb/var/mobile/Library/Preferences/com.yxh41.slip.favorites";
 static const off_t SLLogMaxBytes = 512 * 1024;
+
+static NSString *SLPrefsFile(const char *name) {
+    const char *dir = (access("/var/jb", F_OK) == 0) ? SLPrefsDir : SLFallbackPrefsDir;
+    return [NSString stringWithFormat:@"%s/%s", dir, name];
+}
+
+static BOOL SLValidBundleId(NSString *bid) {
+    if (bid.length < 4 || bid.length > 120) return NO;
+    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:
+        @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-"];
+    return [bid rangeOfCharacterFromSet:[allowed invertedSet]].location == NSNotFound;
+}
 
 static pthread_mutex_t sLogLock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -56,21 +72,96 @@ void SLLog(NSString *fmt, ...) {
 
 NSString *SLTargetBundleId(void) {
     NSString *fallback = @"com.apple.mobilesafari";
-    const char *path = SLTargetPath;
-    if (access(path, F_OK) != 0) return fallback;
-    NSError *err = nil;
-    NSString *raw = [NSString stringWithContentsOfFile:@(path) encoding:NSUTF8StringEncoding error:&err];
-    if (err || raw.length == 0) return fallback;
-    NSString *bid = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    // 只允许合法 bundleID 字符，避免被写入的内容污染调用
-    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:
-        @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-"];
-    if (bid.length < 4 || bid.length > 120 ||
-        [bid rangeOfCharacterFromSet:[allowed invertedSet]].location != NSNotFound) {
-        SLLog(@"[config] 目标 bundleID 非法，回落 Safari: %@", bid);
-        return fallback;
+    // v0.1.24（C 批）：选择器/上次打开记在 last，优先于手动 target；都没有则 Safari。
+    for (NSString *path in @[ SLPrefsFile("com.yxh41.slip.last"), @(SLTargetPath) ]) {
+        if (access(path.UTF8String, F_OK) != 0) continue;
+        NSError *err = nil;
+        NSString *raw = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:&err];
+        if (err || raw.length == 0) continue;
+        NSString *bid = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (SLValidBundleId(bid)) return bid;
+        SLLog(@"[config] 目标 bundleID 非法，忽略: %@", bid);
     }
-    return bid;
+    return fallback;
+}
+
+void SLRememberTarget(NSString *bundleId) {
+    if (!SLValidBundleId(bundleId)) return;
+    NSError *err = nil;
+    [bundleId writeToFile:SLPrefsFile("com.yxh41.slip.last")
+               atomically:YES encoding:NSUTF8StringEncoding error:&err];
+    if (err) SLLog(@"[config] 记住目标失败 %@: %@", bundleId, err.localizedDescription);
+    else SLLog(@"[config] 记住目标 %@", bundleId);
+}
+
+NSArray<NSString *> *SLFavorites(void) {
+    NSString *path = SLPrefsFile("com.yxh41.slip.favorites");
+    NSError *err = nil;
+    NSString *raw = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:&err];
+    if (err || raw.length == 0) return @[];
+    NSMutableArray *out = [NSMutableArray array];
+    NSMutableSet *seen = [NSMutableSet set];
+    for (NSString *line in [raw componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+        NSString *bid = [line stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        if (SLValidBundleId(bid) && ![seen containsObject:bid]) {
+            [seen addObject:bid];
+            [out addObject:bid];
+        }
+    }
+    return out;
+}
+
+BOOL SLToggleFavorite(NSString *bundleId) {
+    if (!SLValidBundleId(bundleId)) return NO;
+    NSMutableArray *favs = [SLFavorites() mutableCopy];
+    BOOL added = ![favs containsObject:bundleId];
+    if (added) [favs addObject:bundleId];
+    else [favs removeObject:bundleId];
+    NSString *content = [favs componentsJoinedByString:@"\n"];
+    NSError *err = nil;
+    [content writeToFile:SLPrefsFile("com.yxh41.slip.favorites")
+              atomically:YES encoding:NSUTF8StringEncoding error:&err];
+    if (err) SLLog(@"[config] 收藏写入失败: %@", err.localizedDescription);
+    else SLLog(@"[config] 收藏 %@ ⇒ %@", bundleId, added ? @"已收藏" : @"已取消");
+    return added;
+}
+
+NSArray<NSDictionary *> *SLInstalledApps(void) {
+    Class cls = NSClassFromString(@"LSApplicationWorkspace");
+    id ws = (cls && [cls respondsToSelector:@selector(defaultWorkspace)])
+        ? ((id (*)(id, SEL))objc_msgSend)(cls, @selector(defaultWorkspace)) : nil;
+    if (!ws || ![ws respondsToSelector:@selector(allApplications)]) {
+        SLLog(@"[config] 无法取 LSApplicationWorkspace.allApplications");
+        return @[];
+    }
+    NSArray *apps = ((id (*)(id, SEL))objc_msgSend)(ws, @selector(allApplications));
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
+    NSMutableSet *seen = [NSMutableSet set];
+    for (id proxy in apps) {
+        @try {
+            SEL bidSel = @selector(bundleIdentifier);
+            if (![proxy respondsToSelector:bidSel]) continue;
+            NSString *bid = ((id (*)(id, SEL))objc_msgSend)(proxy, bidSel);
+            if (![bid isKindOfClass:[NSString class]] || !SLValidBundleId(bid) || [seen containsObject:bid]) continue;
+            SEL typeSel = @selector(applicationType);
+            if ([proxy respondsToSelector:typeSel]) {
+                NSString *type = ((id (*)(id, SEL))objc_msgSend)(proxy, typeSel);
+                // 只列用户 App，排除系统组件与越狱插件容器
+                if ([type isKindOfClass:[NSString class]] && ![type isEqualToString:@"User"]) continue;
+            }
+            SEL nameSel = @selector(localizedName);
+            NSString *name = ([proxy respondsToSelector:nameSel])
+                ? ((id (*)(id, SEL))objc_msgSend)(proxy, nameSel) : nil;
+            if (![name isKindOfClass:[NSString class]] || name.length == 0) name = bid;
+            [seen addObject:bid];
+            [out addObject:@{ @"bid": bid, @"name": name }];
+        } @catch (NSException *e) {}
+    }
+    [out sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [a[@"name"] localizedCaseInsensitiveCompare:b[@"name"]];
+    }];
+    SLLog(@"[config] 已安装 App 列表 count=%lu", (unsigned long)out.count);
+    return out;
 }
 
 static UIWindowScene *SLActiveWindowScene(void) {

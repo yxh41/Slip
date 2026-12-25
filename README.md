@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.23）
+# 轻窗 Slip（PoC · v0.1.24）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -6,7 +6,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 | 项 | 值 |
 |---|---|
-| 唤出 | 屏幕**左下角 / 右下角** 64×80pt 区域内上滑；或 `notify_post("com.yxh41.slip.open")` |
+| 唤出 | 屏幕**左下角 / 右下角** 64×80pt 区域内上滑开小窗；**长按 0.45s** 开应用选择器；或 `notify_post("com.yxh41.slip.open")` |
 | 窗口数量 | 同时只开一个（新开先关旧） |
 | 默认形态 | 与场景画布同比例（390:844）居中浮卡 → **内容首帧就绪后**展示 0.45s 再自动吸附**右下角** 156pt 宽挂靠（高 ≈338） |
 | 内容呈现 | App 始终按整屏 390×844 布局，卡片内整屏画布**等比缩放**铺满卡片（完整可见、不裁切、触摸自动对齐） |
@@ -18,15 +18,15 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 只验证生死线：**SpringBoard 层 FBScene 托管能否稳定拿到连续画面与触摸**。
 
-- 目标 App 默认 `com.apple.mobilesafari`；改目标写纯文本 bundleID 到
-  `/var/jb/var/mobile/Library/Preferences/com.yxh41.slip.target`（无引号、可无换行）。
+- 目标 App 默认 `com.apple.mobilesafari`；下角长按打开选择器选 App / 收藏 / 搜索，
+  最近一次目标记在 `com.yxh41.slip.last`；也可写纯文本 bundleID 到 `com.yxh41.slip.target` 手动指定（优先级低于 last）。
 - 无 × 按钮、无渐变、无拉条：卡片顶部 56pt + 6pt 容差可见细拉条 不可见操作区，点按切换浮卡/挂靠、拖动移动与吸附、上滑收起交还全屏。
 - 卡片外区域完全穿透（自定义窗口铺满屏，但 `hitTest:` 只认卡片矩形）。
 - 诊断日志：`/var/jb/var/mobile/Library/Preferences/Slip-Diagnostic.log`（512KB 滚动截断）。
 
 ## 明确不做（后续版本）
 
-选择器与收藏、收纳条、全屏交还、键盘视口事务、QuickPanel 联动动作、设置页、双窗口、自由缩放、卡片内按小窗宽度重新布局的 App 适配。
+收纳条、全屏交还细则、QuickPanel 联动动作、设置页、双窗口、自由缩放、卡片内按小窗宽度重新布局的 App 适配、拖放手感的最终打磨。
 
 ## 私有 API 纪律
 
@@ -37,6 +37,17 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.24**：C 批——应用选择器 + 收藏 + 记住上次目标（手感优化暂停，最终版统一打磨）
+  - 入口：**左右下角长按 0.45s**（`SLTriggerView` 的 `UILongPressGestureRecognizer`，与下角上滑并存，
+    不上滑即弹选择器）；选完自动关闭并打开目标小窗。
+  - 数据源：`LSApplicationWorkspace.allApplications` 只取 `applicationType == User` 的用户 App，
+    按 `localizedName` 排序；支持搜索应用名 / Bundle ID。
+  - 收藏：列表每行右侧 `☆/★` 切换，持久化到 `com.yxh41.slip.favorites`（每行一个 bundleID），
+    选择器顶部独立「收藏」分区。
+  - 记住上次目标：每次 `openWithBundleId:` 写 `com.yxh41.slip.last`；`SLTargetBundleId()` 读取顺序
+    `last` → 手动 `target` → Safari。保留外部通知 `com.yxh41.slip.open/close`。
+  - 新增 `SLAppPicker.h/.m` 并加入 `Makefile`；选择器窗口 `UIWindowLevelAlert + 1001`（高于小窗）。
+  - 判据升至 v0.1.24。
 - **v0.1.23**：修 v0.1.22「手感一般」——放宽吸附、松手不弹回、恢复 pan 优先
   - 日志证据：`Slip-Diagnostic(9).log` v0.1.22 手势已全通（`hitTest 入口 于=顶部`、`raw==p`、
     拖动/点按/吸附/上滑收起交还全屏都生效），但高频 `松手未靠角 ⇒ 回浮卡`：
@@ -260,7 +271,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 真机验证清单
 
-1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.23 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
+1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.24 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
 2. 主屏右下角上滑，日志应依次出现 `下角触摸落脚` → `下角上滑命中` →
    `open` → `launchApplicationWithIdentifier` → `命中 scene` → `[keeper] 保护 scene=…` →
    `settings foreground=1` →（冷启动 App 首批 layer 未到时会有一条 `暂无可渲染 layer，等 KVO/退避重试`，
