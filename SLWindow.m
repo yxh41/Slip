@@ -29,13 +29,15 @@ static const CGFloat SLHandleLineWidth = 32.0;
 static const CGFloat SLHandleLineHeight = 4.5;
 static const CGFloat SLHandleFlipMinY = 60.0;   // 卡片顶 <= 60pt（靠近刘海/状态栏）视为贴顶 ⇒ 把手翻到卡片底部
 static const CGFloat SLHandleSideBias = 24.0;   // v0.1.37：下方空间比上方多出 24pt 以上才翻到底部（居中附近不抖）
-// v0.1.33：角落拉伸手柄 ⇒ 移到卡片外侧、左右两个底角都有、L 形改圆弧（90° 圆弧包住卡片角）
+// v0.1.37：角落拉伸手柄 ⇒ 移到卡片外侧、左右两个底角都有、L 形改圆弧（90° 圆弧包住卡片角）
 // v0.1.34：弧线加粗更圆润（粗 2.5→3.5、半径 18→20），挂靠态不显示手柄，出现/按压缩放弹性（Q 弹）
-static const CGFloat SLCornerGripRadius = 20.0;  // 圆弧半径（1/4 圆）
+// v0.1.38：再粗再圆润（粗 3.5→5.0、半径 20→24）；浮卡自由移动接近屏幕左右边缘一定距离时只显示远离边缘那一枚。
+static const CGFloat SLCornerGripRadius = 24.0;  // 圆弧半径（1/4 圆，更大更圆润）
 static const CGFloat SLCornerGripGap = 3.0;      // 弧线最靠近卡片角的间隙（贴在卡片外侧）
-static const CGFloat SLCornerGripThick = 3.5;    // 弧线线粗（粗一点更 Q）
+static const CGFloat SLCornerGripThick = 5.0;    // 弧线线粗（更粗更 Q）
 static const CGFloat SLCornerGripHitIn = 12.0;   // 命中区向卡片内延伸 12pt
 static const CGFloat SLCornerGripHitOut = 28.0;  // 命中区向卡片外延伸 28pt ⇒ 命中 40x40
+static const CGFloat SLCornerGripEdgeDist = 44.0; // v0.1.38：浮卡距屏幕左/右边缘 <=44pt 视为"接近边缘" ⇒ 只显另一侧圆弧
 // D1 收纳条：贴右侧边缘的细长条，点按恢复，保留毛玻璃材质
 static const CGFloat SLStowBarWidth = 8.0;
 static const CGFloat SLStowBarHeight = 96.0;
@@ -519,6 +521,8 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     SLCornerGripView *_cornerGripR;
     SLCornerGripView *_cornerGripL;
     BOOL _gripsShown;          // v0.1.34：上帧手柄是否可见（用于出现时 Q 弹）
+    BOOL _gripShownR;          // v0.1.38：上帧右侧圆弧是否显示（浮卡贴右边缘时只显左弧）
+    BOOL _gripShownL;          // v0.1.38：上帧左侧圆弧是否显示
     UIPanGestureRecognizer *_cornerPan;
     BOOL _resizeActive;
     BOOL _resizeRightCorner;   // 本次拉伸抓的是右下角（NO=左下角）
@@ -843,6 +847,31 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     return _state == SLWindowStateFloat;
 }
 
+/// v0.1.38：浮卡接近左/右边缘（<=44pt）⇒ 只显示远离边缘那一侧圆弧，避免贴边时弧线顶到屏外/挤在一起。
+/// nearLeft && nearRight（卡片宽到两边都贴）⇒ 两侧都显示，至少留一个能拉。
+- (BOOL)nearLeftScreenEdgeForCardFrame:(CGRect)cf {
+    return CGRectGetMinX(cf) <= SLCornerGripEdgeDist;
+}
+- (BOOL)nearRightScreenEdgeForCardFrame:(CGRect)cf {
+    return (self.bounds.size.width - CGRectGetMaxX(cf)) <= SLCornerGripEdgeDist;
+}
+- (BOOL)cornerGripRightVisibleForCardFrame:(CGRect)cf {
+    if (![self cornerGripsVisible]) return NO;
+    return !([self nearRightScreenEdgeForCardFrame:cf] && ![self nearLeftScreenEdgeForCardFrame:cf]);
+}
+- (BOOL)cornerGripLeftVisibleForCardFrame:(CGRect)cf {
+    if (![self cornerGripsVisible]) return NO;
+    return !([self nearLeftScreenEdgeForCardFrame:cf] && ![self nearRightScreenEdgeForCardFrame:cf]);
+}
+- (NSString *)cornerGripEdgeNoteForCardFrame:(CGRect)cf {
+    BOOL l = [self nearLeftScreenEdgeForCardFrame:cf];
+    BOOL r = [self nearRightScreenEdgeForCardFrame:cf];
+    if (l && !r) return @"近左边缘 ⇒ 只显右弧";
+    if (r && !l) return @"近右边缘 ⇒ 只显左弧";
+    if (l && r) return @"两侧都贴边 ⇒ 两弧都显";
+    return @"两侧留白 ⇒ 两弧都显";
+}
+
 - (void)syncChromeFrame {
     if (_state == SLWindowStateStowed) {
         _chrome.frame = CGRectZero;
@@ -866,18 +895,30 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
         }
     }
     // v0.1.34：角落手柄显隐统一在这里管——挂靠/收纳隐藏，回到浮卡时重新出现并 Q 弹一下
+    // v0.1.38：浮卡贴左/右边缘时只显远离边缘那一侧（单侧显隐切换时补一次弹入并打日志）
     BOOL showGrips = [self cornerGripsVisible];
     if (showGrips) {
         CGRect cf = [self visualCardFrame];
-        _cornerGripR.frame = [self cornerGripFrameForCardFrame:cf right:YES];
-        _cornerGripL.frame = [self cornerGripFrameForCardFrame:cf right:NO];
-        _cornerGripR.hidden = NO;
-        _cornerGripL.hidden = NO;
+        BOOL visR = [self cornerGripRightVisibleForCardFrame:cf];
+        BOOL visL = [self cornerGripLeftVisibleForCardFrame:cf];
+        _cornerGripR.frame = visR ? [self cornerGripFrameForCardFrame:cf right:YES] : CGRectZero;
+        _cornerGripL.frame = visL ? [self cornerGripFrameForCardFrame:cf right:NO] : CGRectZero;
+        _cornerGripR.hidden = !visR;
+        _cornerGripL.hidden = !visL;
         if (!_gripsShown) {
             _gripsShown = YES;
-            [_cornerGripR popScale];
-            [_cornerGripL popScale];
-            SLLog(@"[window] 角落手柄 显示（浮卡） 槽=%ld", (long)_slot);
+            _gripShownR = visR;
+            _gripShownL = visL;
+            if (visR) [_cornerGripR popScale];
+            if (visL) [_cornerGripL popScale];
+            SLLog(@"[window] 角落手柄 显示（浮卡） 槽=%ld %@", (long)_slot, [self cornerGripEdgeNoteForCardFrame:cf]);
+        } else if (visR != _gripShownR || visL != _gripShownL) {
+            _gripShownR = visR;
+            _gripShownL = visL;
+            if (visR) { [_cornerGripR resetAnimation]; [_cornerGripR popScale]; } else { [_cornerGripR resetAnimation]; }
+            if (visL) { [_cornerGripL resetAnimation]; [_cornerGripL popScale]; } else { [_cornerGripL resetAnimation]; }
+            SLLog(@"[window] 角落手柄 侧显隐 右=%@ 左=%@（%@）槽=%ld", visR ? @"显" : @"隐", visL ? @"显" : @"隐",
+                  [self cornerGripEdgeNoteForCardFrame:cf], (long)_slot);
         }
     } else {
         _cornerGripR.frame = CGRectZero;
@@ -886,6 +927,8 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
         _cornerGripL.hidden = YES;
         if (_gripsShown) {
             _gripsShown = NO;
+            _gripShownR = NO;
+            _gripShownL = NO;
             [_cornerGripR resetAnimation];
             [_cornerGripL resetAnimation];
             if (_open && !_closing) SLLog(@"[window] 角落手柄 隐藏（%@） 槽=%ld", SLWindowStateName(_state), (long)_slot);
@@ -906,8 +949,9 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     BOOL geomInCard = CGRectContainsPoint(card, local);
     BOOL inCard = hitInCard || geomInCard;
     BOOL stowed = (_state == SLWindowStateStowed);
-    BOOL inCorner = [self cornerGripsVisible] &&
-                    (CGRectContainsPoint([self cornerHitFrameForCardFrame:card right:YES], local) ||
+    BOOL inCorner = ([self cornerGripRightVisibleForCardFrame:card] &&
+                     CGRectContainsPoint([self cornerHitFrameForCardFrame:card right:YES], local)) ||
+                    ([self cornerGripLeftVisibleForCardFrame:card] &&
                      CGRectContainsPoint([self cornerHitFrameForCardFrame:card right:NO], local));
     BOOL inTop = CGRectContainsPoint([self topHandleHitFrameForCardFrame:card], local);
     BOOL inStow = stowed && CGRectContainsPoint([self stowBarHitFrame], local);
@@ -990,9 +1034,9 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
 - (CGRect)dockFrame:(SLWindowState)side {
     CGSize s = self.bounds.size;
     CGSize canvas = SLSceneCanvasSize();
-    // v0.1.31（D3）：挂靠宽度同样按 cardScale 等比缩放，高度仍按画布比例推出。
-    CGFloat w = round(SLDockedWidth() * [self effectiveCardScale]);
-    // 与场景画布同比例：156pt 宽 ⇒ 高 156 * 844/390 ≈ 338，整屏内容铺满不裁切。
+    // v0.1.38：挂靠（悬挂在角落）固定最小尺寸——恒定取最小档比例 SLCardScaleMin(60%)，不随 cardScale / 拉伸变化。
+    CGFloat w = round(SLDockedWidth() * SLCardScaleMin);
+    // 与场景画布同比例：94pt 宽 ⇒ 高 94 * 844/390 ≈ 203，整屏内容铺满不裁切。
     CGFloat h = round(w * canvas.height / canvas.width);
     CGFloat margin = 10.0;
     CGFloat bottom = s.height - 34.0;   // Home 条上方
@@ -1238,6 +1282,10 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
             SLLog(@"[window] 形态 %@ 可视=%.0fx%.0f 内容比例=%.3f 槽=%ld",
                   SLWindowStateName(state), frame.size.width, frame.size.height,
                   frame.size.width / MAX(1.0, SLSceneCanvasSize().width), (long)_slot);
+            // v0.1.38：挂靠态固定最小尺寸，落位后明确打一条（不随 cardScale 变）
+            if (state == SLWindowStateDockedLeft || state == SLWindowStateDockedRight) {
+                SLLog(@"[window] 挂靠固定最小尺寸 %.0fx%.0f 槽=%ld（cardScale 不影响挂靠）", frame.size.width, frame.size.height, (long)_slot);
+            }
         }
         // v0.1.36（P0-1）：形态落位后按双窗挂靠避让再排一次（幂等）
         [SLWindow relayoutDockedWindows];
@@ -1294,8 +1342,9 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
 /// 按比例算目标可视尺寸：浮卡与挂靠都按各自基准等比缩放。
 - (CGSize)visualSizeForCardScale:(CGFloat)cardScale state:(SLWindowState)state {
     if (state == SLWindowStateDockedLeft || state == SLWindowStateDockedRight) {
+        // v0.1.38：挂靠固定最小尺寸，不受 cardScale 影响
         CGSize canvas = SLSceneCanvasSize();
-        CGFloat w = round(SLDockedWidth() * cardScale);
+        CGFloat w = round(SLDockedWidth() * SLCardScaleMin);
         CGFloat h = round(w * canvas.height / canvas.width);
         return CGSizeMake(w, h);
     }
@@ -1337,8 +1386,12 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
         _resizeStartFrame = [self visualCardFrame];
         _resizeStartScale = [self effectiveCardScale];
         CGPoint p = [pan locationInView:self.rootViewController.view];
-        _resizeRightCorner = CGRectContainsPoint([self cornerHitFrameForCardFrame:_resizeStartFrame right:YES], p) ||
-                             !CGRectContainsPoint([self cornerHitFrameForCardFrame:_resizeStartFrame right:NO], p);
+        // v0.1.38：按可见手柄判定抓的是哪个角（贴边隐藏的那侧不会起手）
+        BOOL hitR = [self cornerGripRightVisibleForCardFrame:_resizeStartFrame] &&
+                    CGRectContainsPoint([self cornerHitFrameForCardFrame:_resizeStartFrame right:YES], p);
+        BOOL hitL = [self cornerGripLeftVisibleForCardFrame:_resizeStartFrame] &&
+                    CGRectContainsPoint([self cornerHitFrameForCardFrame:_resizeStartFrame right:NO], p);
+        _resizeRightCorner = hitR || !hitL;
         // v0.1.34：抓住的那个圆弧鼓起一点（Q 弹反馈）
         [(_resizeRightCorner ? _cornerGripR : _cornerGripL) setPressed:YES];
         SLLog(@"[window] 拉伸开始 %@角 缩放=%.0f%% 槽=%ld", _resizeRightCorner ? @"右下" : @"左下",
@@ -1395,8 +1448,11 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
         if (![self cornerGripsVisible]) return NO;
         if (!SLSettingBool(@"cornerResize", YES)) return NO;
         CGRect cf = [self visualCardFrame];
-        return CGRectContainsPoint([self cornerHitFrameForCardFrame:cf right:YES], p) ||
-               CGRectContainsPoint([self cornerHitFrameForCardFrame:cf right:NO], p);
+        // v0.1.38：贴左/右边缘时被隐藏那一侧不响应
+        return ([self cornerGripRightVisibleForCardFrame:cf] &&
+                CGRectContainsPoint([self cornerHitFrameForCardFrame:cf right:YES], p)) ||
+               ([self cornerGripLeftVisibleForCardFrame:cf] &&
+                CGRectContainsPoint([self cornerHitFrameForCardFrame:cf right:NO], p));
     }
     if (g != _topPan && g != _topTap) return YES;
     return [self sl_pointInTopHandle:p];
@@ -1408,8 +1464,10 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
         if (!SLSettingBool(@"cornerResize", YES)) return NO;
         CGRect cf = [self visualCardFrame];
         CGPoint p = [g locationInView:self.rootViewController.view];
-        return CGRectContainsPoint([self cornerHitFrameForCardFrame:cf right:YES], p) ||
-               CGRectContainsPoint([self cornerHitFrameForCardFrame:cf right:NO], p);
+        return ([self cornerGripRightVisibleForCardFrame:cf] &&
+                CGRectContainsPoint([self cornerHitFrameForCardFrame:cf right:YES], p)) ||
+               ([self cornerGripLeftVisibleForCardFrame:cf] &&
+                CGRectContainsPoint([self cornerHitFrameForCardFrame:cf right:NO], p));
     }
     if (g != _topPan && g != _topTap) return YES;
     return [self sl_pointInTopHandle:[g locationInView:self.rootViewController.view]];
