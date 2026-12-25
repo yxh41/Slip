@@ -26,13 +26,12 @@ static const CGFloat SLHandleHitPad = 10.0;
 static const CGFloat SLHandleLineWidth = 22.0;
 static const CGFloat SLHandleLineHeight = 3.0;
 static const CGFloat SLHandleFlipMinY = 60.0;   // 卡片顶 <= 60pt（靠近刘海/状态栏）视为贴顶 ⇒ 把手翻到卡片底部
-// v0.1.32：卡片右下角拉伸手柄（替换双指捏合）
-static const CGFloat SLCornerGripSize = 30.0;    // 视觉容器 30x30
-static const CGFloat SLCornerGripEdge = 6.0;     // 容器右下角距卡片右下角内缩 6pt
-static const CGFloat SLCornerGripInset = 4.0;    // L 形折角距容器右下角内缩 4pt
-static const CGFloat SLCornerGripArm = 12.0;     // L 形短线臂长
-static const CGFloat SLCornerGripThick = 2.5;    // L 形线粗
-static const CGFloat SLCornerGripHitPad = 14.0;  // 命中区外扩 ⇒ 约 58x58
+// v0.1.33：角落拉伸手柄 ⇒ 移到卡片外侧、左右两个底角都有、L 形改圆弧（90° 圆弧包住卡片角）
+static const CGFloat SLCornerGripRadius = 18.0;  // 圆弧半径（1/4 圆）
+static const CGFloat SLCornerGripGap = 3.0;      // 弧线最靠近卡片角的间隙（贴在卡片外侧）
+static const CGFloat SLCornerGripThick = 2.5;    // 弧线线粗
+static const CGFloat SLCornerGripHitIn = 12.0;   // 命中区向卡片内延伸 12pt
+static const CGFloat SLCornerGripHitOut = 28.0;  // 命中区向卡片外延伸 28pt ⇒ 命中 40x40
 // D1 收纳条：贴右侧边缘的细长条，点按恢复，保留毛玻璃材质
 static const CGFloat SLStowBarWidth = 8.0;
 static const CGFloat SLStowBarHeight = 96.0;
@@ -252,29 +251,33 @@ static const CGFloat SLStowBarHeight = 96.0;
 }
 @end
 
-/// v0.1.32：卡片右下角拉伸手柄（纯视觉层）。朝右下的 L 形圆角白线，不参与命中；
-/// 拖动由挂载在 rootViewController.view 上的 _cornerPan 处理。
+/// v0.1.33：卡片外侧角落拉伸手柄（纯视觉层）。圆角弧线（90° 圆弧）贴在卡片左右下角外侧，
+/// 不参与命中；拖动由挂载在 rootViewController.view 上的 _cornerPan 处理。
 @interface SLCornerGripView : UIView
+@property (nonatomic, assign) BOOL leftCorner;   // YES=左下角，NO=右下角
+- (instancetype)initWithLeftCorner:(BOOL)left;
 @end
 
-@implementation SLCornerGripView
-- (instancetype)initWithFrame:(CGRect)frame {
-    self = [super initWithFrame:frame];
+@implementation SLCornerGripView {
+    CAShapeLayer *_arc;
+}
+
+- (instancetype)initWithLeftCorner:(BOOL)left {
+    self = [super initWithFrame:CGRectZero];
     if (self) {
+        _leftCorner = left;
         self.backgroundColor = [UIColor clearColor];
         self.userInteractionEnabled = NO;
-        for (NSInteger i = 0; i < 2; i++) {
-            UIView *bar = [[UIView alloc] initWithFrame:CGRectZero];
-            bar.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.85];
-            bar.layer.cornerRadius = SLCornerGripThick / 2.0;
-            bar.layer.shadowColor = [UIColor blackColor].CGColor;
-            bar.layer.shadowOpacity = 0.30;
-            bar.layer.shadowRadius = 1.5;
-            bar.layer.shadowOffset = CGSizeMake(0, 0.5);
-            bar.userInteractionEnabled = NO;
-            bar.tag = 1 + i;
-            [self addSubview:bar];
-        }
+        _arc = [CAShapeLayer layer];
+        _arc.fillColor = [UIColor clearColor].CGColor;
+        _arc.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.88].CGColor;
+        _arc.lineWidth = SLCornerGripThick;
+        _arc.lineCap = kCALineCapRound;
+        _arc.shadowColor = [UIColor blackColor].CGColor;
+        _arc.shadowOpacity = 0.32;
+        _arc.shadowRadius = 1.5;
+        _arc.shadowOffset = CGSizeMake(0, 0.5);
+        [self.layer addSublayer:_arc];
     }
     return self;
 }
@@ -283,15 +286,20 @@ static const CGFloat SLStowBarHeight = 96.0;
     [super layoutSubviews];
     CGSize s = self.bounds.size;
     if (s.width < 1.0 || s.height < 1.0) return;
-    // 折角点落在容器右下角内侧：横臂向左、竖臂向上
-    CGFloat x = s.width - SLCornerGripInset;
-    CGFloat y = s.height - SLCornerGripInset;
-    UIView *h = [self viewWithTag:1];
-    UIView *v = [self viewWithTag:2];
-    h.frame = CGRectMake(x - SLCornerGripArm, y - SLCornerGripThick / 2.0,
-                         SLCornerGripArm, SLCornerGripThick);
-    v.frame = CGRectMake(x - SLCornerGripThick / 2.0, y - SLCornerGripArm,
-                         SLCornerGripThick, SLCornerGripArm);
+    CGFloat r = SLCornerGripRadius;
+    CGFloat pad = SLCornerGripThick + 3.0;   // 容器四周留出线宽与阴影余量
+    UIBezierPath *path;
+    if (!_leftCorner) {
+        // 右下角：圆心在包围盒左上角，0°→90°（右 → 下），弧凸向右下角外侧
+        path = [UIBezierPath bezierPathWithArcCenter:CGPointMake(pad, pad) radius:r
+                                           startAngle:0.0 endAngle:M_PI_2 clockwise:YES];
+    } else {
+        // 左下角：圆心在包围盒右上角，90°→180°（下 → 左），弧凸向左下角外侧
+        path = [UIBezierPath bezierPathWithArcCenter:CGPointMake(pad + r, pad) radius:r
+                                           startAngle:M_PI_2 endAngle:M_PI clockwise:YES];
+    }
+    _arc.frame = self.bounds;
+    _arc.path = path.CGPath;
 }
 @end
 
@@ -327,10 +335,12 @@ static NSString *SLWindowStateName(SLWindowState st) {
     BOOL _handleAtBottom;      // v0.1.29：卡片贴顶时把手翻到卡片底部
     UIPanGestureRecognizer *_topPan;
     UITapGestureRecognizer *_topTap;
-    // v0.1.32（D3 改版）：角落拉伸手柄缩放（替换双指捏合）
-    SLCornerGripView *_cornerGrip;
+    // v0.1.33（D3 改版）：卡片外侧左右下角圆弧拉伸手柄缩放
+    SLCornerGripView *_cornerGripR;
+    SLCornerGripView *_cornerGripL;
     UIPanGestureRecognizer *_cornerPan;
     BOOL _resizeActive;
+    BOOL _resizeRightCorner;   // 本次拉伸抓的是右下角（NO=左下角）
     CGRect _resizeStartFrame;
     CGFloat _resizeStartScale;
     CGFloat _scalePreview;     // 拉伸过程中的预览比例；0 表示用设置值
@@ -418,11 +428,14 @@ static NSString *SLWindowStateName(SLWindowState st) {
         [_topTap requireGestureRecognizerToFail:_topPan];
         [vc.view addGestureRecognizer:_topTap];
 
-        // v0.1.32：卡片右下角拉伸手柄（替换双指捏合）——拖角落等比缩放 60%~135%。
-        // 视觉层纯显示，pan 挂 rootViewController.view 上由 delegate 过滤到右下角命中框。
-        _cornerGrip = [[SLCornerGripView alloc] initWithFrame:CGRectZero];
-        _cornerGrip.hidden = YES;
-        [vc.view addSubview:_cornerGrip];
+        // v0.1.33：卡片外侧左右下角圆弧拉伸手柄（拖动等比缩放 60%~135%）。
+        // 视觉层纯显示，pan 挂 rootViewController.view 上由 delegate 过滤到两个角落命中框。
+        _cornerGripR = [[SLCornerGripView alloc] initWithLeftCorner:NO];
+        _cornerGripR.hidden = YES;
+        [vc.view addSubview:_cornerGripR];
+        _cornerGripL = [[SLCornerGripView alloc] initWithLeftCorner:YES];
+        _cornerGripL.hidden = YES;
+        [vc.view addSubview:_cornerGripL];
 
         _cornerPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleCornerPan:)];
         _cornerPan.maximumNumberOfTouches = 1;
@@ -464,16 +477,25 @@ static NSString *SLWindowStateName(SLWindowState st) {
                       SLHandleWidth, SLHandleHeight);
 }
 
-/// v0.1.32：卡片右下角拉伸手柄容器（30x30，右下角内缩 6pt）。
-- (CGRect)cornerGripFrameForCardFrame:(CGRect)cf {
-    return CGRectMake(CGRectGetMaxX(cf) - SLCornerGripEdge - SLCornerGripSize,
-                      CGRectGetMaxY(cf) - SLCornerGripEdge - SLCornerGripSize,
-                      SLCornerGripSize, SLCornerGripSize);
+/// v0.1.33：角落圆弧手柄容器（r×r 包围盒外扩线宽余量），贴在卡片左右下角**外侧** gap 处。
+- (CGRect)cornerGripFrameForCardFrame:(CGRect)cf right:(BOOL)right {
+    CGFloat r = SLCornerGripRadius;
+    CGFloat k = 0.70710678 * r;                       // r·√2/2
+    CGFloat pad = SLCornerGripThick + 3.0;
+    // 包围盒左上角（即圆心）位置：弧中点与卡片角斜距 gap
+    CGFloat bx = right ? (CGRectGetMaxX(cf) - k + SLCornerGripGap)
+                       : (CGRectGetMinX(cf) + k - r - SLCornerGripGap);
+    CGFloat by = CGRectGetMaxY(cf) - k + SLCornerGripGap;
+    return CGRectMake(bx - pad, by - pad, r + pad * 2.0, r + pad * 2.0);
 }
 
-/// 命中区外扩 14pt ⇒ 约 58x58，手指略偏也能抓住。
-- (CGRect)cornerGripHitFrameForCardFrame:(CGRect)cf {
-    return CGRectInset([self cornerGripFrameForCardFrame:cf], -SLCornerGripHitPad, -SLCornerGripHitPad);
+/// 命中区：卡片角向内 12pt、向外 28pt 的方形（40x40），手指贴角就能抓住。
+- (CGRect)cornerHitFrameForCardFrame:(CGRect)cf right:(BOOL)right {
+    CGFloat in = SLCornerGripHitIn, out = SLCornerGripHitOut;
+    if (right) {
+        return CGRectMake(CGRectGetMaxX(cf) - in, CGRectGetMaxY(cf) - in, in + out, in + out);
+    }
+    return CGRectMake(CGRectGetMinX(cf) - out, CGRectGetMaxY(cf) - in, in + out, in + out);
 }
 
 /// 命中区四周 10pt 容差 ⇒ 76x40；翻到底部时命中区跟着走。
@@ -497,14 +519,16 @@ static NSString *SLWindowStateName(SLWindowState st) {
     if (_state == SLWindowStateStowed) {
         _chrome.frame = CGRectZero;
         _stowBar.frame = [self stowBarFrame];
-        _cornerGrip.frame = CGRectZero;
+        _cornerGripR.frame = CGRectZero;
+        _cornerGripL.frame = CGRectZero;
         _handleAtBottom = NO;
     } else {
         _stowBar.frame = CGRectZero;
         CGRect cf = [self visualCardFrame];
         BOOL below = [self handleGoesBelowForCardFrame:cf];
         _chrome.frame = [self handleHostFrameForCardFrame:cf];
-        _cornerGrip.frame = [self cornerGripFrameForCardFrame:cf];
+        _cornerGripR.frame = [self cornerGripFrameForCardFrame:cf right:YES];
+        _cornerGripL.frame = [self cornerGripFrameForCardFrame:cf right:NO];
         if (below != _handleAtBottom) {
             _handleAtBottom = below;
             SLLog(@"[window] 把手位置 ⇒ %@", below ? @"卡片底部（贴顶自动翻转）" : @"卡片上方");
@@ -525,7 +549,8 @@ static NSString *SLWindowStateName(SLWindowState st) {
     BOOL geomInCard = CGRectContainsPoint(card, local);
     BOOL inCard = hitInCard || geomInCard;
     BOOL stowed = (_state == SLWindowStateStowed);
-    BOOL inCorner = !stowed && CGRectContainsPoint([self cornerGripHitFrameForCardFrame:card], local);
+    BOOL inCorner = !stowed && (CGRectContainsPoint([self cornerHitFrameForCardFrame:card right:YES], local) ||
+                                CGRectContainsPoint([self cornerHitFrameForCardFrame:card right:NO], local));
     BOOL inTop = CGRectContainsPoint([self topHandleHitFrameForCardFrame:card], local);
     BOOL inStow = stowed && CGRectContainsPoint([self stowBarHitFrame], local);
     if (_entryLogCount < 20) {
@@ -641,7 +666,8 @@ static NSString *SLWindowStateName(SLWindowState st) {
     _stowedPrevState = startState;
     _card.hidden = NO;
     _chrome.hidden = NO;
-    _cornerGrip.hidden = NO;
+    _cornerGripR.hidden = NO;
+    _cornerGripL.hidden = NO;
     _stowBar.hidden = YES;
     _autoDockPending = (startState == SLWindowStateFloat);
     _autoDockSeq++;
@@ -689,9 +715,9 @@ static NSString *SLWindowStateName(SLWindowState st) {
     SLLog(@"[window] 卡片缩放 %.0f%%（设置 cardScale）", [self effectiveCardScale] * 100.0);
     SLLog(@"[window] 卡外把手 %.0fx%.0f 距卡片=%.0fpt 无胶囊底 贴顶自动翻到底部", SLHandleLineWidth, SLHandleLineHeight, SLHandleGap);
     SLLog(@"[window] 卡外把手 拖动/点按/双击关闭/上滑收起/下扫收纳");
-    SLLog(@"[window] 角落拉伸手柄 %.0fx%.0f L形白线 命中%.0fx%.0f（拖右下角等比缩放 60%%~135%%）",
-          SLCornerGripSize, SLCornerGripSize,
-          SLCornerGripSize + SLCornerGripHitPad * 2.0, SLCornerGripSize + SLCornerGripHitPad * 2.0);
+    SLLog(@"[window] 角落拉伸手柄 左右下角各一 卡外圆弧 r=%.0f 线粗%.1f 间隙%.0f 命中%.0fx%.0f（拖角等比缩放 60%%~135%%）",
+          SLCornerGripRadius, SLCornerGripThick, SLCornerGripGap,
+          SLCornerGripHitIn + SLCornerGripHitOut, SLCornerGripHitIn + SLCornerGripHitOut);
 }
 
 /// 内容首帧就绪后才启动「0.45s 后自动吸附右下角」；若用户此前已点按/拖动胶囊则不再自动吸附。
@@ -747,7 +773,8 @@ static NSString *SLWindowStateName(SLWindowState st) {
         self->_card.transform = CGAffineTransformIdentity;
         self->_card.hidden = NO;
         self->_chrome.hidden = NO;
-        self->_cornerGrip.hidden = YES;
+        self->_cornerGripR.hidden = YES;
+        self->_cornerGripL.hidden = YES;
         self->_stowBar.hidden = YES;
         self->_state = SLWindowStateFloat;
         self->_scalePreview = 0.0;
@@ -797,7 +824,8 @@ static NSString *SLWindowStateName(SLWindowState st) {
     _state = SLWindowStateStowed;
     _card.hidden = YES;
     _chrome.hidden = YES;
-    _cornerGrip.hidden = YES;
+    _cornerGripR.hidden = YES;
+    _cornerGripL.hidden = YES;
     _stowBar.hidden = NO;
     [self syncChromeFrame];
     SLLog(@"[window] 收纳 ⇒ 右侧细条 保留会话（原形态=%@）", SLWindowStateName(_stowedPrevState));
@@ -811,7 +839,8 @@ static NSString *SLWindowStateName(SLWindowState st) {
     _state = prev;
     _card.hidden = NO;
     _chrome.hidden = NO;
-    _cornerGrip.hidden = NO;
+    _cornerGripR.hidden = NO;
+    _cornerGripL.hidden = NO;
     _stowBar.hidden = YES;
     CGRect f = (prev == SLWindowStateFloat) ? [self floatFrame] : [self dockFrame:prev];
     [self applyCardVisualFrame:f];
@@ -841,18 +870,28 @@ static NSString *SLWindowStateName(SLWindowState st) {
     return CGSizeMake(round(base.width * cardScale), round(base.height * cardScale));
 }
 
-/// 拖右下角：以卡片左上角为锚点等比缩放实时预览；超出屏边时夹回屏内，把手与角落手柄同步跟随。
+/// 拖角落：以对角为锚点等比缩放实时预览（右下角拖 ⇒ 锚左上；左下角拖 ⇒ 锚右上）；
+/// 超出屏边时整体平移夹回屏内，把手与两枚圆弧手柄随 syncChromeFrame 同步跟随。
 - (void)applyCornerPreviewCardScale:(CGFloat)cardScale {
     _scalePreview = cardScale;
     CGSize v = [self visualSizeForCardScale:cardScale state:_state];
-    CGRect f = CGRectMake(_resizeStartFrame.origin.x, _resizeStartFrame.origin.y,
-                          v.width, v.height);
+    CGRect s = _resizeStartFrame;
     CGFloat sw = self.bounds.size.width;
     CGFloat sh = self.bounds.size.height;
-    if (CGRectGetMaxX(f) > sw) f.origin.x = sw - f.size.width;
-    if (CGRectGetMaxY(f) > sh) f.origin.y = sh - f.size.height;
-    if (f.origin.x < 0.0) f.origin.x = 0.0;
-    if (f.origin.y < 0.0) f.origin.y = 0.0;
+    CGRect f;
+    if (_resizeRightCorner) {
+        f = CGRectMake(s.origin.x, s.origin.y, v.width, v.height);
+        if (CGRectGetMaxX(f) > sw) f.origin.x = sw - f.size.width;
+        if (CGRectGetMaxY(f) > sh) f.origin.y = sh - f.size.height;
+        if (f.origin.x < 0.0) f.origin.x = 0.0;
+        if (f.origin.y < 0.0) f.origin.y = 0.0;
+    } else {
+        f = CGRectMake(CGRectGetMaxX(s) - v.width, s.origin.y, v.width, v.height);
+        if (f.origin.x < 0.0) f.origin.x = 0.0;
+        if (CGRectGetMaxY(f) > sh) f.origin.y = sh - f.size.height;
+        if (CGRectGetMaxX(f) > sw) f.origin.x = sw - f.size.width;
+        if (f.origin.y < 0.0) f.origin.y = 0.0;
+    }
     [self applyCardVisualFrame:f];
 }
 
@@ -864,16 +903,21 @@ static NSString *SLWindowStateName(SLWindowState st) {
         _autoDockSeq++;
         _resizeStartFrame = [self visualCardFrame];
         _resizeStartScale = [self effectiveCardScale];
-        SLLog(@"[window] 拉伸开始 缩放=%.0f%%", _resizeStartScale * 100.0);
+        CGPoint p = [pan locationInView:self.rootViewController.view];
+        _resizeRightCorner = CGRectContainsPoint([self cornerHitFrameForCardFrame:_resizeStartFrame right:YES], p) ||
+                             !CGRectContainsPoint([self cornerHitFrameForCardFrame:_resizeStartFrame right:NO], p);
+        SLLog(@"[window] 拉伸开始 %@角 缩放=%.0f%%", _resizeRightCorner ? @"右下" : @"左下",
+              _resizeStartScale * 100.0);
         return;
     }
     if (pan.state == UIGestureRecognizerStateChanged) {
         if (!_resizeActive) return;
         CGPoint t = [pan translationInView:self.rootViewController.view];
         CGSize f = _resizeStartFrame.size;
-        // 沿对角线投影：横向/纵向拖右下角都能顺滑改变大小
+        // 沿对角线投影：右下角往右下拖放大、左下角往左下拖放大
+        CGFloat dx = _resizeRightCorner ? t.x : -t.x;
         CGFloat denom = MAX(1.0, f.width * f.width + f.height * f.height);
-        CGFloat factor = ((f.width + t.x) * f.width + (f.height + t.y) * f.height) / denom;
+        CGFloat factor = ((f.width + dx) * f.width + (f.height + t.y) * f.height) / denom;
         CGFloat want = _resizeStartScale * factor;
         CGFloat hi = [self maxCardScaleForState:_state];
         want = MAX(SLCardScaleMin, MIN(hi, want));
@@ -908,11 +952,13 @@ static NSString *SLWindowStateName(SLWindowState st) {
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch {
     CGPoint p = [touch locationInView:self.rootViewController.view];
-    // v0.1.32：角落拉伸手柄只在右下角命中框内起手；收纳/关闭或设置关闭时不响应。
+    // v0.1.33：角落拉伸手柄只在左右下角命中框内起手；收纳/关闭或设置关闭时不响应。
     if (g == _cornerPan) {
         if (!_open || _closing || self.hidden || _state == SLWindowStateStowed) return NO;
         if (!SLSettingBool(@"cornerResize", YES)) return NO;
-        return CGRectContainsPoint([self cornerGripHitFrameForCardFrame:[self visualCardFrame]], p);
+        CGRect cf = [self visualCardFrame];
+        return CGRectContainsPoint([self cornerHitFrameForCardFrame:cf right:YES], p) ||
+               CGRectContainsPoint([self cornerHitFrameForCardFrame:cf right:NO], p);
     }
     if (g != _topPan && g != _topTap) return YES;
     return [self sl_pointInTopHandle:p];
@@ -922,8 +968,10 @@ static NSString *SLWindowStateName(SLWindowState st) {
     if (g == _cornerPan) {
         if (!_open || _closing || self.hidden || _state == SLWindowStateStowed) return NO;
         if (!SLSettingBool(@"cornerResize", YES)) return NO;
-        return CGRectContainsPoint([self cornerGripHitFrameForCardFrame:[self visualCardFrame]],
-                                   [g locationInView:self.rootViewController.view]);
+        CGRect cf = [self visualCardFrame];
+        CGPoint p = [g locationInView:self.rootViewController.view];
+        return CGRectContainsPoint([self cornerHitFrameForCardFrame:cf right:YES], p) ||
+               CGRectContainsPoint([self cornerHitFrameForCardFrame:cf right:NO], p);
     }
     if (g != _topPan && g != _topTap) return YES;
     return [self sl_pointInTopHandle:[g locationInView:self.rootViewController.view]];
