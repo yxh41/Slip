@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.27）
+# 轻窗 Slip（PoC · v0.1.28）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -20,14 +20,14 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 - 目标 App 默认 `com.apple.mobilesafari`；下角长按打开选择器选 App / 收藏 / 搜索，
   最近一次目标记在 `com.yxh41.slip.last`；也可写纯文本 bundleID 到 `com.yxh41.slip.target` 手动指定（优先级低于 last）。
-- 无 × 按钮：卡外悬浮胶囊（82×28、距卡片顶 8pt、毛玻璃 + 柔影 + 30×4 白线）可拖动/点按切形态/双击关闭/上滑收起交还全屏；
-  单击延迟 0.30s、双击窗口 0.40s。
+- 无 × 按钮：卡外悬浮胶囊（56×20、距卡片顶 6pt、毛玻璃 + 柔影 + 22×3 白线）可拖动/点按切形态/双击关闭/上滑收起交还全屏/下扫收纳；
+  单击延迟 0.30s、双击窗口 0.40s。收纳态右侧细条 8×96，点按恢复、上滑交还全屏。
 - 卡片外区域完全穿透（自定义窗口铺满屏，但 `hitTest:` 只认 胶囊 ∪ 卡片可视矩形）。
 - 诊断日志：`/var/jb/var/mobile/Library/Preferences/Slip-Diagnostic.log`（512KB 滚动截断）。
 
 ## 下一批排期（D 批，按此顺序推进）
 
-1. **D1 收纳条**：小窗收进侧边细条、点按恢复，不占卡片区；复用现有 `SLWindowState` 与胶囊命中区。
+1. **D1 收纳条（v0.1.28 已完成）**：小窗收进侧边细条、点按恢复，不占卡片区；复用现有 `SLWindowState` 与胶囊命中区。
 2. **D2 设置页**：默认目标/收藏管理、默认形态、自动吸附与手势开关，减少靠发版调参。
 3. **D3 自由缩放**：等比尺寸档 / 捏合缩放，保持 `SLSceneCanvasSize()` 整屏画布等比缩放模型不变。
 4. **D4 双窗口**：单会话 → 多会话 + generation 隔离，工程量与风险最大，放最后。
@@ -45,6 +45,15 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.28**：胶囊小巧精致 + D1 收纳条
+  - 胶囊视觉：82×28 → **56×20**、距顶 6pt、白线 30×4 → **22×3**；柔影减弱（0.22/6/0,1）、
+    暗调底色 22%、高光 12%，抽成通用 `SLGlassBarView` 供胶囊与收纳条共用；无 × 按钮。
+  - 手感不缩水：命中容差 6pt → **10pt**（76×40，与旧版 72×28+6pt 相当）。
+  - **D1 收纳条**：新增 `SLWindowStateStowed` 与右侧贴边细条 8×96（毛玻璃 + 2×28 白线）。
+    胶囊**快速下扫**（`t.y>110 && v.y>420 && |tx|<|ty|*0.9`）⇒ 收纳到细条、保留托管会话与原形态；
+    **点按细条** ⇒ 恢复收纳前形态；**细条上滑** ⇒ 交还全屏并关闭；下角上滑再次触发同目标 ⇒ 从细条恢复。
+    收纳态 `hitTest` 只认细条，卡片区完全穿透到桌面。
+  - 判据升至 v0.1.28。
 - **v0.1.27**：胶囊把手质感打磨
   - 尺寸 72×28 → **82×28**（贴卡片上方 8pt 不变），比例更舒展、白线两侧留白更协调；命中区同步 6pt 容差。
   - 质感：外层柔影（黑 0.30 / 模糊 10 / 偏移 0,3，不裁切）+ 0.5pt 亮描边；内层 `UIBlurEffectStyleSystemUltraThinMaterialDark`
@@ -304,7 +313,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 真机验证清单
 
-1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.27 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
+1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.28 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
 2. 主屏右下角上滑，日志应依次出现 `下角触摸落脚` → `下角上滑命中` →
    `open` → `launchApplicationWithIdentifier` → `命中 scene` → `[keeper] 保护 scene=…` →
    `settings foreground=1` →（冷启动 App 首批 layer 未到时会有一条 `暂无可渲染 layer，等 KVO/退避重试`，

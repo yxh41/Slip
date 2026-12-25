@@ -10,14 +10,20 @@ typedef NS_ENUM(NSInteger, SLWindowState) {
     SLWindowStateFloat = 0,
     SLWindowStateDockedRight,
     SLWindowStateDockedLeft,
+    SLWindowStateStowed,   // v0.1.28 D1：收纳到右侧细条，保留托管会话
 };
 
 // v0.1.26：回归卡外悬浮胶囊（顶部内嵌把手易与 App 内容抢触摸、挂靠态偏窄）。
-// v0.1.27：质感打磨——毛玻璃 + 柔影 + 细高光 + 修长白线，仍无 × 按钮。
-// 固定尺寸不随卡片缩放，贴卡片上方 8pt；双击胶囊关闭、上滑收起交还全屏。
-static const CGFloat SLCapsuleWidth = 82.0;
-static const CGFloat SLCapsuleHeight = 28.0;
-static const CGFloat SLCapsuleGap = 8.0;
+// v0.1.27：毛玻璃 + 柔影 + 细高光。
+// v0.1.28：小巧精致——56x20、距顶 6pt、22x3 白线，命中容差放到 10pt 保证依然好抓。
+// 固定尺寸不随卡片缩放；双击胶囊关闭、上滑收起交还全屏、下扫收纳成右侧细条。
+static const CGFloat SLCapsuleWidth = 56.0;
+static const CGFloat SLCapsuleHeight = 20.0;
+static const CGFloat SLCapsuleGap = 6.0;
+static const CGFloat SLCapsuleHitPad = 10.0;
+// D1 收纳条：贴右侧边缘的细长条，点按恢复，与胶囊同材质语言
+static const CGFloat SLStowBarWidth = 8.0;
+static const CGFloat SLStowBarHeight = 96.0;
 
 #pragma mark - 卡片（整屏画布等比缩放呈现面）
 
@@ -120,58 +126,65 @@ static const CGFloat SLCapsuleGap = 8.0;
 }
 @end
 
-#pragma mark - 卡外悬浮胶囊（v0.1.27：毛玻璃 + 柔影 + 细高光 + 30x4 白线，无 ×）
+#pragma mark - 卡外悬浮胶囊 + D1 收纳细条（v0.1.28：小巧精致，无 ×）
 
+/// 通用玻璃条绘制：外层柔影/描边不裁切，内层毛玻璃/圆角裁切，中央一条圆角白线。
 /// 纯视觉层：userInteractionEnabled=NO，不参与命中；手势仍挂在 rootViewController.view 上。
-/// 阴影放外层（不裁切），圆角/模糊放内层（不漏出直角），保证胶囊浮在卡片上方有层次。
-@interface SLGrabberView : UIView
+@interface SLGlassBarView : UIView
+- (instancetype)initWithFrame:(CGRect)frame cornerRadius:(CGFloat)radius
+                    lineSize:(CGSize)lineSize vertical:(BOOL)vertical;
 @end
 
-@implementation SLGrabberView
-- (instancetype)initWithFrame:(CGRect)frame {
+@implementation SLGlassBarView {
+    CGSize _lineSize;
+    BOOL _vertical;
+}
+- (instancetype)initWithFrame:(CGRect)frame cornerRadius:(CGFloat)radius
+                    lineSize:(CGSize)lineSize vertical:(BOOL)vertical {
     self = [super initWithFrame:frame];
     if (self) {
+        _lineSize = lineSize;
+        _vertical = vertical;
         self.backgroundColor = [UIColor clearColor];
         self.userInteractionEnabled = NO;
-        self.layer.cornerRadius = SLCapsuleHeight / 2.0;
+        self.layer.cornerRadius = radius;
         self.layer.cornerCurve = kCACornerCurveContinuous;
         self.layer.borderWidth = 0.5;
-        self.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.22].CGColor;
+        self.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
         self.layer.shadowColor = [UIColor blackColor].CGColor;
-        self.layer.shadowOpacity = 0.30;
-        self.layer.shadowRadius = 10.0;
-        self.layer.shadowOffset = CGSizeMake(0, 3);
+        self.layer.shadowOpacity = 0.22;
+        self.layer.shadowRadius = 6.0;
+        self.layer.shadowOffset = CGSizeMake(0, 1);
 
         UIBlurEffect *blur = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
         UIVisualEffectView *glass = [[UIVisualEffectView alloc] initWithEffect:blur];
         glass.frame = self.bounds;
         glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        glass.layer.cornerRadius = SLCapsuleHeight / 2.0;
+        glass.layer.cornerRadius = radius;
         glass.layer.cornerCurve = kCACornerCurveContinuous;
         glass.layer.masksToBounds = YES;
         glass.userInteractionEnabled = NO;
         glass.tag = 2;
         [self addSubview:glass];
 
-        // 暗调底色 + 顶部细高光，避免毛玻璃透出花哨内容，同时做出玻璃边缘反光
         UIView *tint = [[UIView alloc] initWithFrame:CGRectZero];
-        tint.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.30];
+        tint.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.22];
         tint.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         tint.userInteractionEnabled = NO;
         [glass.contentView addSubview:tint];
 
         CAGradientLayer *sheen = [CAGradientLayer layer];
-        sheen.colors = @[(id)[UIColor colorWithWhite:1.0 alpha:0.16].CGColor,
+        sheen.colors = @[(id)[UIColor colorWithWhite:1.0 alpha:0.12].CGColor,
                          (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor];
         sheen.locations = @[@0.0, @0.65];
         sheen.frame = glass.contentView.bounds;
         [glass.contentView.layer addSublayer:sheen];
 
         UIView *pill = [[UIView alloc] initWithFrame:CGRectZero];
-        pill.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.90];
-        pill.layer.cornerRadius = 2.0;
+        pill.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.92];
+        pill.layer.cornerRadius = MIN(lineSize.width, lineSize.height) / 2.0;
         pill.userInteractionEnabled = NO;
-        pill.tag = 1;
+        pill.tag = vertical ? 3 : 1;
         [self addSubview:pill];
     }
     return self;
@@ -185,8 +198,30 @@ static const CGFloat SLCapsuleGap = 8.0;
     for (CALayer *layer in glass.contentView.layer.sublayers) {
         if ([layer isKindOfClass:[CAGradientLayer class]]) layer.frame = glass.contentView.bounds;
     }
-    UIView *pill = [self viewWithTag:1];
-    pill.frame = CGRectMake(round((s.width - 30.0) / 2.0), round((s.height - 4.0) / 2.0), 30.0, 4.0);
+    UIView *line = [self viewWithTag:_vertical ? 3 : 1];
+    if (line) line.frame = CGRectMake(round((s.width - _lineSize.width) / 2.0),
+                                      round((s.height - _lineSize.height) / 2.0),
+                                      _lineSize.width, _lineSize.height);
+}
+@end
+
+@interface SLGrabberView : SLGlassBarView
+@end
+
+@implementation SLGrabberView
+- (instancetype)initWithFrame:(CGRect)frame {
+    return [super initWithFrame:frame cornerRadius:SLCapsuleHeight / 2.0
+                      lineSize:CGSizeMake(22.0, 3.0) vertical:NO];
+}
+@end
+
+@interface SLStowBarView : SLGlassBarView
+@end
+
+@implementation SLStowBarView
+- (instancetype)initWithFrame:(CGRect)frame {
+    return [super initWithFrame:frame cornerRadius:SLStowBarWidth / 2.0
+                      lineSize:CGSizeMake(2.0, 28.0) vertical:YES];
 }
 @end
 
@@ -199,6 +234,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
     switch (st) {
         case SLWindowStateDockedRight: return @"右下挂靠";
         case SLWindowStateDockedLeft: return @"左下挂靠";
+        case SLWindowStateStowed: return @"收纳细条";
         default: return @"居中浮卡";
     }
 }
@@ -206,6 +242,8 @@ static NSString *SLWindowStateName(SLWindowState st) {
 @implementation SLWindow {
     SLCardView *_card;
     SLGrabberView *_chrome;
+    SLStowBarView *_stowBar;   // v0.1.28 D1：右侧收纳细条
+    SLWindowState _stowedPrevState;
     UIPanGestureRecognizer *_topPan;
     UITapGestureRecognizer *_topTap;
     NSTimeInterval _lastTopTapTime;
@@ -274,6 +312,9 @@ static NSString *SLWindowStateName(SLWindowState st) {
         // v0.1.21：极简可见拉条（纯视觉、不参与命中），几何由 syncChromeFrame 贴到卡片顶内侧。
         _chrome = [[SLGrabberView alloc] initWithFrame:CGRectZero];
         [vc.view addSubview:_chrome];
+        _stowBar = [[SLStowBarView alloc] initWithFrame:CGRectZero];
+        _stowBar.hidden = YES;
+        [vc.view addSubview:_stowBar];
 
         // v0.1.22：pan/tap 直挂 rootViewController.view，去掉 requireGestureRecognizerToFail 链
         // （双击识别器 0.3s 超时会拖慢拖动与单击）；单击/双击改在 handleGrabberTap: 用时间戳自判。
@@ -306,20 +347,38 @@ static NSString *SLWindowStateName(SLWindowState st) {
     return CGRectMake(c.x - v.width / 2.0, c.y - v.height / 2.0, v.width, v.height);
 }
 
-/// v0.1.26：胶囊悬在卡片上方 8pt，水平居中、固定 72x28（不随卡片缩放）。
+/// v0.1.28：胶囊悬在卡片上方 6pt，水平居中、固定 56x20（不随卡片缩放）。
 - (CGRect)handleHostFrameForCardFrame:(CGRect)cf {
     return CGRectMake(round(CGRectGetMidX(cf) - SLCapsuleWidth / 2.0),
                       CGRectGetMinY(cf) - SLCapsuleGap - SLCapsuleHeight,
                       SLCapsuleWidth, SLCapsuleHeight);
 }
 
-/// v0.1.22：顶部区命中矩形四周放 6pt 容差，挂靠小卡边缘也能稳稳起拖。
+/// 视觉缩小后命中区不缩水：四周 10pt 容差 ⇒ 76x40，与旧版 72x28+6pt 相当。
 - (CGRect)topHandleHitFrameForCardFrame:(CGRect)cf {
-    return CGRectInset([self handleHostFrameForCardFrame:cf], -6.0, -6.0);
+    return CGRectInset([self handleHostFrameForCardFrame:cf], -SLCapsuleHitPad, -SLCapsuleHitPad);
+}
+
+/// D1：右侧收纳细条，贴边居中（8x96）。
+- (CGRect)stowBarFrame {
+    CGSize s = self.bounds.size;
+    return CGRectMake(round(s.width - SLStowBarWidth - 2.0),
+                      round((s.height - SLStowBarHeight) / 2.0),
+                      SLStowBarWidth, SLStowBarHeight);
+}
+
+- (CGRect)stowBarHitFrame {
+    return CGRectInset([self stowBarFrame], -12.0, -12.0);
 }
 
 - (void)syncChromeFrame {
-    _chrome.frame = [self handleHostFrameForCardFrame:[self visualCardFrame]];
+    if (_state == SLWindowStateStowed) {
+        _chrome.frame = CGRectZero;
+        _stowBar.frame = [self stowBarFrame];
+    } else {
+        _stowBar.frame = CGRectZero;
+        _chrome.frame = [self handleHostFrameForCardFrame:[self visualCardFrame]];
+    }
 }
 
 // 窗口铺满整屏但只在卡片可视矩形内认领触摸，其余区域以及关闭动画期间一律穿透。
@@ -335,14 +394,17 @@ static NSString *SLWindowStateName(SLWindowState st) {
     BOOL geomInCard = CGRectContainsPoint(card, local);
     BOOL inCard = hitInCard || geomInCard;
     BOOL inTop = CGRectContainsPoint([self topHandleHitFrameForCardFrame:card], local);
+    BOOL stowed = (_state == SLWindowStateStowed);
+    BOOL inStow = stowed && CGRectContainsPoint([self stowBarHitFrame], local);
     if (_entryLogCount < 20) {
         _entryLogCount++;
         SLLog(@"[window] hitTest 入口 于=%@ raw=(%.0f,%.0f) p=(%.0f,%.0f) card=(%.0f,%.0f;%.0fx%.0f) hit=%@ state=%ld",
-              inTop ? @"顶部" : (inCard ? @"卡片" : @"外"),
+              inStow ? @"细条" : (inTop ? @"顶部" : (inCard ? @"卡片" : @"外")),
               point.x, point.y, local.x, local.y,
               CGRectGetMinX(card), CGRectGetMinY(card), card.size.width, card.size.height,
               superHit ? NSStringFromClass([superHit class]) : @"nil", (long)_state);
     }
+    if (stowed) return inStow ? self.rootViewController.view : nil;
     if (!inCard && !inTop) return nil;
     if (inTop) {
         if (_topHitLogCount < 2) {
@@ -402,10 +464,13 @@ static NSString *SLWindowStateName(SLWindowState st) {
 - (void)openWithBundleId:(NSString *)bundleId {
     if (bundleId.length == 0) return;
     if (_open && !_closing && [_bundleId isEqualToString:bundleId]) {
-        // 同一目标已开着时不再无声返回——挂靠态再触发把卡片拉回居中浮卡，给用户明确反馈。
+        // 同一目标已开着时不再无声返回——收纳态恢复，挂靠态拉回居中浮卡，给出明确反馈。
         _autoDockPending = NO;
         _autoDockSeq++;
-        if (_state != SLWindowStateFloat) {
+        if (_state == SLWindowStateStowed) {
+            [self unstow];
+            SLLog(@"[window] 同目标再触发 ⇒ 从细条恢复 %@", bundleId);
+        } else if (_state != SLWindowStateFloat) {
             [self animateCardToFrame:[self floatFrame] state:SLWindowStateFloat];
             SLLog(@"[window] 同目标再触发 ⇒ 浮卡居中 %@", bundleId);
         } else {
@@ -421,6 +486,10 @@ static NSString *SLWindowStateName(SLWindowState st) {
     _open = YES;
     _closing = NO;
     _state = SLWindowStateFloat;
+    _stowedPrevState = SLWindowStateFloat;
+    _card.hidden = NO;
+    _chrome.hidden = NO;
+    _stowBar.hidden = YES;
     _autoDockPending = YES;
     _autoDockSeq++;
     _loggedContentScale = NO;
@@ -459,7 +528,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
     SLLog(@"[window] open bundle=%@ 浮卡=%.0fx%.0f 画布=%.0fx%.0f level=%.0f 前key=%@",
           bundleId, f.size.width, f.size.height, SLSceneCanvasSize().width, SLSceneCanvasSize().height,
           self.windowLevel, _previousKeyWindow ? NSStringFromClass([_previousKeyWindow class]) : @"无");
-    SLLog(@"[window] 卡外胶囊 %.0fx%.0f 距顶=%.0fpt 拖动/点按/双击关闭/上滑收起", SLCapsuleWidth, SLCapsuleHeight, SLCapsuleGap);
+    SLLog(@"[window] 卡外胶囊 %.0fx%.0f 距顶=%.0fpt 拖动/点按/双击关闭/上滑收起/下扫收纳", SLCapsuleWidth, SLCapsuleHeight, SLCapsuleGap);
 }
 
 /// 内容首帧就绪后才启动「0.45s 后自动吸附右下角」；若用户此前已点按/拖动胶囊则不再自动吸附。
@@ -508,8 +577,11 @@ static NSString *SLWindowStateName(SLWindowState st) {
         self->_previousKeyWindow = nil;
         if (prev && prev != self) [prev makeKeyWindow];
         self->_card.transform = CGAffineTransformIdentity;
-        [self syncChromeFrame];
+        self->_card.hidden = NO;
+        self->_chrome.hidden = NO;
+        self->_stowBar.hidden = YES;
         self->_state = SLWindowStateFloat;
+        [self syncChromeFrame];
         for (UIView *v in self->_card.sceneContainer.subviews) [v removeFromSuperview];
         self->_mountedSceneStack = nil;
         self->_mountedKeyboardStack = nil;
@@ -542,11 +614,45 @@ static NSString *SLWindowStateName(SLWindowState st) {
     }];
 }
 
+#pragma mark - D1 收纳条
+
+/// 胶囊快速下扫 ⇒ 收纳成右侧细条，保留托管会话与前一次形态（不交还全屏、不关窗）。
+- (void)stow {
+    if (!_open || _closing || _state == SLWindowStateStowed) return;
+    _stowedPrevState = _state;
+    _autoDockPending = NO;
+    _autoDockSeq++;
+    _singleTapSeq++;
+    _state = SLWindowStateStowed;
+    _card.hidden = YES;
+    _chrome.hidden = YES;
+    _stowBar.hidden = NO;
+    [self syncChromeFrame];
+    SLLog(@"[window] 收纳 ⇒ 右侧细条 保留会话（原形态=%@）", SLWindowStateName(_stowedPrevState));
+}
+
+/// 点按右侧细条（或同目标再触发）⇒ 恢复收纳前形态。
+- (void)unstow {
+    if (!_open || _closing || _state != SLWindowStateStowed) return;
+    SLWindowState prev = (_stowedPrevState == SLWindowStateDockedLeft ||
+                          _stowedPrevState == SLWindowStateDockedRight) ? _stowedPrevState : SLWindowStateFloat;
+    _state = prev;
+    _card.hidden = NO;
+    _chrome.hidden = NO;
+    _stowBar.hidden = YES;
+    CGRect f = (prev == SLWindowStateFloat) ? [self floatFrame] : [self dockFrame:prev];
+    [self applyCardVisualFrame:f];
+    [self animateCardToFrame:f state:prev];
+    SLLog(@"[window] 从细条恢复 ⇒ %@", SLWindowStateName(prev));
+}
+
 #pragma mark - 手势
 
-/// v0.1.18：pan/tap 挂在 rootViewController.view 上，这里按坐标把非顶部区触摸全部放行给托管 App。
+/// v0.1.18：pan/tap 挂在 rootViewController.view 上，这里按坐标把非把手区触摸全部放行给托管 App。
+/// v0.1.28：收纳态把细条命中框作为把手区，复用同一组 pan/tap。
 - (BOOL)sl_pointInTopHandle:(CGPoint)p {
     if (!_open || _closing || self.hidden || !self.userInteractionEnabled) return NO;
+    if (_state == SLWindowStateStowed) return CGRectContainsPoint([self stowBarHitFrame], p);
     return CGRectContainsPoint([self topHandleHitFrameForCardFrame:[self visualCardFrame]], p);
 }
 
@@ -564,6 +670,12 @@ static NSString *SLWindowStateName(SLWindowState st) {
 /// 旧版单击立刻切形态 ⇒ 卡片动画移位，第二下永远落不到把手上，双击失效。
 - (void)handleGrabberTap:(UITapGestureRecognizer *)g {
     if (g.state != UIGestureRecognizerStateEnded) return;
+    if (_state == SLWindowStateStowed) {
+        _lastTopTapTime = 0.0;
+        _singleTapSeq++;
+        [self unstow];
+        return;
+    }
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     BOOL isDouble = (_lastTopTapTime > 0.0 && (now - _lastTopTapTime) < 0.40);
     _lastTopTapTime = isDouble ? 0.0 : now;
@@ -596,14 +708,18 @@ static NSString *SLWindowStateName(SLWindowState st) {
 }
 
 - (void)handleGrabberPan:(UIPanGestureRecognizer *)pan {
+    BOOL stowed = (_state == SLWindowStateStowed);
     if (pan.state == UIGestureRecognizerStateBegan) {
         _autoDockPending = NO;
         _autoDockSeq++;
-        _dragStartCenter = _card.center;
-        _dragVisualSize = [self visualCardFrame].size;
+        if (!stowed) {
+            _dragStartCenter = _card.center;
+            _dragVisualSize = [self visualCardFrame].size;
+        }
         return;
     }
     if (pan.state == UIGestureRecognizerStateChanged) {
+        if (stowed) return;   // 细条不跟手移动，交给点按恢复 / 上滑交还
         CGPoint t = [pan translationInView:self.rootViewController.view];
         CGPoint c = _dragStartCenter;
         c.x += t.x; c.y += t.y;
@@ -618,6 +734,19 @@ static NSString *SLWindowStateName(SLWindowState st) {
 
     CGPoint t = [pan translationInView:self.rootViewController.view];
     CGPoint v = [pan velocityInView:self.rootViewController.view];
+    if (stowed) {
+        if (t.y < -60 && v.y < -300) {
+            SLLog(@"[window] 细条上滑 ⇒ 交还全屏 %@", _bundleId ?: @"nil");
+            [self closeHandingBack:YES];
+        }
+        return;
+    }
+    // v0.1.28 D1：胶囊快速下扫（竖直为主）⇒ 收纳成右侧细条，保留会话
+    if (pan.state == UIGestureRecognizerStateEnded && t.y > 110 && v.y > 420 && fabs(t.x) < fabs(t.y) * 0.9) {
+        SLLog(@"[window] 下扫胶囊 ⇒ 收纳细条");
+        [self stow];
+        return;
+    }
     // 胶囊上滑快速收起：交还全屏（v0.1.14）
     if (t.y < -80 && v.y < -250) {
         SLLog(@"[window] 上滑收起 ⇒ 交还全屏 %@", _bundleId ?: @"nil");
@@ -680,12 +809,14 @@ static NSString *SLWindowStateName(SLWindowState st) {
             _mountedKeyboardStack = keyboardStack;
         }
     }
-    // v0.1.14：挂靠态弹键盘时自动切回居中浮卡（156 宽挂靠里键盘小到点不准，输入框也只剩一条缝）。
+    // v0.1.14：挂靠态弹键盘时自动切回居中浮卡；v0.1.28 收纳态只取消自动吸附，不弹出卡片。
     if (keyboardStack && _state != SLWindowStateFloat) {
         _autoDockPending = NO;
         _autoDockSeq++;
-        [self animateCardToFrame:[self floatFrame] state:SLWindowStateFloat];
-        SLLog(@"[window] 键盘弹出 ⇒ 挂靠切浮卡");
+        if (_state != SLWindowStateStowed) {
+            [self animateCardToFrame:[self floatFrame] state:SLWindowStateFloat];
+            SLLog(@"[window] 键盘弹出 ⇒ 挂靠切浮卡");
+        }
     }
     [_card setLoading:NO];
     if (!_loggedContentScale) {
