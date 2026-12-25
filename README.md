@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.26）
+# 轻窗 Slip（PoC · v0.1.27）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -37,6 +37,12 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.27**：胶囊把手质感打磨
+  - 尺寸 72×28 → **82×28**（贴卡片上方 8pt 不变），比例更舒展、白线两侧留白更协调；命中区同步 6pt 容差。
+  - 质感：外层柔影（黑 0.30 / 模糊 10 / 偏移 0,3，不裁切）+ 0.5pt 亮描边；内层 `UIBlurEffectStyleSystemUltraThinMaterialDark`
+    毛玻璃 + 30% 暗调底色 + 顶部 16%→0 细高光渐变；拉条 24×4 → **30×4** 圆角白线（白 0.90）。
+  - 无 × 按钮、手势与关闭方式完全不变：单击延迟 0.30s 切形态、双击胶囊纯关闭、上滑收起交还全屏。
+  - 判据升至 v0.1.27。
 - **v0.1.26**：层级降到快捷面板之下 + 修双击关闭 + 回归卡外悬浮胶囊
   - 层级：`UIWindowLevelAlert + 1000`(3000) 高于控制中心 `SBControlCenterWindow=1080` ⇒ 降为
     `UIWindowLevelStatusBar + 1`(1001)（选择器窗口 `StatusBar + 2`），快捷面板不再被挡。
@@ -290,7 +296,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 真机验证清单
 
-1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.26 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
+1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.27 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
 2. 主屏右下角上滑，日志应依次出现 `下角触摸落脚` → `下角上滑命中` →
    `open` → `launchApplicationWithIdentifier` → `命中 scene` → `[keeper] 保护 scene=…` →
    `settings foreground=1` →（冷启动 App 首批 layer 未到时会有一条 `暂无可渲染 layer，等 KVO/退避重试`，

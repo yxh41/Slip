@@ -13,8 +13,9 @@ typedef NS_ENUM(NSInteger, SLWindowState) {
 };
 
 // v0.1.26：回归卡外悬浮胶囊（顶部内嵌把手易与 App 内容抢触摸、挂靠态偏窄）。
-// 固定尺寸不随卡片缩放，贴卡片上方 8pt；无 × 按钮，双击胶囊关闭、上滑收起交还全屏。
-static const CGFloat SLCapsuleWidth = 72.0;
+// v0.1.27：质感打磨——毛玻璃 + 柔影 + 细高光 + 修长白线，仍无 × 按钮。
+// 固定尺寸不随卡片缩放，贴卡片上方 8pt；双击胶囊关闭、上滑收起交还全屏。
+static const CGFloat SLCapsuleWidth = 82.0;
 static const CGFloat SLCapsuleHeight = 28.0;
 static const CGFloat SLCapsuleGap = 8.0;
 
@@ -119,9 +120,10 @@ static const CGFloat SLCapsuleGap = 8.0;
 }
 @end
 
-#pragma mark - 卡片顶部极简拉条（v0.1.21：仅一条 32x4pt 白线，无背景、无 ×）
+#pragma mark - 卡外悬浮胶囊（v0.1.27：毛玻璃 + 柔影 + 细高光 + 30x4 白线，无 ×）
 
 /// 纯视觉层：userInteractionEnabled=NO，不参与命中；手势仍挂在 rootViewController.view 上。
+/// 阴影放外层（不裁切），圆角/模糊放内层（不漏出直角），保证胶囊浮在卡片上方有层次。
 @interface SLGrabberView : UIView
 @end
 
@@ -129,13 +131,44 @@ static const CGFloat SLCapsuleGap = 8.0;
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
     if (self) {
-        self.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.48];
-        self.layer.cornerRadius = SLCapsuleHeight / 2.0;
-        self.layer.borderWidth = 0.5;
-        self.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
+        self.backgroundColor = [UIColor clearColor];
         self.userInteractionEnabled = NO;
+        self.layer.cornerRadius = SLCapsuleHeight / 2.0;
+        self.layer.cornerCurve = kCACornerCurveContinuous;
+        self.layer.borderWidth = 0.5;
+        self.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.22].CGColor;
+        self.layer.shadowColor = [UIColor blackColor].CGColor;
+        self.layer.shadowOpacity = 0.30;
+        self.layer.shadowRadius = 10.0;
+        self.layer.shadowOffset = CGSizeMake(0, 3);
+
+        UIBlurEffect *blur = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
+        UIVisualEffectView *glass = [[UIVisualEffectView alloc] initWithEffect:blur];
+        glass.frame = self.bounds;
+        glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        glass.layer.cornerRadius = SLCapsuleHeight / 2.0;
+        glass.layer.cornerCurve = kCACornerCurveContinuous;
+        glass.layer.masksToBounds = YES;
+        glass.userInteractionEnabled = NO;
+        glass.tag = 2;
+        [self addSubview:glass];
+
+        // 暗调底色 + 顶部细高光，避免毛玻璃透出花哨内容，同时做出玻璃边缘反光
+        UIView *tint = [[UIView alloc] initWithFrame:CGRectZero];
+        tint.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.30];
+        tint.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        tint.userInteractionEnabled = NO;
+        [glass.contentView addSubview:tint];
+
+        CAGradientLayer *sheen = [CAGradientLayer layer];
+        sheen.colors = @[(id)[UIColor colorWithWhite:1.0 alpha:0.16].CGColor,
+                         (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor];
+        sheen.locations = @[@0.0, @0.65];
+        sheen.frame = glass.contentView.bounds;
+        [glass.contentView.layer addSublayer:sheen];
+
         UIView *pill = [[UIView alloc] initWithFrame:CGRectZero];
-        pill.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.88];
+        pill.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.90];
         pill.layer.cornerRadius = 2.0;
         pill.userInteractionEnabled = NO;
         pill.tag = 1;
@@ -148,9 +181,12 @@ static const CGFloat SLCapsuleGap = 8.0;
     [super layoutSubviews];
     CGSize s = self.bounds.size;
     if (s.width < 1.0 || s.height < 1.0) return;
+    UIVisualEffectView *glass = [self viewWithTag:2];
+    for (CALayer *layer in glass.contentView.layer.sublayers) {
+        if ([layer isKindOfClass:[CAGradientLayer class]]) layer.frame = glass.contentView.bounds;
+    }
     UIView *pill = [self viewWithTag:1];
-    // v0.1.25：拉条靠上贴卡片顶（距顶 10pt），不再落在 56pt 操作区正中显得偏下
-    pill.frame = CGRectMake(round((s.width - 24.0) / 2.0), round((s.height - 4.0) / 2.0), 24.0, 4.0);
+    pill.frame = CGRectMake(round((s.width - 30.0) / 2.0), round((s.height - 4.0) / 2.0), 30.0, 4.0);
 }
 @end
 
