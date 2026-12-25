@@ -541,8 +541,9 @@ static NSString *SLWindowStateName(SLWindowState st) {
     __weak SLWindow *weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.30 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        if (seq != weakSelf->_singleTapSeq || !weakSelf->_open || weakSelf->_closing) return;
-        [weakSelf performSingleTapToggle];
+        SLWindow *strongSelf = weakSelf;
+        if (!strongSelf || seq != strongSelf->_singleTapSeq || !strongSelf->_open || strongSelf->_closing) return;
+        [strongSelf performSingleTapToggle];
     });
 }
 
