@@ -146,7 +146,8 @@ static const CGFloat SLStatusBarCanvasRatio = 72.0 / 844.0;
     CGSize s = self.bounds.size;
     if (s.width < 1.0 || s.height < 1.0) return;
     UIView *pill = [self viewWithTag:1];
-    pill.frame = CGRectMake(round((s.width - 32.0) / 2.0), round((s.height - 4.0) / 2.0), 32.0, 4.0);
+    // v0.1.25：拉条靠上贴卡片顶（距顶 10pt），不再落在 56pt 操作区正中显得偏下
+    pill.frame = CGRectMake(round((s.width - 32.0) / 2.0), round(MIN(10.0, (s.height - 4.0) / 2.0)), 32.0, 4.0);
 }
 @end
 
@@ -697,9 +698,11 @@ static BOOL SLPointInTriggerCorner(CGPoint p, CGSize size) {
         // v0.1.24（C 批）：左右下角长按 0.45s 唤出应用选择器（收藏/搜索/记住上次目标）
         _cornerLongPress = [[UILongPressGestureRecognizer alloc] initWithTarget:self
                                                                          action:@selector(handleCornerLongPress:)];
-        _cornerLongPress.minimumPressDuration = 0.45;
+        // v0.1.25：0.45→0.28s，抢在主屏图标长按（~0.5s）之前识别，避免图标进编辑模式抖动
+        _cornerLongPress.minimumPressDuration = 0.28;
         _cornerLongPress.allowableMovement = 12.0;
-        _cornerLongPress.cancelsTouchesInView = NO;
+        // v0.1.25：识别成功后取消该次触摸的后续传递，彻底拦掉主屏图标的长按抖动
+        _cornerLongPress.cancelsTouchesInView = YES;
         _cornerLongPress.delegate = self;
     }
     return self;
@@ -734,6 +737,8 @@ static BOOL SLPointInTriggerCorner(CGPoint p, CGSize size) {
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    // v0.1.25：上滑 pan 仍允许同时识别；长按选择器绝不与主屏图标长按共存（否则图标抖动）。
+    if (g == _cornerLongPress) return NO;
     return YES;
 }
 

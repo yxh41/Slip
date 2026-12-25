@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.24）
+# 轻窗 Slip（PoC · v0.1.25）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -6,7 +6,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 | 项 | 值 |
 |---|---|
-| 唤出 | 屏幕**左下角 / 右下角** 64×80pt 区域内上滑开小窗；**长按 0.45s** 开应用选择器；或 `notify_post("com.yxh41.slip.open")` |
+| 唤出 | 屏幕**左下角 / 右下角** 64×80pt 区域内上滑开小窗；**长按 0.28s** 开应用选择器；或 `notify_post("com.yxh41.slip.open")` |
 | 窗口数量 | 同时只开一个（新开先关旧） |
 | 默认形态 | 与场景画布同比例（390:844）居中浮卡 → **内容首帧就绪后**展示 0.45s 再自动吸附**右下角** 156pt 宽挂靠（高 ≈338） |
 | 内容呈现 | App 始终按整屏 390×844 布局，卡片内整屏画布**等比缩放**铺满卡片（完整可见、不裁切、触摸自动对齐） |
@@ -37,8 +37,17 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.25**：修 v0.1.24「长按触发主屏图标抖动」与「挂靠态拉条偏下」
+  - 长按抖动：`_cornerLongPress` 长按 0.45s 与主屏图标长按（~0.5s）经 `shouldRecognizeSimultaneously`
+    同时识别，导致选择器弹出同时 Dock 图标进编辑模式抖动。改为 **0.28s** 抢先识别、
+    对 `_cornerLongPress` 的 `shouldRecognizeSimultaneously` 返回 **NO**、
+    `cancelsTouchesInView = YES` 取消该次触摸后续传递（上滑 `_pan` 的同时识别保持不变）。
+  - 拉条偏下：32×4pt 白线原在 56pt 顶部操作区正中（距卡片顶 26pt），改为距卡片顶 **10pt** 靠上摆放；
+    可操作区仍 56pt + 6pt 容差。
+  - 关闭方式不变：**双击顶部拉条区 = 纯关闭**；顶部拉条区上滑 = 收起交还全屏；外部通知 `com.yxh41.slip.close`。
+  - 判据升至 v0.1.25。
 - **v0.1.24**：C 批——应用选择器 + 收藏 + 记住上次目标（手感优化暂停，最终版统一打磨）
-  - 入口：**左右下角长按 0.45s**（`SLTriggerView` 的 `UILongPressGestureRecognizer`，与下角上滑并存，
+  - 入口：**左右下角长按 0.28s**（`SLTriggerView` 的 `UILongPressGestureRecognizer`，与下角上滑并存，
     不上滑即弹选择器）；选完自动关闭并打开目标小窗。
   - 数据源：`LSApplicationWorkspace.allApplications` 只取 `applicationType == User` 的用户 App，
     按 `localizedName` 排序；支持搜索应用名 / Bundle ID。
@@ -271,7 +280,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 真机验证清单
 
-1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.24 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
+1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.25 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
 2. 主屏右下角上滑，日志应依次出现 `下角触摸落脚` → `下角上滑命中` →
    `open` → `launchApplicationWithIdentifier` → `命中 scene` → `[keeper] 保护 scene=…` →
    `settings foreground=1` →（冷启动 App 首批 layer 未到时会有一条 `暂无可渲染 layer，等 KVO/退避重试`，
