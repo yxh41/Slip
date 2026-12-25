@@ -177,10 +177,10 @@ static NSString *SLWindowStateName(SLWindowState st) {
     self = [super initWithWindowScene:scene];
     if (self) {
         self.frame = scene ? scene.coordinateSpace.bounds : [UIScreen mainScreen].bounds;
-        // v0.1.19：旧版 Alert+1(2001) 可能压不过 SpringBoard 上托管 App 的场景窗口，
-        // 导致卡片区域的触摸被上层窗口接走、hitTest 只收到卡片外的点（0.1.18 日志 4 次全 于=外）。
-        // 对齐 flyme-multitasking-ios 的浮窗层级 Alert+92(2092)，高于场景宿主窗口。
-        self.windowLevel = UIWindowLevelAlert + 92.0;
+        // v0.1.20：0.1.19 提到 Alert+92(2092) 后，卡片区触摸仍没进 hitTest（日志 6 次落点全在卡片外）。
+        // 再提到 Alert+1000(3001)，保证压过 SpringBoard 宿主窗口与其它插件窗口；
+        // 本窗口透明且 hitTest 在卡片外恒 nil，不会阻挡系统 UI。
+        self.windowLevel = UIWindowLevelAlert + 1000.0;
         self.backgroundColor = [UIColor clearColor];
         self.hidden = YES;
         self.userInteractionEnabled = YES;
@@ -234,22 +234,25 @@ static NSString *SLWindowStateName(SLWindowState st) {
 }
 
 // 窗口铺满整屏但只在卡片可视矩形内认领触摸，其余区域以及关闭动画期间一律穿透。
-// 🔴 v0.1.18：顶部操作区直接返回 rootViewController.view（pan/tap 就挂在它上面），
-// 不再依赖任何透明空视图命中；入口限频打 hitTest 日志，直接观测窗口是否收到触摸。
+// 🔴 v0.1.20：不再先用手工算出的 visualCardFrame 把触摸挡掉——先问 UIKit 真实命中（superHit），
+// 并用 _card.frame（含 transform 的权威矩形）兜底；顶部区返回 rootViewController.view（pan/tap 挂在这里）。
+// 入口日志打印 raw/converted 坐标与真实命中视图类名，便于一次定位坐标或遮挡问题。
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     if (!_open || _closing || self.hidden || !self.userInteractionEnabled) return nil;
+    UIView *superHit = [super hitTest:point withEvent:event];
+    BOOL hitInCard = (superHit == _card || [superHit isDescendantOfView:_card]);
     CGPoint local = [self convertPoint:point toView:self.rootViewController.view];
-    CGRect card = [self visualCardFrame];
-    BOOL inCard = CGRectContainsPoint(card, local);
+    CGRect card = _card.frame;
+    BOOL geomInCard = CGRectContainsPoint(card, local);
+    BOOL inCard = hitInCard || geomInCard;
     BOOL inTop = inCard && CGRectContainsPoint([self handleHostFrameForCardFrame:card], local);
-    if (_entryLogCount < 12) {
+    if (_entryLogCount < 20) {
         _entryLogCount++;
-        SLLog(@"[window] hitTest 入口 于=%@ p=(%.0f,%.0f) card=(%.0f,%.0f;%.0fx%.0f) root=(%.0fx%.0f) state=%ld",
+        SLLog(@"[window] hitTest 入口 于=%@ raw=(%.0f,%.0f) p=(%.0f,%.0f) card=(%.0f,%.0f;%.0fx%.0f) hit=%@ state=%ld",
               inTop ? @"顶部" : (inCard ? @"卡片" : @"外"),
-              local.x, local.y,
+              point.x, point.y, local.x, local.y,
               CGRectGetMinX(card), CGRectGetMinY(card), card.size.width, card.size.height,
-              self.rootViewController.view.bounds.size.width, self.rootViewController.view.bounds.size.height,
-              (long)_state);
+              superHit ? NSStringFromClass([superHit class]) : @"nil", (long)_state);
     }
     if (!inCard) return nil;
     if (inTop) {
@@ -263,7 +266,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
         _hitLogCount++;
         SLLog(@"[window] 触摸认领 于=卡片");
     }
-    return [super hitTest:point withEvent:event];
+    return superHit ?: _card;
 }
 
 #pragma mark - 尺寸

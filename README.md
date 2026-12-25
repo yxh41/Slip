@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.19）
+# 轻窗 Slip（PoC · v0.1.20）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -37,6 +37,15 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.20**：修 v0.1.19「右下角小卡可见但摸不动、触摸落点全在卡片外」
+  - 日志证据：`Slip-Diagnostic(8).log` `level=2092 前key=SBHomeScreenWindow`，6 次 `hitTest 入口 于=外`
+    坐标 `(184,832)/(190,834)/(347,418)/(276,248)/(160,830)/(193,832)` 全在 `card=(224,472;156x338)` 之外；
+    用户确认小窗确实在右下角正常显示 ⇒ 卡片区触摸未进入本窗口的 `hitTest`。
+  - `windowLevel` 提到 `UIWindowLevelAlert + 1000.0`（3001，压过场景宿主与其它插件窗口；卡片外仍 `hitTest` 恒 nil 穿透）。
+  - `hitTest:` 改为先取 `[super hitTest:]` 的真实命中并用 `_card.frame`（含 transform 的权威矩形）兜底，
+    不再先用手工 `visualCardFrame` 挡掉触摸；顶部区仍返回 `rootViewController.view`。
+    入口日志扩为 `raw=(…)`、`p=(…)`、`card=(…)`、`hit=<真实命中视图类名>`，上限 20 次/开窗。
+  - 继续无 × 按钮、纯手势零控件；判据升至 v0.1.20。
 - **v0.1.19**：修 v0.1.18「窗口收到触摸但落点全判在卡片外」
   - 日志证据：`Slip-Diagnostic(7).log` 出现 4 次 `[window] hitTest 入口 于=外 state=0/1`，无一次 `于=卡片/顶部`，
     说明 `hitTest` 被调用但卡片区触摸被上层窗口接走（旧 `windowLevel = UIWindowLevelAlert + 1 = 2001`，
@@ -221,7 +230,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 真机验证清单
 
-1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.19 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
+1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.20 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
 2. 主屏右下角上滑，日志应依次出现 `下角触摸落脚` → `下角上滑命中` →
    `open` → `launchApplicationWithIdentifier` → `命中 scene` → `[keeper] 保护 scene=…` →
    `settings foreground=1` →（冷启动 App 首批 layer 未到时会有一条 `暂无可渲染 layer，等 KVO/退避重试`，
