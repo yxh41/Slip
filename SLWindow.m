@@ -13,15 +13,19 @@ typedef NS_ENUM(NSInteger, SLWindowState) {
     SLWindowStateStowed,   // v0.1.28 D1：收纳到右侧细条，保留托管会话
 };
 
-// v0.1.26：回归卡外悬浮胶囊（顶部内嵌把手易与 App 内容抢触摸、挂靠态偏窄）。
+// v0.1.26：回归卡外悬浮胶囊。
 // v0.1.27：毛玻璃 + 柔影 + 细高光。
-// v0.1.28：小巧精致——56x20、距顶 6pt、22x3 白线，命中容差放到 10pt 保证依然好抓。
-// 固定尺寸不随卡片缩放；双击胶囊关闭、上滑收起交还全屏、下扫收纳成右侧细条。
-static const CGFloat SLCapsuleWidth = 56.0;
-static const CGFloat SLCapsuleHeight = 20.0;
-static const CGFloat SLCapsuleGap = 6.0;
-static const CGFloat SLCapsuleHitPad = 10.0;
-// D1 收纳条：贴右侧边缘的细长条，点按恢复，与胶囊同材质语言
+// v0.1.28：小巧精致——56x20、距顶 6pt、22x3 白线，命中容差 10pt。
+// v0.1.29：去掉胶囊底/描边/阴影，只留一根白线把手；卡片贴顶（minY<=30）时把手自动翻到卡片底部。
+// 容器 56x20 仅作布局基准，命中区 76x40；拖动/点按/双击关闭/上滑收起/下扫收纳不变。
+static const CGFloat SLHandleWidth = 56.0;
+static const CGFloat SLHandleHeight = 20.0;
+static const CGFloat SLHandleGap = 6.0;
+static const CGFloat SLHandleHitPad = 10.0;
+static const CGFloat SLHandleLineWidth = 22.0;
+static const CGFloat SLHandleLineHeight = 3.0;
+static const CGFloat SLHandleFlipMinY = 30.0;   // 卡片顶 <= 30pt 视为贴顶 ⇒ 把手翻到卡片底部
+// D1 收纳条：贴右侧边缘的细长条，点按恢复，保留毛玻璃材质
 static const CGFloat SLStowBarWidth = 8.0;
 static const CGFloat SLStowBarHeight = 96.0;
 
@@ -126,9 +130,9 @@ static const CGFloat SLStowBarHeight = 96.0;
 }
 @end
 
-#pragma mark - 卡外悬浮胶囊 + D1 收纳细条（v0.1.28：小巧精致，无 ×）
+#pragma mark - 卡外把手 + D1 收纳细条（v0.1.29：去掉胶囊底，只留一根白线把手）
 
-/// 通用玻璃条绘制：外层柔影/描边不裁切，内层毛玻璃/圆角裁切，中央一条圆角白线。
+/// 通用玻璃条绘制（D1 收纳细条用）：外层柔影/描边不裁切，内层毛玻璃/圆角裁切，中央一条圆角白线。
 /// 纯视觉层：userInteractionEnabled=NO，不参与命中；手势仍挂在 rootViewController.view 上。
 @interface SLGlassBarView : UIView
 - (instancetype)initWithFrame:(CGRect)frame cornerRadius:(CGFloat)radius
@@ -205,13 +209,38 @@ static const CGFloat SLStowBarHeight = 96.0;
 }
 @end
 
-@interface SLGrabberView : SLGlassBarView
+/// v0.1.29：把手不再有胶囊底/描边/阴影，只有一根 22x3 圆角白线（极淡投影保可见性）。
+@interface SLGrabberView : UIView
 @end
 
 @implementation SLGrabberView
 - (instancetype)initWithFrame:(CGRect)frame {
-    return [super initWithFrame:frame cornerRadius:SLCapsuleHeight / 2.0
-                      lineSize:CGSizeMake(22.0, 3.0) vertical:NO];
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.backgroundColor = [UIColor clearColor];
+        self.userInteractionEnabled = NO;
+        UIView *line = [[UIView alloc] initWithFrame:CGRectZero];
+        line.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.92];
+        line.layer.cornerRadius = SLHandleLineHeight / 2.0;
+        line.layer.shadowColor = [UIColor blackColor].CGColor;
+        line.layer.shadowOpacity = 0.28;
+        line.layer.shadowRadius = 1.5;
+        line.layer.shadowOffset = CGSizeMake(0, 0.5);
+        line.userInteractionEnabled = NO;
+        line.tag = 1;
+        [self addSubview:line];
+    }
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGSize s = self.bounds.size;
+    if (s.width < 1.0 || s.height < 1.0) return;
+    UIView *line = [self viewWithTag:1];
+    line.frame = CGRectMake(round((s.width - SLHandleLineWidth) / 2.0),
+                            round((s.height - SLHandleLineHeight) / 2.0),
+                            SLHandleLineWidth, SLHandleLineHeight);
 }
 @end
 
@@ -244,6 +273,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
     SLGrabberView *_chrome;
     SLStowBarView *_stowBar;   // v0.1.28 D1：右侧收纳细条
     SLWindowState _stowedPrevState;
+    BOOL _handleAtBottom;      // v0.1.29：卡片贴顶时把手翻到卡片底部
     UIPanGestureRecognizer *_topPan;
     UITapGestureRecognizer *_topTap;
     NSTimeInterval _lastTopTapTime;
@@ -347,16 +377,22 @@ static NSString *SLWindowStateName(SLWindowState st) {
     return CGRectMake(c.x - v.width / 2.0, c.y - v.height / 2.0, v.width, v.height);
 }
 
-/// v0.1.28：胶囊悬在卡片上方 6pt，水平居中、固定 56x20（不随卡片缩放）。
-- (CGRect)handleHostFrameForCardFrame:(CGRect)cf {
-    return CGRectMake(round(CGRectGetMidX(cf) - SLCapsuleWidth / 2.0),
-                      CGRectGetMinY(cf) - SLCapsuleGap - SLCapsuleHeight,
-                      SLCapsuleWidth, SLCapsuleHeight);
+/// v0.1.29：把手容器 56x20，默认悬在卡片上方 6pt；卡片贴顶（minY <= 30）时翻到卡片下方 6pt。
+- (BOOL)handleGoesBelowForCardFrame:(CGRect)cf {
+    return CGRectGetMinY(cf) <= SLHandleFlipMinY;
 }
 
-/// 视觉缩小后命中区不缩水：四周 10pt 容差 ⇒ 76x40，与旧版 72x28+6pt 相当。
+- (CGRect)handleHostFrameForCardFrame:(CGRect)cf {
+    BOOL below = [self handleGoesBelowForCardFrame:cf];
+    CGFloat y = below ? (CGRectGetMaxY(cf) + SLHandleGap)
+                      : (CGRectGetMinY(cf) - SLHandleGap - SLHandleHeight);
+    return CGRectMake(round(CGRectGetMidX(cf) - SLHandleWidth / 2.0), round(y),
+                      SLHandleWidth, SLHandleHeight);
+}
+
+/// 命中区四周 10pt 容差 ⇒ 76x40；翻到底部时命中区跟着走。
 - (CGRect)topHandleHitFrameForCardFrame:(CGRect)cf {
-    return CGRectInset([self handleHostFrameForCardFrame:cf], -SLCapsuleHitPad, -SLCapsuleHitPad);
+    return CGRectInset([self handleHostFrameForCardFrame:cf], -SLHandleHitPad, -SLHandleHitPad);
 }
 
 /// D1：右侧收纳细条，贴边居中（8x96）。
@@ -375,9 +411,16 @@ static NSString *SLWindowStateName(SLWindowState st) {
     if (_state == SLWindowStateStowed) {
         _chrome.frame = CGRectZero;
         _stowBar.frame = [self stowBarFrame];
+        _handleAtBottom = NO;
     } else {
         _stowBar.frame = CGRectZero;
-        _chrome.frame = [self handleHostFrameForCardFrame:[self visualCardFrame]];
+        CGRect cf = [self visualCardFrame];
+        BOOL below = [self handleGoesBelowForCardFrame:cf];
+        _chrome.frame = [self handleHostFrameForCardFrame:cf];
+        if (below != _handleAtBottom) {
+            _handleAtBottom = below;
+            SLLog(@"[window] 把手位置 ⇒ %@", below ? @"卡片底部（贴顶自动翻转）" : @"卡片上方");
+        }
     }
 }
 
@@ -528,7 +571,8 @@ static NSString *SLWindowStateName(SLWindowState st) {
     SLLog(@"[window] open bundle=%@ 浮卡=%.0fx%.0f 画布=%.0fx%.0f level=%.0f 前key=%@",
           bundleId, f.size.width, f.size.height, SLSceneCanvasSize().width, SLSceneCanvasSize().height,
           self.windowLevel, _previousKeyWindow ? NSStringFromClass([_previousKeyWindow class]) : @"无");
-    SLLog(@"[window] 卡外胶囊 %.0fx%.0f 距顶=%.0fpt 拖动/点按/双击关闭/上滑收起/下扫收纳", SLCapsuleWidth, SLCapsuleHeight, SLCapsuleGap);
+    SLLog(@"[window] 卡外把手 %.0fx%.0f 距卡片=%.0fpt 无胶囊底 贴顶自动翻到底部", SLHandleLineWidth, SLHandleLineHeight, SLHandleGap);
+    SLLog(@"[window] 卡外把手 拖动/点按/双击关闭/上滑收起/下扫收纳");
 }
 
 /// 内容首帧就绪后才启动「0.45s 后自动吸附右下角」；若用户此前已点按/拖动胶囊则不再自动吸附。

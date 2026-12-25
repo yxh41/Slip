@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.28）
+# 轻窗 Slip（PoC · v0.1.29）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -20,7 +20,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 - 目标 App 默认 `com.apple.mobilesafari`；下角长按打开选择器选 App / 收藏 / 搜索，
   最近一次目标记在 `com.yxh41.slip.last`；也可写纯文本 bundleID 到 `com.yxh41.slip.target` 手动指定（优先级低于 last）。
-- 无 × 按钮：卡外悬浮胶囊（56×20、距卡片顶 6pt、毛玻璃 + 柔影 + 22×3 白线）可拖动/点按切形态/双击关闭/上滑收起交还全屏/下扫收纳；
+- 无 × 按钮：卡外把手（22×3 白线，无胶囊底、距卡片 6pt；卡片贴顶时自动翻到卡片底部）可拖动/点按切形态/双击关闭/上滑收起交还全屏/下扫收纳；
   单击延迟 0.30s、双击窗口 0.40s。收纳态右侧细条 8×96，点按恢复、上滑交还全屏。
 - 卡片外区域完全穿透（自定义窗口铺满屏，但 `hitTest:` 只认 胶囊 ∪ 卡片可视矩形）。
 - 诊断日志：`/var/jb/var/mobile/Library/Preferences/Slip-Diagnostic.log`（512KB 滚动截断）。
@@ -45,6 +45,11 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.29**：去掉胶囊底只留白线把手 + 卡片贴顶时把手自动翻到底部
+  - 把手去掉毛玻璃底、描边、胶囊圆角与柔影，只留 22×3pt 圆角白线（极淡投影保可见性）；容器仍 56×20、命中区 76×40。
+  - 卡片贴顶（`visualCardFrame.minY <= 30pt`）时，把手自动翻到卡片下方 6pt；命中区随把手位置自动切换。
+  - 收纳条（D1）材质保持不变；手势与关闭方式不变。
+  - 判据升至 v0.1.29。
 - **v0.1.28**：胶囊小巧精致 + D1 收纳条
   - 胶囊视觉：82×28 → **56×20**、距顶 6pt、白线 30×4 → **22×3**；柔影减弱（0.22/6/0,1）、
     暗调底色 22%、高光 12%，抽成通用 `SLGlassBarView` 供胶囊与收纳条共用；无 × 按钮。
@@ -313,7 +318,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 真机验证清单
 
-1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.28 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
+1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.29 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
 2. 主屏右下角上滑，日志应依次出现 `下角触摸落脚` → `下角上滑命中` →
    `open` → `launchApplicationWithIdentifier` → `命中 scene` → `[keeper] 保护 scene=…` →
    `settings foreground=1` →（冷启动 App 首批 layer 未到时会有一条 `暂无可渲染 layer，等 KVO/退避重试`，
