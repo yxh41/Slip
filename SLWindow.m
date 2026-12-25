@@ -13,8 +13,8 @@ typedef NS_ENUM(NSInteger, SLWindowState) {
 
 // v0.1.15：卡外悬浮胶囊改为卡片顶部一体条（贴在卡片顶内侧，像卡片自己的标题/把手区）。
 // 高度按画布状态栏 47/844 比例随卡片缩放，夹在 24~34pt：浮卡 34pt、挂靠 24pt。
-static const CGFloat SLChromeMinHeight = 24.0;
-static const CGFloat SLChromeMaxHeight = 34.0;
+static const CGFloat SLChromeMinHeight = 30.0;
+static const CGFloat SLChromeMaxHeight = 40.0;
 static const CGFloat SLStatusBarCanvasRatio = 47.0 / 844.0;
 
 #pragma mark - 卡片（整屏画布等比缩放呈现面）
@@ -118,15 +118,12 @@ static const CGFloat SLStatusBarCanvasRatio = 47.0 / 844.0;
 }
 @end
 
-#pragma mark - 卡片顶部不可见操作区（v0.1.16：常驻控件全部撤掉）
+#pragma mark - 卡片顶部不可见操作区（v0.1.17：无按钮、纯手势）
 
-/// 🔴 v0.1.15 的一体条虽然贴进卡片，但渐变底在浅色页面上仍显出一条「灰层」，× 圆钮也像外挂件。
-/// v0.1.16：卡片表面默认零多余元素——顶部只留一块不可见操作区（高度按画布状态栏 47/844 夹 24~34pt）：
-///   拖动 = 移动卡片；点按 = 切 浮卡↔挂靠；上滑 = 收起交还全屏；
-///   长按 0.35s = 显形一枚白 × 深色圆钮（3s 自动隐去），点它 = 纯关闭。
+/// 🔴 v0.1.17：按用户选择去掉全部按钮（含 v0.1.16 长按才显的 ×）与渐变/拉条。
+/// 卡片顶部保留一块不可见操作区：拖动=移动/吸附、点按=切 浮卡↔挂靠、上滑=收起交还全屏。
+/// 无可见子视图时由 pointInside: 显式认领，确保顶部区手势稳定命中（v0.1.16 在此失灵）。
 @interface SLGrabberView : UIView
-@property (nonatomic, strong) UIButton *closeButton;
-- (void)setCloseVisible:(BOOL)visible animated:(BOOL)animated;
 @end
 
 @implementation SLGrabberView
@@ -135,45 +132,13 @@ static const CGFloat SLStatusBarCanvasRatio = 47.0 / 844.0;
     if (self) {
         self.backgroundColor = [UIColor clearColor];
         self.userInteractionEnabled = YES;
-
-        _closeButton = [UIButton buttonWithType:UIButtonTypeCustom];
-        _closeButton.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.55];
-        _closeButton.tintColor = [UIColor whiteColor];
-        _closeButton.alpha = 0.0;
-        _closeButton.hidden = YES;
-        UIImageSymbolConfiguration *cfg =
-            [UIImageSymbolConfiguration configurationWithPointSize:11.0 weight:UIImageSymbolWeightSemibold];
-        UIImage *xmark = [UIImage systemImageNamed:@"xmark" withConfiguration:cfg];
-        if (xmark) {
-            [_closeButton setImage:xmark forState:UIControlStateNormal];
-        } else {
-            // 无 SF Symbol 时退回字符 ×，保证显形后能关
-            [_closeButton setTitle:@"×" forState:UIControlStateNormal];
-            _closeButton.titleLabel.font = [UIFont boldSystemFontOfSize:15.0];
-            [_closeButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        }
-        [self addSubview:_closeButton];
     }
     return self;
 }
 
-- (void)setCloseVisible:(BOOL)visible animated:(BOOL)animated {
-    if (visible) _closeButton.hidden = NO;
-    [UIView animateWithDuration:(animated ? 0.16 : 0.0)
-                     animations:^{
-        self->_closeButton.alpha = visible ? 1.0 : 0.0;
-    } completion:^(BOOL finished) {
-        if (!visible) self->_closeButton.hidden = YES;
-    }];
-}
-
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    CGSize s = self.bounds.size;
-    if (s.width < 1.0 || s.height < 1.0) return;
-    CGFloat btn = MIN(30.0, MAX(22.0, round(s.height - 2.0)));
-    _closeButton.frame = CGRectMake(s.width - btn - 6.0, round((s.height - btn) / 2.0), btn, btn);
-    _closeButton.layer.cornerRadius = btn / 2.0;
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    return self.bounds.size.width > 0.0 && self.bounds.size.height > 0.0 &&
+           CGRectContainsPoint(self.bounds, point);
 }
 @end
 
@@ -204,8 +169,8 @@ static NSString *SLWindowStateName(SLWindowState st) {
     UIView *_mountedKeyboardStack;
     // v0.1.14：触摸认领诊断（前 2 次打日志，证明卡片内触摸没穿透）
     NSUInteger _hitLogCount;
-    // v0.1.16：长按显形关闭钮的自动隐去序号
-    NSUInteger _closeRevealSeq;
+    // v0.1.17：顶部区触摸诊断（前 2 次打日志，确认透明区手势确实命中）
+    NSUInteger _topHitLogCount;
 }
 
 + (instancetype)shared {
@@ -253,16 +218,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
             [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleGrabberTap:)];
         [tap requireGestureRecognizerToFail:pan];
         [_grabberHost addGestureRecognizer:tap];
-        // v0.1.16：长按顶部显形关闭钮（平时不显示任何常驻控件）；短按松手时 longPress 先失败，tap 不延迟。
-        UILongPressGestureRecognizer *longPress =
-            [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleGrabberLongPress:)];
-        longPress.minimumPressDuration = 0.35;
-        longPress.allowableMovement = 12.0;
-        [_grabberHost addGestureRecognizer:longPress];
-        [tap requireGestureRecognizerToFail:longPress];
-        [_grabberHost.closeButton addTarget:self
-                                     action:@selector(handleCloseTap:)
-                           forControlEvents:UIControlEventTouchUpInside];
+        // v0.1.17：只有 pan + tap 两个手势（tap 等 pan 失败），回到 v0.1.15 已真机验证的组合。
     }
     return self;
 }
@@ -291,12 +247,21 @@ static NSString *SLWindowStateName(SLWindowState st) {
     return CGRectMake(CGRectGetMinX(cf), CGRectGetMinY(cf), cf.size.width, [self chromeHeightForCardFrame:cf]);
 }
 
-// 窗口铺满整屏但只在卡片可视矩形内认领触摸（顶部一体条就在卡片顶内侧，不再有卡外区域），
-// 其余区域以及关闭动画期间一律穿透。🔴 v0.1.14：关闭动画期间不认领。
+// 窗口铺满整屏但只在卡片可视矩形内认领触摸，其余区域以及关闭动画期间一律穿透。
+// 🔴 v0.1.17：顶部操作区直接返回 _grabberHost（不再依赖 [super hitTest:] 遍历空白透明视图），
+// 修 v0.1.16 顶部拖动/长按全部失灵；其余区域交回 UIKit 让 App 内容正常收触摸。
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     if (!_open || _closing || self.hidden || !self.userInteractionEnabled) return nil;
     CGPoint local = [self convertPoint:point toView:self.rootViewController.view];
-    if (!CGRectContainsPoint([self visualCardFrame], local)) return nil;
+    CGRect card = [self visualCardFrame];
+    if (!CGRectContainsPoint(card, local)) return nil;
+    if (CGRectContainsPoint([self handleHostFrameForCardFrame:card], local)) {
+        if (_topHitLogCount < 2) {
+            _topHitLogCount++;
+            SLLog(@"[window] 顶部区触摸 hit=操作区");
+        }
+        return _grabberHost;
+    }
     if (_hitLogCount < 2) {
         _hitLogCount++;
         SLLog(@"[window] 触摸认领 于=卡片");
@@ -357,7 +322,6 @@ static NSString *SLWindowStateName(SLWindowState st) {
     _open = YES;
     _closing = NO;
     _state = SLWindowStateFloat;
-    [_grabberHost setCloseVisible:NO animated:NO];
     _autoDockPending = YES;
     _autoDockSeq++;
     _loggedContentScale = NO;
@@ -468,50 +432,22 @@ static NSString *SLWindowStateName(SLWindowState st) {
 
 #pragma mark - 手势
 
-- (void)handleCloseTap:(UIButton *)button {
-    SLLog(@"[window] 点关闭按钮");
-    [self hideCloseButton];
-    [self close];
-}
-
-/// v0.1.16：长按顶部 0.35s 显形关闭钮（3s 自动隐去），平时卡片表面零多余元素。
-- (void)handleGrabberLongPress:(UILongPressGestureRecognizer *)g {
-    if (g.state != UIGestureRecognizerStateBegan) return;
-    [_grabberHost setCloseVisible:YES animated:YES];
-    SLLog(@"[window] 长按顶部 ⇒ 显形关闭钮");
-    NSUInteger seq = ++_closeRevealSeq;
-    __weak SLWindow *weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        SLWindow *ws = weakSelf;
-        if (!ws || seq != ws->_closeRevealSeq) return;
-        [ws hideCloseButton];
-    });
-}
-
-- (void)hideCloseButton {
-    _closeRevealSeq++;
-    [_grabberHost setCloseVisible:NO animated:YES];
-}
-
 - (void)handleGrabberTap:(UITapGestureRecognizer *)g {
     if (g.state != UIGestureRecognizerStateEnded) return;
-    [self hideCloseButton];
     _autoDockPending = NO;
     _autoDockSeq++;
     if (_state == SLWindowStateFloat) {
         [self animateCardToFrame:[self dockFrame:SLWindowStateDockedRight] state:SLWindowStateDockedRight];
-        SLLog(@"[window] 点按胶囊 浮卡 → 右下挂靠");
+        SLLog(@"[window] 点按顶部区 浮卡 → 右下挂靠");
     } else {
         [self animateCardToFrame:[self floatFrame] state:SLWindowStateFloat];
-        SLLog(@"[window] 点按胶囊 挂靠 → 居中浮卡");
+        SLLog(@"[window] 点按顶部区 挂靠 → 居中浮卡");
     }
 }
 
 - (void)handleGrabberPan:(UIPanGestureRecognizer *)pan {
     if (pan.state == UIGestureRecognizerStateBegan) {
-        [self hideCloseButton];
-        _autoDockPending = NO;
+            _autoDockPending = NO;
         _autoDockSeq++;
         _dragStartCenter = _card.center;
         _dragVisualSize = [self visualCardFrame].size;

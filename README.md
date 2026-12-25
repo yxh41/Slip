@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.16）
+# 轻窗 Slip（PoC · v0.1.17）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -37,6 +37,15 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.17**：按用户选择「不要 × 按钮」→ 纯手势零控件，并修复 v0.1.16 顶部区失灵
+  - 删除 `SLGrabberView` 的 `closeButton` / `setCloseVisible:` / `handleGrabberLongPress:` / `hideCloseButton` 与长按识别器
+    （长按与 pan/tap 在同一透明空白视图上抢识别，是 v0.1.16「移动不了 + 长按无 ×」的高概率根因）。
+  - `SLWindow.hitTest:` 顶部操作区内**直接返回 `_grabberHost`**（不再依赖 `[super hitTest:]` 遍历透明空白视图），
+    并给 `SLGrabberView` 加显式 `pointInside:`；顶部区高度 24~34pt → 30~40pt（挂靠态由 24 提到 30，更好按）。
+  - 手势回到 v0.1.15 已真机验证的 pan + tap 组合：顶部拖动=移动/吸附、点按=切 浮卡↔挂靠、上滑=收起交还全屏；
+    关闭不再有 × 按钮（另可用外部通知 `com.yxh41.slip.close`）。日志新增 `[window] 顶部区触摸 hit=操作区`，
+    点按日志改为 `[window] 点按顶部区 …`。
+  - 判据升至 v0.1.17。
 - **v0.1.16**：卡片表面零常驻控件（用户反馈 v0.1.15 一体条在浅色页面上显出一条「灰层」、× 圆钮不和谐）
   - 撤掉渐变底 `CAGradientLayer` 与中间拉条，顶部只留**不可见**操作区（高度仍按画布状态栏 47/844 夹 24~34pt）：
     拖动=移卡、点按=切 浮卡↔挂靠、上滑=收起交还全屏（手势与日志不变）。
@@ -192,7 +201,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 真机验证清单
 
-1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.16 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
+1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.17 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
 2. 主屏右下角上滑，日志应依次出现 `下角触摸落脚` → `下角上滑命中` →
    `open` → `launchApplicationWithIdentifier` → `命中 scene` → `[keeper] 保护 scene=…` →
    `settings foreground=1` →（冷启动 App 首批 layer 未到时会有一条 `暂无可渲染 layer，等 KVO/退避重试`，
@@ -209,9 +218,9 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
    `[host] 键盘栈重建 keyboard=N（主画面复用）` 与
    `[window] 已装入 sceneStack … 主栈=复用 键盘=有/无`，不应再出现 `sceneStack 构造` 或 `主栈=重挂`；
    主画面不闪、卡片内滚动位置不重置。
-4. **A 触摸与关闭 + 外观（v0.1.14/16）**：卡片内首次点按日志有 `触摸认领 于=卡片`；卡片表面应**没有任何常驻控件**
-   （无渐变条、无拉条、无 ×）；点顶部不可见区 = 切 浮卡↔挂靠，拖它 = 移动/吸附，上滑 = 收起交还全屏；
-   长按顶部 0.35s → 日志 `长按顶部 ⇒ 显形关闭钮` 并在右上角出现白 × 深色圆钮（3s 自动隐去），点它 = 纯关闭；
+4. **A 触摸与关闭 + 外观（v0.1.14/17）**：卡片内首次点按日志有 `触摸认领 于=卡片`；点卡片顶部 30~40pt 应打
+   `顶部区触摸 hit=操作区`；卡片表面无任何控件、无 × 按钮；点顶部区 = 切 浮卡↔挂靠（`点按顶部区 …`），
+   拖顶部区 = 移动/吸附，顶部上滑 = 收起交还全屏；
    点胶囊 `×` 关闭时不误触背后 App（动画期间穿透）；胶囊上滑收起应出现 `上滑收起 ⇒ 交还全屏 com.apple.mobilesafari` →
    `交还全屏 com.apple.mobilesafari` → `[host] 交还全屏 … ⇒ 已发出`，随后 Safari 以全屏打开。
 5. 操作胶囊（卡片上方小胶囊）：点一下切 浮卡 ↔ 右下挂靠；按住拖动卡片，松手靠近左下/右下吸附
