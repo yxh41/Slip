@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.30）
+# 轻窗 Slip（PoC · v0.1.31）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -9,7 +9,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 | 唤出 | 屏幕**左下角 / 右下角** 64×80pt 区域内上滑开小窗；**长按 0.28s** 开应用选择器（右上角「设置」进设置页）；或 `notify_post("com.yxh41.slip.open")` / `notify_post("com.yxh41.slip.settings")` |
 | 窗口数量 | 同时只开一个（新开先关旧） |
 | 默认形态 | 与场景画布同比例（390:844）居中浮卡 → **内容首帧就绪后**展示 0.45s 再自动吸附**右下角** 156pt 宽挂靠（高 ≈338） |
-| 内容呈现 | App 始终按整屏 390×844 布局，卡片内整屏画布**等比缩放**铺满卡片（完整可见、不裁切、触摸自动对齐） |
+| 内容呈现 | App 始终按整屏 390×844 布局，卡片内整屏画布**等比缩放**铺满卡片（完整可见、不裁切、触摸自动对齐）；卡片大小 60%~135% 可调（**v0.1.31 D3 双指捏合 / 设置页档位**），浮卡与挂靠同比缩放 |
 | 加载反馈 | 首批 layer 未到时卡片居中显示转圈 +「正在打开…」，不提前吸到角落变黑卡 |
 | 切 App | 开窗期间保护托管场景保持前台活跃（deactivationReasons=0），打开其他 App 时小窗继续显示原 App 而不是变黑；关窗解除保护 |
 | 操作 | 卡片表面零常驻控件：顶部 56pt + 6pt 容差可见细拉条 不可见操作区，拖动=移动/吸附、点按=切 浮卡↔挂靠、上滑=收起交还全屏 |
@@ -25,6 +25,9 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
   收藏管理（取消收藏）、恢复默认设置；配置写 `com.yxh41.slip.settings`（`key=value` 文本）。
 - 无 × 按钮：卡外把手（22×3 白线，无胶囊底、距卡片 6pt；卡片贴顶时自动翻到卡片底部）可拖动/点按切形态/双击关闭/上滑收起交还全屏/下扫收纳；
   单击延迟 0.30s、双击窗口 0.40s。收纳态右侧细条 8×96，点按恢复、上滑交还全屏。
+- **自由缩放（v0.1.31 D3）**：双指在卡片上捏合直接缩放（60%~135%，同时不超过屏宽），松手记住；
+  设置页「窗口大小」可选 紧凑 75% / 标准 100% / 大 115% / 特大 130%，并可关闭「双指捏合缩放」。
+  比例存 `com.yxh41.slip.settings` 的 `cardScale`；浮卡与挂靠尺寸按同一比例等比变化，画布模型不变。
 - 卡片外区域完全穿透（自定义窗口铺满屏，但 `hitTest:` 只认 胶囊 ∪ 卡片可视矩形）。
 - 诊断日志：`/var/jb/var/mobile/Library/Preferences/Slip-Diagnostic.log`（512KB 滚动截断）。
 
@@ -32,7 +35,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 1. **D1 收纳条（v0.1.28 已完成）**：小窗收进侧边细条、点按恢复，不占卡片区；复用现有 `SLWindowState` 与胶囊命中区。
 2. **D2 设置页（v0.1.30 已完成）**：默认目标/收藏管理、默认形态、自动吸附与手势开关，减少靠发版调参。
-3. **D3 自由缩放**：等比尺寸档 / 捏合缩放，保持 `SLSceneCanvasSize()` 整屏画布等比缩放模型不变。
+3. **D3 自由缩放（v0.1.31 已完成）**：等比尺寸档 / 捏合缩放，保持 `SLSceneCanvasSize()` 整屏画布等比缩放模型不变。
 4. **D4 双窗口**：单会话 → 多会话 + generation 隔离，工程量与风险最大，放最后。
 5. **最终统一打磨**：吸附阈值、点按/双击节奏、挂靠态手感一次收口（按用户要求「最终完成版后再来优化」）。
 
@@ -48,6 +51,16 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.31**：D3 自由缩放（双指捏合 + 设置页档位，60%~135%）
+  - 新增 `SLCardScale()` / `SLSetCardScale()`（`com.yxh41.slip.settings` 的 `cardScale`，范围 `SLCardScaleMin=0.60` ~ `SLCardScaleMax=1.35`，非法值回退 1.0）。
+  - `SLWindow`：`floatFrame` / `floatFrameAtCenter:` / `dockFrame:` 都乘当前比例（`effectiveCardScale`：捏合预览优先，否则读设置）；
+    卡片逻辑 bounds 与 `SLSceneCanvasSize()` 画布模型不变，仍只改等比 transform，整屏内容继续完整缩放。
+  - 双指捏合（`UIPinchGestureRecognizer`，挂 `rootViewController.view`，只认卡片可视矩形内起手，收纳态/关闭不响应）；
+    捏合中实时预览（保持中心、夹回屏内），松手 `SLSetCardScale` 保存并重新落位（浮卡保持中心、挂靠回角落）；
+    与托管 App 内滚动/缩放手势允许同时识别；屏宽上限 `屏宽-8` 折算成比例上限。
+  - 设置页新增「窗口大小」分区：卡片大小（紧凑 75% / 标准 100% / 大 115% / 特大 130%）、「双指捏合缩放」开关（`pinchScale`，默认开）。
+  - 日志：`[window] 捏合开始 缩放=…%`、`[window] 捏合结束 缩放=…%`、`[window] 卡片缩放 …%（设置 cardScale）`、`[settings] 卡片大小 ⇒ …%`。
+  - 判据升至 v0.1.31。
 - **v0.1.30**：D2 设置页（默认目标 / 默认形态 / 手势开关 / 收藏管理）
   - 新增 `SLAppSettings.h/.m`，独立窗口（`UIWindowLevelStatusBar + 2`，与选择器同层级、低于控制中心）。
     入口：应用选择器右上角「设置」，或外部通知 `com.yxh41.slip.settings`。
@@ -334,7 +347,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 真机验证清单
 
-1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.30 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
+1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.31 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
 2. 主屏右下角上滑，日志应依次出现 `下角触摸落脚` → `下角上滑命中` →
    `open` → `launchApplicationWithIdentifier` → `命中 scene` → `[keeper] 保护 scene=…` →
    `settings foreground=1` →（冷启动 App 首批 layer 未到时会有一条 `暂无可渲染 layer，等 KVO/退避重试`，
@@ -378,3 +391,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
    - 关自动吸附后开浮卡：`[window] 自动吸附已关 ⇒ 停留浮卡`，拖动松手靠角也只出现 `[window] 松手自由停留`。
    - 关点按切形态后单击把手：`[window] 点按切形态已关 ⇒ 忽略`；双击仍关闭。
    - 也可用 `notifyutil -p com.yxh41.slip.settings` 直接进设置页。
+10. **自由缩放（v0.1.31 D3）**：双指在小窗内捏合，日志应出现 `[window] 捏合开始 缩放=…%` →
+    `[config] 设置 cardScale=…` → `[window] 捏合结束 缩放=…%`，卡片等比变大/变小且内容完整；
+    松手后挂靠态回到角落、浮卡保持中心。设置页「窗口大小」改档位应看到 `[settings] 卡片大小 ⇒ 115%`，
+    下次开窗日志 `[window] 卡片缩放 115%（设置 cardScale）`；关闭「双指捏合缩放」后捏合无反应。

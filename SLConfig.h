@@ -5,7 +5,7 @@
 extern "C" {
 #endif
 
-#define SL_VERSION "0.1.30"
+#define SL_VERSION "0.1.31"
 
 /// 外部唤起通知名（可在越狱终端 `notifyutil -p com.yxh41.slip.open` 触发）
 #define SL_OPEN_NOTIFICATION "com.yxh41.slip.open"
@@ -34,6 +34,13 @@ void SLResetSettings(void);
 
 /// 设置默认目标（同时写 target 与 last，角落上滑立即打开它）
 void SLSetDefaultTarget(NSString *bundleId);
+
+/// v0.1.31（D3）：卡片自由缩放。cardScale 存 com.yxh41.slip.settings（字符串小数，0.60~1.35）。
+/// 浮卡与挂靠尺寸都按同一比例等比缩放，画布模型不变（整屏画布等比缩放到卡片）。
+extern const CGFloat SLCardScaleMin;
+extern const CGFloat SLCardScaleMax;
+CGFloat SLCardScale(void);
+void SLSetCardScale(CGFloat scale);
 
 /// 场景逻辑画布尺寸：App 始终按整屏（竖屏 390x844）布局并渲染，
 /// 卡片只是等比缩放呈现面（v0.1.4：内容随小窗整体缩放，不再裁切错位）。

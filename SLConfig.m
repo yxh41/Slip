@@ -240,6 +240,26 @@ void SLSetDefaultTarget(NSString *bundleId) {
     SLLog(@"[config] 默认目标 ⇒ %@", bundleId);
 }
 
+// v0.1.31（D3）：卡片自由缩放。0.60~1.35，非法/缺失值回退 1.0。
+const CGFloat SLCardScaleMin = 0.60;
+const CGFloat SLCardScaleMax = 1.35;
+
+CGFloat SLCardScale(void) {
+    NSString *raw = SLSettingString(@"cardScale", @"1");
+    CGFloat s = [raw doubleValue];
+    if (s <= 0.0) s = 1.0;
+    if (s < SLCardScaleMin) s = SLCardScaleMin;
+    if (s > SLCardScaleMax) s = SLCardScaleMax;
+    return s;
+}
+
+void SLSetCardScale(CGFloat scale) {
+    if (scale <= 0.0) scale = 1.0;
+    if (scale < SLCardScaleMin) scale = SLCardScaleMin;
+    if (scale > SLCardScaleMax) scale = SLCardScaleMax;
+    SLSetSettingString(@"cardScale", [NSString stringWithFormat:@"%.3f", scale]);
+}
+
 static UIWindowScene *SLActiveWindowScene(void) {
     UIApplication *app = [UIApplication sharedApplication];
     UIWindowScene *fallback = nil;

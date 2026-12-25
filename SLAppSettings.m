@@ -9,6 +9,15 @@ static NSString *SLSettingOpenModeTitle(NSString *mode) {
     return @"居中浮卡";
 }
 
+/// v0.1.31（D3）：卡片大小档位文案
+static NSString *SLSettingScaleTitle(CGFloat scale) {
+    NSString *tag = @"标准";
+    if (scale <= 0.80) tag = @"紧凑";
+    else if (scale >= 1.25) tag = @"特大";
+    else if (scale >= 1.08) tag = @"大";
+    return [NSString stringWithFormat:@"%@ %.0f%%", tag, scale * 100.0];
+}
+
 static NSDictionary<NSString *, NSString *> *SLNameMapFromApps(NSArray<NSDictionary *> *apps) {
     NSMutableDictionary<NSString *, NSString *> *map = [NSMutableDictionary dictionary];
     for (NSDictionary *a in apps) {
@@ -178,6 +187,7 @@ static NSDictionary<NSString *, NSString *> *SLNameMapFromApps(NSArray<NSDiction
 typedef NS_ENUM(NSInteger, SLSettingsSection) {
     SLSettingsSectionTarget = 0,
     SLSettingsSectionOpenMode,
+    SLSettingsSectionScale,     // v0.1.31（D3）：卡片大小 + 双指捏合缩放
     SLSettingsSectionGestures,
     SLSettingsSectionFavorites,
     SLSettingsSectionReset,
@@ -222,6 +232,7 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
     switch (section) {
         case SLSettingsSectionTarget: return @"打开目标";
         case SLSettingsSectionOpenMode: return @"打开形态";
+        case SLSettingsSectionScale: return @"窗口大小";
         case SLSettingsSectionGestures: return @"手势";
         case SLSettingsSectionFavorites: return @"收藏";
         case SLSettingsSectionReset: return nil;
@@ -236,6 +247,9 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
     if (section == SLSettingsSectionOpenMode) {
         return @"默认形态为居中浮卡时，首帧就绪 0.45s 后自动吸右下角（自动吸附关闭则停留浮卡）。";
     }
+    if (section == SLSettingsSectionScale) {
+        return @"双指在卡片上捏合也能直接缩放（60%~135%），松手记住；浮卡与挂靠尺寸按同一比例等比变化。";
+    }
     if (section == SLSettingsSectionGestures) {
         return @"改动立即生效；双击把手关闭与上滑收起交还全屏不受影响。";
     }
@@ -246,6 +260,7 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
     switch (section) {
         case SLSettingsSectionTarget: return 1;
         case SLSettingsSectionOpenMode: return 1;
+        case SLSettingsSectionScale: return 2;
         case SLSettingsSectionGestures: return 3;
         case SLSettingsSectionFavorites: return 1;
         case SLSettingsSectionReset: return 1;
@@ -254,6 +269,21 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.section == SLSettingsSectionScale && indexPath.row == 1) {
+        static NSString *pinchId = @"SLPinchCell";
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:pinchId];
+        if (!cell) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:pinchId];
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            UISwitch *sw = [[UISwitch alloc] init];
+            [sw addTarget:self action:@selector(pinchSwitchChanged:) forControlEvents:UIControlEventValueChanged];
+            cell.accessoryView = sw;
+        }
+        cell.textLabel.text = @"双指捏合缩放";
+        ((UISwitch *)cell.accessoryView).on = SLSettingBool(@"pinchScale", YES);
+        return cell;
+    }
+
     if (indexPath.section == SLSettingsSectionGestures) {
         static NSString *gestureId = @"SLGestureCell";
         UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:gestureId];
@@ -303,6 +333,14 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
             break;
         }
+        case SLSettingsSectionScale: {
+            cell.textLabel.text = @"卡片大小";
+            cell.detailTextLabel.text = SLSettingScaleTitle(SLCardScale());
+            cell.detailTextLabel.font = [UIFont systemFontOfSize:11.0];
+            cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            break;
+        }
         case SLSettingsSectionFavorites: {
             cell.textLabel.text = @"收藏管理";
             cell.detailTextLabel.text = [NSString stringWithFormat:@"%lu 个收藏", (unsigned long)self.favorites.count];
@@ -329,6 +367,42 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
     if (row < 0 || row >= (NSInteger)keys.count) return;
     SLSetSettingBool(keys[row], sw.isOn);
     SLLog(@"[settings] %@ ⇒ %@", keys[row], sw.isOn ? @"开" : @"关");
+}
+
+- (void)pinchSwitchChanged:(UISwitch *)sw {
+    SLSetSettingBool(@"pinchScale", sw.isOn);
+    SLLog(@"[settings] pinchScale ⇒ %@", sw.isOn ? @"开" : @"关");
+}
+
+- (void)pickCardScale {
+    CGFloat cur = SLCardScale();
+    NSArray<NSArray *> *opts = @[
+        @[ @0.75, @"紧凑 75%" ],
+        @[ @1.00, @"标准 100%" ],
+        @[ @1.15, @"大 115%" ],
+        @[ @1.30, @"特大 130%" ],
+    ];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"卡片大小"
+                                                               message:@"也可在卡片上双指捏合直接缩放"
+                                                        preferredStyle:UIAlertControllerStyleActionSheet];
+    for (NSArray *o in opts) {
+        CGFloat v = [o[0] doubleValue];
+        NSString *title = (fabs(v - cur) < 0.03) ? [@"✓ " stringByAppendingString:o[1]] : o[1];
+        UIAlertAction *act = [UIAlertAction actionWithTitle:title
+                                                      style:UIAlertActionStyleDefault
+                                                    handler:^(UIAlertAction *a) {
+            SLSetCardScale(v);
+            SLLog(@"[settings] 卡片大小 ⇒ %.0f%%", v * 100.0);
+            [self.tableView reloadData];
+        }];
+        [ac addAction:act];
+    }
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    if (ac.popoverPresentationController) {
+        ac.popoverPresentationController.sourceView = self.view;
+        ac.popoverPresentationController.sourceRect = self.view.bounds;
+    }
+    [self presentViewController:ac animated:YES completion:nil];
 }
 
 - (void)pickOpenMode {
@@ -363,7 +437,7 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
 
 - (void)confirmReset {
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"恢复默认设置？"
-                                                               message:@"将重置默认形态与手势开关；收藏与默认目标保留。"
+                                                               message:@"将重置默认形态、卡片大小与手势开关；收藏与默认目标保留。"
                                                         preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:@"恢复" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
         SLResetSettings();
@@ -385,6 +459,9 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
         }
         case SLSettingsSectionOpenMode:
             [self pickOpenMode];
+            break;
+        case SLSettingsSectionScale:
+            if (indexPath.row == 0) [self pickCardScale];
             break;
         case SLSettingsSectionFavorites: {
             SLFavController *vc = [[SLFavController alloc] initWithStyle:UITableViewStylePlain];
@@ -439,9 +516,10 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
     UIWindow *prev = _window.isKeyWindow ? nil : (scene.keyWindow ?: [UIApplication sharedApplication].keyWindow);
     _previousKeyWindow = (prev && prev != _window) ? prev : nil;
     [_window makeKeyAndVisible];
-    SLLog(@"[settings] 显示 目标=%@ openMode=%@ autoDock=%d stow=%d tap=%d 收藏=%lu",
-          SLTargetBundleId(), SLSettingString(@"openMode", @"float"),
-          SLSettingBool(@"autoDock", YES), SLSettingBool(@"stowSwipe", YES), SLSettingBool(@"tapToggle", YES),
+    SLLog(@"[settings] 显示 目标=%@ openMode=%@ scale=%.0f%% pinch=%d autoDock=%d stow=%d tap=%d 收藏=%lu",
+          SLTargetBundleId(), SLSettingString(@"openMode", @"float"), SLCardScale() * 100.0,
+          SLSettingBool(@"pinchScale", YES), SLSettingBool(@"autoDock", YES),
+          SLSettingBool(@"stowSwipe", YES), SLSettingBool(@"tapToggle", YES),
           (unsigned long)SLFavorites().count);
 }
 
