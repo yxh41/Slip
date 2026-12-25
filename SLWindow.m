@@ -11,7 +11,18 @@ typedef NS_ENUM(NSInteger, SLWindowState) {
     SLWindowStateDockedRight,
     SLWindowStateDockedLeft,
     SLWindowStateStowed,   // v0.1.28 D1：收纳到右侧细条，保留托管会话
+    SLWindowStateDockedTopRight,   // v0.1.39：悬挂到屏幕右上角
+    SLWindowStateDockedTopLeft,    // v0.1.39：悬挂到屏幕左上角
 };
+
+/// v0.1.39：挂靠四角统一判定（右下 / 左下 / 右上 / 左上）。
+static BOOL SLWindowStateIsDocked(SLWindowState st) {
+    return st == SLWindowStateDockedRight || st == SLWindowStateDockedLeft ||
+           st == SLWindowStateDockedTopRight || st == SLWindowStateDockedTopLeft;
+}
+static BOOL SLWindowStateIsTopDocked(SLWindowState st) {
+    return st == SLWindowStateDockedTopRight || st == SLWindowStateDockedTopLeft;
+}
 
 // v0.1.26：回归卡外悬浮胶囊。
 // v0.1.27：毛玻璃 + 柔影 + 细高光。
@@ -38,6 +49,8 @@ static const CGFloat SLCornerGripThick = 5.0;    // 弧线线粗（更粗更 Q�
 static const CGFloat SLCornerGripHitIn = 12.0;   // 命中区向卡片内延伸 12pt
 static const CGFloat SLCornerGripHitOut = 28.0;  // 命中区向卡片外延伸 28pt ⇒ 命中 40x40
 static const CGFloat SLCornerGripEdgeDist = 44.0; // v0.1.38：浮卡距屏幕左/右边缘 <=44pt 视为"接近边缘" ⇒ 只显另一侧圆弧
+// v0.1.39：挂靠顶部两角的纵向起点（状态栏/刘海下方）+ 贴底时两枚圆弧都隐藏
+static const CGFloat SLDockTopInset = 52.0;
 // D1 收纳条：贴右侧边缘的细长条，点按恢复，保留毛玻璃材质
 static const CGFloat SLStowBarWidth = 8.0;
 static const CGFloat SLStowBarHeight = 96.0;
@@ -498,6 +511,8 @@ static NSString *SLWindowStateName(SLWindowState st) {
     switch (st) {
         case SLWindowStateDockedRight: return @"右下挂靠";
         case SLWindowStateDockedLeft: return @"左下挂靠";
+        case SLWindowStateDockedTopRight: return @"右上挂靠";
+        case SLWindowStateDockedTopLeft: return @"左上挂靠";
         case SLWindowStateStowed: return @"收纳细条";
         default: return @"居中浮卡";
     }
@@ -639,7 +654,8 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     for (NSInteger i = 0; i < SLMaxWindows; i++) {
         SLWindow *w = [self windowForSlot:i];
         if (!w->_open || w->_closing) continue;
-        if (w->_state != SLWindowStateDockedLeft && w->_state != SLWindowStateDockedRight) continue;
+        if (w->_state != SLWindowStateDockedLeft && w->_state != SLWindowStateDockedRight &&
+            w->_state != SLWindowStateDockedTopLeft && w->_state != SLWindowStateDockedTopRight) continue;
         CGRect want = [w dockFrame:w->_state];
         if (CGRectGetWidth(want) < 1.0) continue;
         if (SLFramesNearlyEqual(want, [w visualCardFrame])) continue;
@@ -855,15 +871,22 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
 - (BOOL)nearRightScreenEdgeForCardFrame:(CGRect)cf {
     return (self.bounds.size.width - CGRectGetMaxX(cf)) <= SLCornerGripEdgeDist;
 }
+/// v0.1.39：卡片快贴到底部（<=44pt）时两枚圆弧都不显示（底角弧会挤到 Home 条/屏边）。
+- (BOOL)nearBottomScreenEdgeForCardFrame:(CGRect)cf {
+    return (self.bounds.size.height - CGRectGetMaxY(cf)) <= SLCornerGripEdgeDist;
+}
 - (BOOL)cornerGripRightVisibleForCardFrame:(CGRect)cf {
     if (![self cornerGripsVisible]) return NO;
+    if ([self nearBottomScreenEdgeForCardFrame:cf]) return NO;
     return !([self nearRightScreenEdgeForCardFrame:cf] && ![self nearLeftScreenEdgeForCardFrame:cf]);
 }
 - (BOOL)cornerGripLeftVisibleForCardFrame:(CGRect)cf {
     if (![self cornerGripsVisible]) return NO;
+    if ([self nearBottomScreenEdgeForCardFrame:cf]) return NO;
     return !([self nearLeftScreenEdgeForCardFrame:cf] && ![self nearRightScreenEdgeForCardFrame:cf]);
 }
 - (NSString *)cornerGripEdgeNoteForCardFrame:(CGRect)cf {
+    if ([self nearBottomScreenEdgeForCardFrame:cf]) return @"近底边缘 ⇒ 两弧都不显";
     BOOL l = [self nearLeftScreenEdgeForCardFrame:cf];
     BOOL r = [self nearRightScreenEdgeForCardFrame:cf];
     if (l && !r) return @"近左边缘 ⇒ 只显右弧";
@@ -1039,14 +1062,22 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     // 与场景画布同比例：94pt 宽 ⇒ 高 94 * 844/390 ≈ 203，整屏内容铺满不裁切。
     CGFloat h = round(w * canvas.height / canvas.width);
     CGFloat margin = 10.0;
-    CGFloat bottom = s.height - 34.0;   // Home 条上方
-    CGFloat x = (side == SLWindowStateDockedLeft) ? margin : (s.width - w - margin);
-    CGFloat y = bottom - h;
-    // v0.1.36（P0-1）：两窗挂同侧时槽 0 永远贴底、槽 1 叠到它上方一个卡高 + 8pt（确定性避让，不互踢）
+    // v0.1.39：四个角都能悬挂——右下 / 左下（Home 条上方）、右上 / 左上（状态栏/刘海下方 SLDockTopInset）
+    BOOL top = SLWindowStateIsTopDocked(side);
+    BOOL left = (side == SLWindowStateDockedLeft || side == SLWindowStateDockedTopLeft);
+    CGFloat x = left ? margin : (s.width - w - margin);
+    CGFloat y = top ? SLDockTopInset : (s.height - 34.0 - h);
+    // v0.1.36（P0-1）：两窗挂同侧时槽 0 永远贴边、槽 1 叠到它内侧一个卡高 + 8pt（确定性避让，不互踢）
+    // v0.1.39：顶部挂靠往下方叠，底部挂靠往上方叠
     SLWindow *peer = [SLWindow peerOccupyingDockState:side excluding:self];
     if (peer && _slot == 1) {
-        y -= (h + 8.0);
-        if (y < 8.0) y = 8.0;
+        if (top) {
+            y += (h + 8.0);
+            if (y > s.height - h) y = s.height - h;
+        } else {
+            y -= (h + 8.0);
+            if (y < 8.0) y = 8.0;
+        }
     }
     return CGRectMake(x, round(y), w, h);
 }
@@ -1102,6 +1133,8 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     SLWindowState startState = SLWindowStateFloat;
     if ([openMode isEqualToString:@"dockedRight"]) startState = SLWindowStateDockedRight;
     else if ([openMode isEqualToString:@"dockedLeft"]) startState = SLWindowStateDockedLeft;
+    else if ([openMode isEqualToString:@"dockedTopRight"]) startState = SLWindowStateDockedTopRight;
+    else if ([openMode isEqualToString:@"dockedTopLeft"]) startState = SLWindowStateDockedTopLeft;
     _state = startState;
     _stowedPrevState = startState;
     _card.hidden = NO;
@@ -1283,7 +1316,7 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
                   SLWindowStateName(state), frame.size.width, frame.size.height,
                   frame.size.width / MAX(1.0, SLSceneCanvasSize().width), (long)_slot);
             // v0.1.38：挂靠态固定最小尺寸，落位后明确打一条（不随 cardScale 变）
-            if (state == SLWindowStateDockedLeft || state == SLWindowStateDockedRight) {
+            if (SLWindowStateIsDocked(state)) {
                 SLLog(@"[window] 挂靠固定最小尺寸 %.0fx%.0f 槽=%ld（cardScale 不影响挂靠）", frame.size.width, frame.size.height, (long)_slot);
             }
         }
@@ -1314,8 +1347,7 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
 /// 点按右侧细条（或同目标再触发）⇒ 恢复收纳前形态。
 - (void)unstow {
     if (!_open || _closing || _state != SLWindowStateStowed) return;
-    SLWindowState prev = (_stowedPrevState == SLWindowStateDockedLeft ||
-                          _stowedPrevState == SLWindowStateDockedRight) ? _stowedPrevState : SLWindowStateFloat;
+    SLWindowState prev = SLWindowStateIsDocked(_stowedPrevState) ? _stowedPrevState : SLWindowStateFloat;
     _state = prev;
     _card.hidden = NO;
     _chrome.hidden = NO;
@@ -1333,7 +1365,7 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
 
 /// 拉伸可用上限：60%~135%，同时不超过屏宽（浮卡按基准宽、挂靠按 156pt 基准宽折算，两侧各留 4pt）。
 - (CGFloat)maxCardScaleForState:(SLWindowState)state {
-    CGFloat baseW = (state == SLWindowStateDockedLeft || state == SLWindowStateDockedRight)
+    CGFloat baseW = SLWindowStateIsDocked(state)
                     ? SLDockedWidth() : _card.bounds.size.width;
     CGFloat maxByScreen = (self.bounds.size.width - 8.0) / MAX(1.0, baseW);
     return MIN(SLCardScaleMax, maxByScreen);
@@ -1341,7 +1373,7 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
 
 /// 按比例算目标可视尺寸：浮卡与挂靠都按各自基准等比缩放。
 - (CGSize)visualSizeForCardScale:(CGFloat)cardScale state:(SLWindowState)state {
-    if (state == SLWindowStateDockedLeft || state == SLWindowStateDockedRight) {
+    if (SLWindowStateIsDocked(state)) {
         // v0.1.38：挂靠固定最小尺寸，不受 cardScale 影响
         CGSize canvas = SLSceneCanvasSize();
         CGFloat w = round(SLDockedWidth() * SLCardScaleMin);
@@ -1424,7 +1456,7 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     if (!cancelled) SLSetCardScaleForSlot(_slot, finalScale);
     [_cornerGripR setPressed:NO];
     [_cornerGripL setPressed:NO];
-    BOOL docked = (_state == SLWindowStateDockedLeft || _state == SLWindowStateDockedRight);
+    BOOL docked = SLWindowStateIsDocked(_state);
     if (docked) {
         [self animateCardToFrame:[self dockFrame:_state] state:_state];
     } else {
@@ -1577,16 +1609,25 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     // 非靠角松手不再弹回屏幕正中，而是以当前中心保持浮卡尺寸自由停留。
     CGFloat gapLeft = CGRectGetMinX(cur);
     CGFloat gapRight = sw - CGRectGetMaxX(cur);
+    CGFloat gapTop = CGRectGetMinY(cur);
     CGFloat gapBottom = sh - CGRectGetMaxY(cur);
     // v0.1.30 D2：自动吸附可在设置页关闭（靠角松手也按自由停留处理）
     BOOL autoDock = SLSettingBool(@"autoDock", YES);
     BOOL nearRight = autoDock && gapRight <= 80.0 && gapBottom <= 100.0;
     BOOL nearLeft  = autoDock && gapLeft <= 80.0 && gapBottom <= 100.0;
-    if (nearRight || nearLeft) {
-        SLWindowState st = nearRight ? SLWindowStateDockedRight : SLWindowStateDockedLeft;
+    // v0.1.39：顶部两角也能悬挂（上缝 <=80 且靠左/右 <=80）
+    BOOL nearTopRight = autoDock && gapRight <= 80.0 && gapTop <= 80.0;
+    BOOL nearTopLeft  = autoDock && gapLeft <= 80.0 && gapTop <= 80.0;
+    if (nearTopRight || nearTopLeft || nearRight || nearLeft) {
+        SLWindowState st;
+        NSString *corner;
+        if (nearTopRight) { st = SLWindowStateDockedTopRight; corner = @"右上角"; }
+        else if (nearTopLeft) { st = SLWindowStateDockedTopLeft; corner = @"左上角"; }
+        else if (nearRight) { st = SLWindowStateDockedRight; corner = @"右下角"; }
+        else { st = SLWindowStateDockedLeft; corner = @"左下角"; }
         [self animateCardToFrame:[self dockFrame:st] state:st];
-        SLLog(@"[window] 吸附 %@ 缝=(左%.0f 右%.0f 底%.0f) 槽=%ld",
-              nearRight ? @"右下角" : @"左下角", gapLeft, gapRight, gapBottom, (long)_slot);
+        SLLog(@"[window] 吸附 %@ 缝=(左%.0f 右%.0f 顶%.0f 底%.0f) 槽=%ld",
+              corner, gapLeft, gapRight, gapTop, gapBottom, (long)_slot);
     } else {
         CGPoint curMid = CGPointMake(CGRectGetMidX(cur), CGRectGetMidY(cur));
         BOOL moved = hypot(curMid.x - _dragStartCenter.x, curMid.y - _dragStartCenter.y) > 6.0;

@@ -6,6 +6,8 @@
 static NSString *SLSettingOpenModeTitle(NSString *mode) {
     if ([mode isEqualToString:@"dockedRight"]) return @"右下挂靠";
     if ([mode isEqualToString:@"dockedLeft"]) return @"左下挂靠";
+    if ([mode isEqualToString:@"dockedTopRight"]) return @"右上挂靠";
+    if ([mode isEqualToString:@"dockedTopLeft"]) return @"左上挂靠";
     return @"居中浮卡";
 }
 
@@ -411,6 +413,8 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
         @[ @"float", @"居中浮卡" ],
         @[ @"dockedRight", @"右下挂靠" ],
         @[ @"dockedLeft", @"左下挂靠" ],
+        @[ @"dockedTopRight", @"右上挂靠" ],
+        @[ @"dockedTopLeft", @"左上挂靠" ],
     ];
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"默认打开形态"
                                                                message:nil
