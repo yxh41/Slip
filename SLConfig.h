@@ -5,7 +5,7 @@
 extern "C" {
 #endif
 
-#define SL_VERSION "0.1.34"
+#define SL_VERSION "0.1.35"
 
 /// 外部唤起通知名（可在越狱终端 `notifyutil -p com.yxh41.slip.open` 触发）
 #define SL_OPEN_NOTIFICATION "com.yxh41.slip.open"
@@ -58,15 +58,17 @@ CGFloat SLTriggerZoneHeight(void);
 /// 安全闸门：锁屏可见 / 前台不是 SpringBoard 且不是 Slip 自己托管的 App 时返回 YES
 BOOL SLInteractionBlocked(void);
 
-/// Slip 当前托管的 bundleID（未开窗时 nil）。
-/// 🔴 开窗后托管 App 会被带到前台，闸门必须放行它，否则打开一次后触发层永久失效。
-void SLSetHostedBundleId(NSString *bid);
-NSString *SLHostedBundleId(void);
+/// Slip 当前托管的 bundleID 集合（v0.1.35 D4：双窗口各记一个）。
+/// 🔴 开窗后托管 App 会被带到前台，闸门必须放行它们，否则打开一次后触发层永久失效。
+void SLHostedAddBundleId(NSString *bid);
+void SLHostedRemoveBundleId(NSString *bid);
+BOOL SLIsHostedBundleId(NSString *bid);
 
 /// v0.1.6 场景保护：Slip 开窗期间保持托管 App 的 FBScene 为前台活跃，
 /// 用户打开其他 App 时不让 SpringBoard 把它降级/回收 layer（否则小窗直接变黑）。
+/// v0.1.35 D4：多场景槽位（双窗口两条 scene 同时受保护）。
 /// Tweak 里的 UIApplicationSceneDeactivationManager 钩子会调用 SLIsProtectedScene /
-/// SLPatchProtectedSceneSettings；场景销毁时由 SBDeviceApplicationSceneHandle 钩子清理。
+/// SLPatchProtectedSceneSettings；场景销毁时由 SBDeviceApplicationSceneHandle 钩子清理（传该场景）。
 void SLProtectScene(id scene);
 void SLClearProtectedScene(id sceneOrNil);
 BOOL SLIsProtectedScene(id object);

@@ -36,6 +36,8 @@ static const CGFloat SLCornerGripHitOut = 28.0;  // 命中区向卡片外延伸 
 // D1 收纳条：贴右侧边缘的细长条，点按恢复，保留毛玻璃材质
 static const CGFloat SLStowBarWidth = 8.0;
 static const CGFloat SLStowBarHeight = 96.0;
+// v0.1.35（D4 双窗口）：同时最多 2 个窗口实例（槽 0 / 槽 1），各自 holds 一条 SLSceneSession 会话。
+static const NSInteger SLMaxWindows = 2;
 
 #pragma mark - 卡片（整屏画布等比缩放呈现面）
 
@@ -394,6 +396,10 @@ static NSString *SLWindowStateName(SLWindowState st) {
     CGFloat _scalePreview;     // 拉伸过程中的预览比例；0 表示用设置值
     NSTimeInterval _lastTopTapTime;
     NSUInteger _singleTapSeq;
+    // v0.1.35（D4 双窗口）：本窗口占的槽位、本次打开时刻（满了踢最早开的）、自己的托管会话
+    NSInteger _slot;
+    NSTimeInterval _openStamp;
+    SLSceneSession *_session;
     // v0.1.19：开窗前的 keyWindow，关窗后恢复（对齐 flyme-multitasking-ios）
     UIWindow *_previousKeyWindow;
     SLWindowState _state;
@@ -417,13 +423,67 @@ static NSString *SLWindowStateName(SLWindowState st) {
 }
 
 + (instancetype)shared {
-    static SLWindow *s;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ s = [[SLWindow alloc] init]; });
-    return s;
+    return [self windowForSlot:0];
 }
 
-- (instancetype)init {
++ (instancetype)windowForSlot:(NSInteger)slot {
+    static SLWindow *slots[2];
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        for (NSInteger i = 0; i < SLMaxWindows; i++) {
+            slots[i] = [[SLWindow alloc] initWithSlot:i];
+        }
+    });
+    if (slot < 0 || slot >= SLMaxWindows) slot = 0;
+    return slots[slot];
+}
+
+/// v0.1.35（D4 双窗口）：统一开窗入口。
+/// ① 已有窗口正展示该 App ⇒ 聚焦它并走「同目标再触发」逻辑（细条恢复 / 挂靠拉回浮卡）；
+/// ② 有空闲槽（未开或正在关）⇒ 用空闲槽；
+/// ③ 两槽都开着 ⇒ 关掉最早打开的那个，复用它的槽。
++ (void)openOrFocusBundleId:(NSString *)bundleId {
+    if (bundleId.length == 0) return;
+    for (NSInteger i = 0; i < SLMaxWindows; i++) {
+        SLWindow *w = [self windowForSlot:i];
+        if (w->_open && !w->_closing && [w->_bundleId isEqualToString:bundleId]) {
+            SLLog(@"[window] 多窗口 聚焦已有窗口 槽=%ld 目标=%@", (long)i, bundleId);
+            [w makeKeyAndVisible];
+            [w openWithBundleId:bundleId];
+            return;
+        }
+    }
+    SLWindow *target = nil;
+    NSInteger slot = 0;
+    for (NSInteger i = 0; i < SLMaxWindows; i++) {
+        SLWindow *w = [self windowForSlot:i];
+        if (!w->_open || w->_closing) { target = w; slot = i; break; }
+    }
+    if (!target) {
+        SLWindow *oldest = [self windowForSlot:0];
+        for (NSInteger i = 1; i < SLMaxWindows; i++) {
+            SLWindow *w = [self windowForSlot:i];
+            if (w->_openStamp < oldest->_openStamp) oldest = w;
+        }
+        slot = oldest->_slot;
+        target = oldest;
+        SLLog(@"[window] 多窗口 双窗口已满 ⇒ 关闭最早窗口 槽=%ld 腾位开 %@", (long)slot, bundleId);
+    }
+    SLLog(@"[window] 多窗口 打开 槽=%ld 目标=%@", (long)slot, bundleId);
+    [target openWithBundleId:bundleId];
+}
+
++ (void)closeAllWindows {
+    for (NSInteger i = 0; i < SLMaxWindows; i++) {
+        SLWindow *w = [self windowForSlot:i];
+        if (w->_open && !w->_closing) {
+            SLLog(@"[window] 多窗口 全部关闭 槽=%ld", (long)i);
+            [w close];
+        }
+    }
+}
+
+- (instancetype)initWithSlot:(NSInteger)slot {
     UIWindowScene *scene = nil;
     for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
         if (![s isKindOfClass:[UIWindowScene class]]) continue;
@@ -439,7 +499,9 @@ static NSString *SLWindowStateName(SLWindowState st) {
         // 再提到 Alert+1000(3001)，保证压过 SpringBoard 宿主窗口与其它插件窗口；
         // 本窗口透明且 hitTest 在卡片外恒 nil，不会阻挡系统 UI。
         // v0.1.26：降到状态栏上方 1 点（1001），低于控制中心 SBControlCenterWindow=1080，避免挡住快捷面板
-        self.windowLevel = UIWindowLevelStatusBar + 1.0;
+        // v0.1.35 D4：槽 1 比槽 0 高 0.1，聚焦时 makeKeyAndVisible 即压到上面；两张卡外仍全穿透。
+        _slot = slot;
+        self.windowLevel = UIWindowLevelStatusBar + 1.0 + 0.1 * (CGFloat)slot;
         self.backgroundColor = [UIColor clearColor];
         self.hidden = YES;
         self.userInteractionEnabled = YES;
@@ -731,8 +793,9 @@ static NSString *SLWindowStateName(SLWindowState st) {
     if (_open) [self close];
 
     _bundleId = [bundleId copy];
-    SLSetHostedBundleId(_bundleId);
+    SLHostedAddBundleId(_bundleId);
     SLRememberTarget(_bundleId);
+    _openStamp = [NSDate timeIntervalSinceReferenceDate];
     _open = YES;
     _closing = NO;
     // v0.1.30 D2：默认打开形态取设置（float / dockedRight / dockedLeft）；
@@ -763,8 +826,8 @@ static NSString *SLWindowStateName(SLWindowState st) {
     _mountedKeyboardStack = nil;
     [_card setLoading:YES];
 
-    [SLSceneHost shared].delegate = self;
-    [[SLSceneHost shared] openBundleId:bundleId];
+    // v0.1.35 D4：每个窗口一条独立会话（scene / layer / generation 都在会话里）
+    _session = [[SLSceneHost shared] openSessionForBundleId:bundleId delegate:self];
 
     CGRect f = (startState == SLWindowStateFloat) ? [self floatFrame] : [self dockFrame:startState];
     // v0.1.19：对齐 flyme/PullOver-X，开窗必须 makeKeyAndVisible，否则浮窗可能不在命中测试顶层。
@@ -787,9 +850,10 @@ static NSString *SLWindowStateName(SLWindowState st) {
 
     // v0.1.5：自动吸附不再从 open 起算 0.45s（冷启动首批 layer 要约 4s，旧版会把黑卡先吸到右下角）。
     // 改为首个内容帧发布后，再展示 0.45s 浮卡并吸附右下角，见 scheduleAutoDockIfPending。
-    SLLog(@"[window] open bundle=%@ 浮卡=%.0fx%.0f 画布=%.0fx%.0f level=%.0f 前key=%@",
+    SLLog(@"[window] open bundle=%@ 浮卡=%.0fx%.0f 画布=%.0fx%.0f level=%.0f 前key=%@ 槽=%ld",
           bundleId, f.size.width, f.size.height, SLSceneCanvasSize().width, SLSceneCanvasSize().height,
-          self.windowLevel, _previousKeyWindow ? NSStringFromClass([_previousKeyWindow class]) : @"无");
+          self.windowLevel, _previousKeyWindow ? NSStringFromClass([_previousKeyWindow class]) : @"无",
+          (long)_slot);
     SLLog(@"[window] 开局形态 %@（设置 openMode=%@）", SLWindowStateName(startState), openMode);
     SLLog(@"[window] 卡片缩放 %.0f%%（设置 cardScale）", [self effectiveCardScale] * 100.0);
     SLLog(@"[window] 卡外把手 %.0fx%.0f 距卡片=%.0fpt 无胶囊底 贴顶自动翻到底部", SLHandleLineWidth, SLHandleLineHeight, SLHandleGap);
@@ -828,10 +892,12 @@ static NSString *SLWindowStateName(SLWindowState st) {
     _singleTapSeq++;
     _autoDockPending = NO;
     _autoDockSeq++;
-    NSString *handBackBundle = handBack ? [_bundleId copy] : nil;
-    SLLog(@"[window] close");
-    SLSetHostedBundleId(nil);
-    [[SLSceneHost shared] close];
+    NSString *closingBundle = [_bundleId copy];
+    NSString *handBackBundle = handBack ? closingBundle : nil;
+    SLLog(@"[window] close 槽=%ld 目标=%@", (long)_slot, closingBundle ?: @"nil");
+    SLHostedRemoveBundleId(closingBundle);
+    [[SLSceneHost shared] closeSession:_session];
+    _session = nil;
     _bundleId = nil;
     CGFloat cur = hypot(_card.transform.a, _card.transform.c);
     if (cur < 0.01) cur = 1.0;
@@ -1181,11 +1247,12 @@ static NSString *SLWindowStateName(SLWindowState st) {
 
 #pragma mark - SLSceneHostDelegate
 
-- (void)sceneHost:(SLSceneHost *)host
+- (void)sceneHost:(id)host
  didPublishSceneStack:(UIView *)stack
       keyboardStack:(UIView *)keyboardStack
            bundleId:(NSString *)bundleId
          generation:(NSUInteger)generation {
+    if (host != _session) return;   // v0.1.35 D4：只认自己这条会话的回调
     if (!_open || ![_bundleId isEqualToString:bundleId]) return;
     UIView *container = _card.sceneContainer;
     // v0.1.8：主机层发布同一个 stack 指针时（仅键盘层变化）不摘主画面，只换键盘层。
@@ -1234,10 +1301,11 @@ static NSString *SLWindowStateName(SLWindowState st) {
           mainChanged ? @"重挂" : @"复用", keyboardStack ? @"有" : @"无");
 }
 
-- (void)sceneHost:(SLSceneHost *)host
+- (void)sceneHost:(id)host
      didFailBundleId:(NSString *)bundleId
               reason:(NSString *)reason
           generation:(NSUInteger)generation {
+    if (host != _session) return;   // v0.1.35 D4：只认自己这条会话的回调
     if (!_open || ![_bundleId isEqualToString:bundleId]) return;
     SLLog(@"[window] 托管失败 %@", reason);
     [self close];
@@ -1371,7 +1439,7 @@ static BOOL SLPointInTriggerCorner(CGPoint p, CGSize size) {
     _fired = YES;
     SLLog(@"[trigger] 下角上滑命中 translation=(%.0f, %.0f) v=(%.0f, %.0f) state=%ld",
           t.x, t.y, v.x, v.y, (long)st);
-    [[SLWindow shared] openWithBundleId:SLTargetBundleId()];
+    [SLWindow openOrFocusBundleId:SLTargetBundleId()];
 }
 
 @end

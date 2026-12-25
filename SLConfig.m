@@ -304,27 +304,52 @@ CGFloat SLTriggerZoneHeight(void) {
     return 80.0;
 }
 
-static NSString *sSLHostedBundleId = nil;
+// v0.1.35（D4 双窗口）：托管集合从「单个 bundleID」升级为小列表，两个窗口各记一条，
+// 闸门对列表中任意一个前台 App 都放行（否则打开第二个窗口后触发层会失效）。
+#define SL_MAX_HOSTED 4
+static NSMutableArray<NSString *> *sSLHostedBundleIds = nil;
 static pthread_mutex_t sSLHostedLock = PTHREAD_MUTEX_INITIALIZER;
 
-void SLSetHostedBundleId(NSString *bid) {
+void SLHostedAddBundleId(NSString *bid) {
+    if (bid.length == 0) return;
     pthread_mutex_lock(&sSLHostedLock);
-    sSLHostedBundleId = bid.length ? [bid copy] : nil;
+    if (!sSLHostedBundleIds) sSLHostedBundleIds = [NSMutableArray array];
+    if (![sSLHostedBundleIds containsObject:bid]) {
+        [sSLHostedBundleIds addObject:[bid copy]];
+        if (sSLHostedBundleIds.count > SL_MAX_HOSTED) {
+            [sSLHostedBundleIds removeObjectAtIndex:0];
+        }
+    }
+    int n = (int)sSLHostedBundleIds.count;
     pthread_mutex_unlock(&sSLHostedLock);
+    SLLog(@"[config] 托管集合 + %@ ⇒ %d 个", bid, n);
 }
 
-NSString *SLHostedBundleId(void) {
+void SLHostedRemoveBundleId(NSString *bid) {
+    if (bid.length == 0) return;
     pthread_mutex_lock(&sSLHostedLock);
-    NSString *v = sSLHostedBundleId;
+    [sSLHostedBundleIds removeObject:bid];
+    int n = (int)sSLHostedBundleIds.count;
     pthread_mutex_unlock(&sSLHostedLock);
-    return v;
+    SLLog(@"[config] 托管集合 - %@ ⇒ %d 个", bid, n);
 }
 
-#pragma mark - v0.1.6 托管场景保护
+BOOL SLIsHostedBundleId(NSString *bid) {
+    if (bid.length == 0) return NO;
+    pthread_mutex_lock(&sSLHostedLock);
+    BOOL hit = [sSLHostedBundleIds containsObject:bid];
+    pthread_mutex_unlock(&sSLHostedLock);
+    return hit;
+}
 
-static id sSLProtectedScene = nil;
-static id sSLProtectedSceneHandle = nil;
-static NSString *sSLProtectedSceneIdent = nil;
+#pragma mark - v0.1.6 托管场景保护（v0.1.35 D4：多场景槽位）
+
+/// v0.1.35 D4：双窗口需要同时保护两条 FBScene；从单场景升级为定长槽位列表（最多 4 条）。
+#define SL_MAX_PROTECTED 4
+static NSMutableArray *sSLProtectedScenes = nil;      // 强引用持有 scene 指针
+static NSMutableArray *sSLProtectedSceneHandles = nil; // handle 或 NSNull
+static NSMutableArray *sSLProtectedSceneIdents = nil;  // identifier 或 NSNull
+static NSMutableArray *sSLProtectedVetoCounts = nil;   // NSNumber（每槽命中计数）
 static int sSLProtectedVetoLogs = 0;
 static int sSLDeactivationHookLogs = 0;
 static pthread_mutex_t sSLProtectLock = PTHREAD_MUTEX_INITIALIZER;
@@ -351,58 +376,23 @@ static NSString *SLSceneBrief(id scene) {
     return NSStringFromClass([scene class]);
 }
 
-void SLProtectScene(id scene) {
-    if (!scene) return;
-    id handle = nil;
-    // 同一场景重复保护（看门狗兜底）时保留已记录的 handle，不要用 nil 覆盖掉。
-    pthread_mutex_lock(&sSLProtectLock);
-    if (scene == sSLProtectedScene) handle = sSLProtectedSceneHandle;
-    pthread_mutex_unlock(&sSLProtectLock);
-    if (!handle) {
-        for (NSString *nm in @[ @"sceneHandle", @"handle", @"_handle" ]) {
-            handle = SLObjectReturningValue(scene, NSSelectorFromString(nm));
-            if (handle) break;
-        }
-    }
-    id ident = SLObjectReturningValue(scene, NSSelectorFromString(@"identifier"));
-    pthread_mutex_lock(&sSLProtectLock);
-    sSLProtectedScene = scene;
-    sSLProtectedSceneHandle = handle;
-    sSLProtectedSceneIdent = [ident isKindOfClass:[NSString class]] ? ident : nil;
-    sSLProtectedVetoLogs = 0;
-    pthread_mutex_unlock(&sSLProtectLock);
-    SLLog(@"[keeper] 保护 scene=%@ handle=%@", SLSceneBrief(scene),
-          handle ? NSStringFromClass([handle class]) : @"无");
+/// 调用方必须已持锁。
+static void SLEnsureProtectSlots(void) {
+    if (sSLProtectedScenes) return;
+    sSLProtectedScenes = [NSMutableArray array];
+    sSLProtectedSceneHandles = [NSMutableArray array];
+    sSLProtectedSceneIdents = [NSMutableArray array];
+    sSLProtectedVetoCounts = [NSMutableArray array];
 }
 
-void SLClearProtectedScene(id sceneOrNil) {
-    pthread_mutex_lock(&sSLProtectLock);
-    id scene = sSLProtectedScene;
-    id handle = sSLProtectedSceneHandle;
-    if (sceneOrNil && sceneOrNil != scene && (!handle || sceneOrNil != handle)) {
-        pthread_mutex_unlock(&sSLProtectLock);
-        return;
-    }
-    sSLProtectedScene = nil;
-    sSLProtectedSceneHandle = nil;
-    sSLProtectedSceneIdent = nil;
-    pthread_mutex_unlock(&sSLProtectLock);
-    if (scene) SLLog(@"[keeper] 解除保护 scene=%@", SLSceneBrief(scene));
-}
-
-/// v0.1.7：除了指针相等，也认「handle → 场景」与场景 identifier。
-/// 真机上 FBScene 没有 sceneHandle/handle 选择器（日志 handle=无），而
-/// SBDeviceApplicationSceneHandle -_didDestroyScene: 在部分路径传的是 handle；
-/// 只按指针比会漏掉销毁，留下僵死保护。这里把传进来的 handle 解析回场景再比。
-BOOL SLIsProtectedScene(id object) {
-    if (!object) return NO;
-    pthread_mutex_lock(&sSLProtectLock);
-    id scene = sSLProtectedScene;
-    id handle = sSLProtectedSceneHandle;
-    NSString *ident = sSLProtectedSceneIdent;
-    pthread_mutex_unlock(&sSLProtectLock);
-    if (!scene) return NO;
-    if (object == scene || (handle && object == handle)) return YES;
+/// 调用方必须已持锁：看 object 是否命中第 idx 条槽位（指针 / handle / identifier 三级匹配）。
+static BOOL SLProtectedSlotMatches(NSUInteger idx, id object) {
+    if (!object || idx >= sSLProtectedScenes.count) return NO;
+    id scene = sSLProtectedScenes[idx];
+    if (object == scene) return YES;
+    id handle = sSLProtectedSceneHandles[idx];
+    if (handle == (id)[NSNull null]) handle = nil;
+    if (handle && object == handle) return YES;
     @try {
         for (NSString *nm in @[ @"sceneIfExists", @"scene" ]) {
             SEL sel = NSSelectorFromString(nm);
@@ -410,27 +400,109 @@ BOOL SLIsProtectedScene(id object) {
             id cand = SLObjectReturningValue(object, sel);
             if (cand && cand == scene) return YES;
         }
-        if (ident.length > 0) {
+        id ident = sSLProtectedSceneIdents[idx];
+        if (ident != (id)[NSNull null] && [(NSString *)ident length] > 0) {
             for (NSString *nm in @[ @"identifier", @"sceneIdentifier" ]) {
                 SEL sel = NSSelectorFromString(nm);
                 if (![object respondsToSelector:sel]) continue;
                 id v = SLObjectReturningValue(object, sel);
-                if ([v isKindOfClass:[NSString class]] && [(NSString *)v isEqualToString:ident]) return YES;
+                if ([v isKindOfClass:[NSString class]] && [(NSString *)v isEqualToString:(NSString *)ident]) return YES;
             }
         }
     } @catch (NSException *e) {}
     return NO;
 }
 
+void SLProtectScene(id scene) {
+    if (!scene) return;
+    id handle = nil;
+    id ident = nil;
+    NSUInteger slot = 0;
+    pthread_mutex_lock(&sSLProtectLock);
+    SLEnsureProtectSlots();
+    // 同一场景重复保护（看门狗兜底）时保留已记录值，不覆盖成 nil。
+    NSUInteger idx = [sSLProtectedScenes indexOfObjectIdenticalTo:scene];
+    if (idx != NSNotFound) {
+        id h = sSLProtectedSceneHandles[idx];
+        handle = (h == (id)[NSNull null]) ? nil : h;
+    } else {
+        for (NSString *nm in @[ @"sceneHandle", @"handle", @"_handle" ]) {
+            handle = SLObjectReturningValue(scene, NSSelectorFromString(nm));
+            if (handle) break;
+        }
+    }
+    ident = SLObjectReturningValue(scene, NSSelectorFromString(@"identifier"));
+    if (![ident isKindOfClass:[NSString class]]) ident = nil;
+    if (idx != NSNotFound) {
+        sSLProtectedSceneHandles[idx] = handle ?: (id)[NSNull null];
+        sSLProtectedSceneIdents[idx] = ident ?: (id)[NSNull null];
+        sSLProtectedVetoCounts[idx] = @0;
+        slot = idx;
+    } else {
+        if (sSLProtectedScenes.count >= SL_MAX_PROTECTED) {
+            [sSLProtectedScenes removeObjectAtIndex:0];
+            [sSLProtectedSceneHandles removeObjectAtIndex:0];
+            [sSLProtectedSceneIdents removeObjectAtIndex:0];
+            [sSLProtectedVetoCounts removeObjectAtIndex:0];
+        }
+        [sSLProtectedScenes addObject:scene];
+        [sSLProtectedSceneHandles addObject:handle ?: (id)[NSNull null]];
+        [sSLProtectedSceneIdents addObject:ident ?: (id)[NSNull null]];
+        [sSLProtectedVetoCounts addObject:@0];
+        slot = sSLProtectedScenes.count - 1;
+    }
+    pthread_mutex_unlock(&sSLProtectLock);
+    SLLog(@"[keeper] 保护 scene=%@ handle=%@ 槽=%lu/%d", SLSceneBrief(scene),
+          handle ? NSStringFromClass([handle class]) : @"无", (unsigned long)slot + 1, SL_MAX_PROTECTED);
+}
+
+void SLClearProtectedScene(id sceneOrNil) {
+    NSMutableArray *cleared = nil;
+    pthread_mutex_lock(&sSLProtectLock);
+    SLEnsureProtectSlots();
+    if (!sceneOrNil) {
+        cleared = [sSLProtectedScenes mutableCopy];
+        [sSLProtectedScenes removeAllObjects];
+        [sSLProtectedSceneHandles removeAllObjects];
+        [sSLProtectedSceneIdents removeAllObjects];
+        [sSLProtectedVetoCounts removeAllObjects];
+    } else {
+        for (NSInteger i = (NSInteger)sSLProtectedScenes.count - 1; i >= 0; i--) {
+            if (!SLProtectedSlotMatches((NSUInteger)i, sceneOrNil)) continue;
+            if (!cleared) cleared = [NSMutableArray array];
+            [cleared addObject:sSLProtectedScenes[i]];
+            [sSLProtectedScenes removeObjectAtIndex:(NSUInteger)i];
+            [sSLProtectedSceneHandles removeObjectAtIndex:(NSUInteger)i];
+            [sSLProtectedSceneIdents removeObjectAtIndex:(NSUInteger)i];
+            [sSLProtectedVetoCounts removeObjectAtIndex:(NSUInteger)i];
+        }
+    }
+    pthread_mutex_unlock(&sSLProtectLock);
+    for (id sc in cleared) SLLog(@"[keeper] 解除保护 scene=%@（剩 %lu）", SLSceneBrief(sc),
+                               (unsigned long)sSLProtectedScenes.count);
+}
+
+/// v0.1.7：除了指针相等，也认「handle → 场景」与场景 identifier。
+/// v0.1.35 D4：遍历全部槽位（双窗口两条 scene 都受保护）。
+BOOL SLIsProtectedScene(id object) {
+    if (!object) return NO;
+    pthread_mutex_lock(&sSLProtectLock);
+    SLEnsureProtectSlots();
+    BOOL hit = NO;
+    for (NSUInteger i = 0; i < sSLProtectedScenes.count; i++) {
+        if (SLProtectedSlotMatches(i, object)) { hit = YES; break; }
+    }
+    pthread_mutex_unlock(&sSLProtectLock);
+    return hit;
+}
+
 id SLProtectedScene(void) {
     pthread_mutex_lock(&sSLProtectLock);
-    id scene = sSLProtectedScene;
+    id scene = sSLProtectedScenes.count ? sSLProtectedScenes[0] : nil;
     pthread_mutex_unlock(&sSLProtectLock);
     return scene;
 }
 
-/// 强制受保护场景保持「前台、非后台、零降级原因」。
-/// 这也是 flyme-multitasking-ios 在 UIApplicationSceneDeactivationManager 钩子里用的同一组字段。
 void SLPatchProtectedSceneSettings(id settings) {
     if (!settings) return;
     @try {
@@ -451,9 +523,10 @@ void SLLogProtectedHit(unsigned long long reasons) {
     pthread_mutex_lock(&sSLProtectLock);
     int n = sSLProtectedVetoLogs++;
     pthread_mutex_unlock(&sSLProtectLock);
-    if (n >= 3) return;
-    if (reasons != 0) SLLog(@"[keeper] 拦截降级 reasons=%llu ⇒ 0", reasons);
-    else SLLog(@"[keeper] 命中受保护 reasons=0 ⇒ 0");
+    if (n < 3) {
+        if (reasons != 0) SLLog(@"[keeper] 拦截降级 reasons=%llu ⇒ 0", reasons);
+        else SLLog(@"[keeper] 命中受保护 reasons=0 ⇒ 0");
+    }
 }
 
 void SLLogDeactivationHookEntry(id scene, BOOL isProtected, unsigned long long reasons) {
@@ -494,8 +567,7 @@ BOOL SLInteractionBlocked(void) {
                 // 🔴 v0.1.2：Slip 打开后 launchApplicationWithIdentifier 会把托管 App 变成前台，
                 // 旧逻辑对「前台≠SpringBoard」一律阻塞 ⇒ 成功触发一次后，窗口没关之前触发区永远失效。
                 // 只放行「前台正是 Slip 当前托管的那个 App」（挂靠态再触发同目标会拉回浮卡；换目标走新开先关旧）。
-                NSString *hosted = SLHostedBundleId();
-                if (!(hosted.length && [fb isEqualToString:hosted])) return YES;
+                if (!SLIsHostedBundleId(fb)) return YES;
             }
         }
     }

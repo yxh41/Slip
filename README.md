@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.34）
+# 轻窗 Slip（PoC · v0.1.35）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -7,7 +7,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 | 项 | 值 |
 |---|---|
 | 唤出 | 屏幕**左下角 / 右下角** 64×80pt 区域内上滑开小窗；**长按 0.28s** 开应用选择器（右上角「设置」进设置页）；或 `notify_post("com.yxh41.slip.open")` / `notify_post("com.yxh41.slip.settings")` |
-| 窗口数量 | 同时只开一个（新开先关旧） |
+| 窗口数量 | **最多同时 2 个（v0.1.35 D4 双窗口）**：同目标再触发/再选 ⇒ 聚焦已有窗口并恢复；两槽都占 ⇒ 关掉最早打开的那个 |
 | 默认形态 | 与场景画布同比例（390:844）居中浮卡 → **内容首帧就绪后**展示 0.45s 再自动吸附**右下角** 156pt 宽挂靠（高 ≈338） |
 | 内容呈现 | App 始终按整屏 390×844 布局，卡片内整屏画布**等比缩放**铺满卡片（完整可见、不裁切、触摸自动对齐）；卡片大小 60%~135% 可调（**v0.1.34 卡片外侧双底角圆弧拉伸手柄（浮卡显示、挂靠隐藏）** / 设置页档位），浮卡与挂靠同比缩放 |
 | 加载反馈 | 首批 layer 未到时卡片居中显示转圈 +「正在打开…」，不提前吸到角落变黑卡 |
@@ -23,6 +23,10 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 - **设置页（v0.1.30 D2）**：选择器右上角「设置」或通知 `com.yxh41.slip.settings` 进入。
   默认目标选择、默认打开形态（居中浮卡/右下挂靠/左下挂靠）、自动吸附/下扫收起/点按切形态开关、
   收藏管理（取消收藏）、恢复默认设置；配置写 `com.yxh41.slip.settings`（`key=value` 文本）。
+- **双窗口（v0.1.35 D4）**：最多 2 个窗口同时托管 2 个 App（槽 0 窗口层级 1001、槽 1 为 1001.1，聚焦即置顶）。
+  每个窗口一条独立会话（scene / layer stack / generation 全隔离），两条 scene 同时在多场景保护名单里；
+  同目标再触发 ⇒ 聚焦已有窗口（细条恢复 / 挂靠拉回浮卡），新目标 ⇒ 占空闲槽，两槽都占 ⇒ 关最早开的再开；
+  各窗口独立拖动/挂靠/收纳/缩放/关闭；外部 `com.yxh41.slip.close` 关闭全部窗口。
 - 无 × 按钮：卡外把手（22×3 白线，无胶囊底、距卡片 6pt；卡片贴顶时自动翻到卡片底部）可拖动/点按切形态/双击关闭/上滑收起交还全屏/下扫收纳；
   单击延迟 0.30s、双击窗口 0.40s。收纳态右侧细条 8×96，点按恢复、上滑交还全屏。
 - **自由缩放（v0.1.34 D3）**：卡片**外侧左下角 + 右下角各一枚圆弧拉伸手柄**（半径 20pt 的 90° 圆弧，线粗 3.5pt 圆头，
@@ -40,7 +44,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 1. **D1 收纳条（v0.1.28 已完成）**：小窗收进侧边细条、点按恢复，不占卡片区；复用现有 `SLWindowState` 与胶囊命中区。
 2. **D2 设置页（v0.1.30 已完成）**：默认目标/收藏管理、默认形态、自动吸附与手势开关，减少靠发版调参。
 3. **D3 自由缩放（v0.1.34 已完成）**：等比尺寸档 / 卡片外侧双底角圆弧拉伸手柄（仅浮卡显示），保持 `SLSceneCanvasSize()` 整屏画布等比缩放模型不变。
-4. **D4 双窗口**：单会话 → 多会话 + generation 隔离，工程量与风险最大，放最后。
+4. **D4 双窗口（v0.1.35 已完成）**：单会话 → 最多 2 窗口多会话 + generation 隔离 + 多场景保护槽位。
 5. **最终统一打磨**：吸附阈值、点按/双击节奏、挂靠态手感一次收口（按用户要求「最终完成版后再来优化」）。
 
 **明确不做**：卡片内按小窗宽度重新布局的 App 适配（本插件只注入 SpringBoard，无法改目标 App 内部布局，
@@ -55,6 +59,21 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.35**：D4 双窗口（多会话 + generation 隔离）
+  - `SLSceneHost` 拆成「管理器 + `SLSceneSession` 会话」：原来单例里的 scene / layerManager / KVO / 主画面栈 / 键盘栈 /
+    generation / 10s 超时 / LIVE 看门狗 / 前台保活 全部搬到会话实例里；管理器 `openSessionForBundleId:delegate:` /
+    `closeSession:` 维护会话表，同 bundleId 旧会话先静默关掉；`protectedSceneDidDie` 逐会话调
+    `handleProtectedSceneDidDie`（`isSceneAlive` 判 `FBScene isValid` 认领失效的那条），另一窗口不受影响。
+  - 场景保护升级为多槽位：`SLConfig.m` 由单 scene 全局变量改为 `sSLProtectedScenes` 等 4 条槽位表（最多 4 条），
+    `SLProtectScene` / `SLClearProtectedScene(obj)` / `SLIsProtectedScene` 都按槽位匹配（指针 / handle / identifier 三级）；
+    关窗只解除自己那条 scene。Tweak 销毁钩子改传 `scene ?: self`。
+  - 托管集合：`SLSetHostedBundleId/SLHostedBundleId` → `SLHostedAddBundleId/SLHostedRemoveBundleId/SLIsHostedBundleId`，
+    闸门对集合里任意前台 App 放行。
+  - `SLWindow` 多实例：`+windowForSlot:` 懒建 2 个槽（`SLMaxWindows = 2`），槽 0 仍是 `+shared`；
+    新增 `+openOrFocusBundleId:`（聚焦已有 → 空闲槽 → 踢最早窗口）与 `+closeAllWindows`；每窗持有 `_session`，
+    会话回调用 `host == _session` 校验归属；窗口层级 `StatusBar + 1.0 + 0.1*slot`。
+  - 入口全部改走 `+openOrFocusBundleId:`：下角上滑触发、应用选择器选中、`com.yxh41.slip.open` 通知；close 通知走 `+closeAllWindows`。
+  - 判据升至 v0.1.35。
 - **v0.1.34**：圆弧手柄更粗更 Q + 挂靠态隐藏
   - 常量：`SLCornerGripRadius` 18→**20**、`SLCornerGripThick` 2.5→**3.5**（线更饱满圆润），白线 alpha 0.88→0.96、投影 0.32→0.38。
   - 挂靠/收纳态不显示弧线：新增 `cornerGripsVisible`（只有浮卡态返回 YES），`syncChromeFrame` 统一管理两枚手柄的 frame 与 hidden
@@ -381,7 +400,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 真机验证清单
 
-1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.34 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
+1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.35 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
 2. 主屏右下角上滑，日志应依次出现 `下角触摸落脚` → `下角上滑命中` →
    `open` → `launchApplicationWithIdentifier` → `命中 scene` → `[keeper] 保护 scene=…` →
    `settings foreground=1` →（冷启动 App 首批 layer 未到时会有一条 `暂无可渲染 layer，等 KVO/退避重试`，
@@ -434,3 +453,8 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
     `[settings] 卡片大小 ⇒ 115%`，下次开窗日志 `[window] 卡片缩放 115%（设置 cardScale）`；
     关闭「角落拉伸手柄」后拖两个角都无反应。
     把卡片拖到屏幕顶部靠近刘海处，日志应出现 `[window] 把手位置 ⇒ 卡片底部（贴顶自动翻转）`。
+11. **双窗口（v0.1.35 D4）**：先开 App A（`槽=0`），再从下角长按选择器选 App B ⇒ 日志
+    `[window] 多窗口 打开 槽=1 目标=<B>`、`[host] 多会话 新会话 <B> 会话数=2`、`[keeper] 保护 scene=… 槽=2/4`，
+    两块小窗应同时显示各自画面且互不串台；再次上滑触发已开的目标 ⇒ `[window] 多窗口 聚焦已有窗口 槽=…` 并恢复该窗口；
+    两窗都开着再选 App C ⇒ `[window] 多窗口 双窗口已满 ⇒ 关闭最早窗口 槽=… 腾位开 <C>`；
+    关掉其中一个不应影响另一个（`[keeper] 解除保护 …（剩 1）`）；`notifyutil -p com.yxh41.slip.close` 关全部。

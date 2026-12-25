@@ -284,7 +284,9 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
     }
 }
 
-@implementation SLSceneHost {
+/// v0.1.35（D4 双窗口）：本类从全局单例改为「每窗口一条会话」，scene / layer / generation 全部留在会话内；
+/// 多会话由文件末尾的 SLSceneHost 管理器持有。
+@implementation SLSceneSession {
     SLHostState _state;
     NSUInteger _probeSeq;
     FBScene *_scene;
@@ -303,13 +305,6 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
     NSString *_lastKeyboardSignature;
     UIView *_currentSceneStack;
     UIView *_currentKeyboardStack;
-}
-
-+ (instancetype)shared {
-    static SLSceneHost *s;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ s = [[SLSceneHost alloc] init]; });
-    return s;
 }
 
 - (instancetype)init {
@@ -364,9 +359,10 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
     _state = SLHostStateReleasing;
     SLLog(@"[host] close gen=%lu scene=%@", (unsigned long)gen, _scene ? [_scene identifier] : @"nil");
     [self stopObservingLayers];
-    SLClearProtectedScene(nil);
-
     FBScene *scene = _scene;
+    // v0.1.35 D4：多窗口下只解除本会话这条 scene 的保护，别把另一个窗口的也清掉
+    if (scene) SLClearProtectedScene(scene);
+    else SLClearProtectedScene(nil);
     FBSceneHostManager *hm = _hostManager;
     _scene = nil;
     _hostManager = nil;
@@ -456,11 +452,27 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
     });
 }
 
+/// v0.1.35 D4：本会话的 scene 是否还活着（销毁钩子不传会话，管理器靠这个逐会话认领）。
+- (BOOL)isSceneAlive {
+    @try {
+        if (_scene && [_scene respondsToSelector:@selector(isValid)]) return [_scene isValid];
+    } @catch (NSException *e) {}
+    return _scene != nil;
+}
+
+/// v0.1.35 D4：管理器收到「有受保护 scene 被销毁」后逐会话调用；scene 还活着就不是我这条，直接忽略。
+- (void)handleProtectedSceneDidDie {
+    if (_state == SLHostStateIdle || _state == SLHostStateReleasing) return;
+    if ([self isSceneAlive]) return;
+    [self protectedSceneDidDie];
+}
+
 /// v0.1.6：受保护场景仍被系统销毁（例如 App 崩溃/被强杀）时，清干净并通知窗口关闭，避免留黑卡。
 - (void)protectedSceneDidDie {
     if (_state == SLHostStateIdle || _state == SLHostStateReleasing) return;
     NSUInteger gen = _generation;
     NSString *bundleId = [_activeBundleId copy];
+    FBScene *deadScene = _scene;
     SLLog(@"[host] 受保护 scene 被销毁 gen=%lu bundle=%@", (unsigned long)gen, bundleId ?: @"nil");
     FBSceneHostManager *hm = _hostManager;
     _state = SLHostStateIdle;
@@ -476,7 +488,7 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
     _hostingEnabled = NO;
     _layerWaitSeq = 0;
     [self stopObservingLayers];
-    SLClearProtectedScene(nil);
+    if (deadScene) SLClearProtectedScene(deadScene);
     if (hm && [hm respondsToSelector:@selector(disableHostingForRequester:)]) {
         @try { [hm disableHostingForRequester:SLRequester]; } @catch (NSException *e) {}
     }
@@ -674,6 +686,61 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
     if (_state == SLHostStateIdle || _state == SLHostStateReleasing) return;
     // 同一组 layer（含仍是空 layers）不重复构造；等 layer 期间（Activating）也能直接推成 LIVE。
     [self tryPublishFromLayersForGeneration:_generation];
+}
+
+@end
+
+#pragma mark - v0.1.35 D4：多会话管理器
+
+@implementation SLSceneHost {
+    NSMutableArray<SLSceneSession *> *_sessions;   // 主线程使用；条数 = 当前窗口数
+}
+
++ (instancetype)shared {
+    static SLSceneHost *s;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ s = [[SLSceneHost alloc] init]; });
+    return s;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) _sessions = [NSMutableArray array];
+    return self;
+}
+
+- (SLSceneSession *)openSessionForBundleId:(NSString *)bundleId
+                                  delegate:(id<SLSceneHostDelegate>)delegate {
+    if (bundleId.length == 0) return nil;
+    // 同一 bundleId 已有旧会话（同 App 换窗口重开）：先静默关掉，避免同一 App 两份宿主视图打架。
+    for (SLSceneSession *old in [_sessions copy]) {
+        if ([old.activeBundleId isEqualToString:bundleId]) {
+            SLLog(@"[host] 多会话 关闭同目标旧会话 %@", bundleId);
+            old.delegate = nil;
+            [old close];
+            [_sessions removeObject:old];
+        }
+    }
+    SLSceneSession *session = [[SLSceneSession alloc] init];
+    session.delegate = delegate;
+    [_sessions addObject:session];
+    SLLog(@"[host] 多会话 新会话 %@ 会话数=%lu", bundleId, (unsigned long)_sessions.count);
+    [session openBundleId:bundleId];
+    return session;
+}
+
+- (void)closeSession:(SLSceneSession *)session {
+    if (!session) return;
+    session.delegate = nil;
+    [session close];
+    [_sessions removeObject:session];
+    SLLog(@"[host] 多会话 关闭会话 剩=%lu", (unsigned long)_sessions.count);
+}
+
+- (void)protectedSceneDidDie {
+    for (SLSceneSession *s in [_sessions copy]) {
+        [s handleProtectedSceneDidDie];
+    }
 }
 
 @end

@@ -1,29 +1,41 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 
-@class SLSceneHost;
+@class SLSceneSession;
 
+/// v0.1.35 D4：host 参数改为 id —— 每个窗口一条 SLSceneSession 会话，窗口按 host 归属于自己的回调。
 @protocol SLSceneHostDelegate <NSObject>
 /// 场景画面已可发布：stack 为可放进卡片的主画面视图，keyboardStack 为键盘层容器（可为 nil）
-- (void)sceneHost:(SLSceneHost *)host
+- (void)sceneHost:(id)host
  didPublishSceneStack:(UIView *)stack
       keyboardStack:(UIView *)keyboardStack
            bundleId:(NSString *)bundleId
          generation:(NSUInteger)generation;
-- (void)sceneHost:(SLSceneHost *)host
+- (void)sceneHost:(id)host
      didFailBundleId:(NSString *)bundleId
               reason:(NSString *)reason
           generation:(NSUInteger)generation;
 @end
 
-@interface SLSceneHost : NSObject
-+ (instancetype)shared;
+/// v0.1.35 D4：单个托管会话（一个窗口一条会话，独立 scene / layer stack / generation）。
+@interface SLSceneSession : NSObject
 @property (nonatomic, weak) id<SLSceneHostDelegate> delegate;
 @property (nonatomic, readonly, copy) NSString *activeBundleId;
 @property (nonatomic, readonly) NSUInteger generation;
 - (void)openBundleId:(NSString *)bundleId;
 - (void)close;
-/// v0.1.6：钩子发现受保护 FBScene 被系统销毁时调用；清理并让窗口 fail-close，避免留黑卡。
+/// 受保护 scene 被系统销毁时由管理器逐一询问：只处理「本会话 scene 已失效」的那一条。
+- (void)handleProtectedSceneDidDie;
+@end
+
+/// v0.1.35 D4：多会话管理器（双窗口各一条会话互不干扰）。
+@interface SLSceneHost : NSObject
++ (instancetype)shared;
+/// 为窗口开一条新会话；同 bundleId 的旧会话先关掉，避免同一 App 双份宿主视图。
+- (SLSceneSession *)openSessionForBundleId:(NSString *)bundleId
+                                  delegate:(id<SLSceneHostDelegate>)delegate;
+- (void)closeSession:(SLSceneSession *)session;
+/// v0.1.6：钩子发现受保护 FBScene 被系统销毁时调用；逐会话判定并让其窗口 fail-close，避免留黑卡。
 - (void)protectedSceneDidDie;
 @end
 

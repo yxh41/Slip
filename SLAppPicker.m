@@ -151,7 +151,7 @@
     SLLog(@"[picker] 选中 %@ (%@)", app[@"name"], bid);
     SLRememberTarget(bid);
     [[SLAppPicker shared] hide];
-    [[SLWindow shared] openWithBundleId:bid];
+    [SLWindow openOrFocusBundleId:bid];
 }
 
 @end

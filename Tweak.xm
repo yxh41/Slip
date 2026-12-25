@@ -1,4 +1,4 @@
-// 轻窗 Slip · SpringBoard 侧 PoC（iOS 16 roothide，单会话）
+// 轻窗 Slip · SpringBoard 侧 PoC（iOS 16 roothide，v0.1.35 起双窗口多会话）
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <notify.h>
@@ -88,8 +88,9 @@ static SLTriggerView *SLEnsureTriggerOnView(UIView *hostView) {
     %orig;
     if (wasProtected) {
         SLLog(@"[keeper] 受保护 scene 被销毁");
-        // 已经确认销毁的是受保护场景，直接强制清空（传进来的可能是 handle，未必与记录指针相等）。
-        SLClearProtectedScene(nil);
+        // 已经确认销毁的是受保护场景：只解除这一条 scene 的保护（双窗口下别误清另一条），
+        // 再让管理器逐会话认领失效的那条会话（另一个窗口不受影响）。
+        SLClearProtectedScene(scene ?: self);
         [[SLSceneHost shared] protectedSceneDidDie];
     }
 }
@@ -104,11 +105,11 @@ static SLTriggerView *SLEnsureTriggerOnView(UIView *hostView) {
         int openToken = -1, closeToken = -1, settingsToken = -1;
         notify_register_dispatch(SL_OPEN_NOTIFICATION, &openToken, dispatch_get_main_queue(), ^(int token) {
             SLLog(@"[notify] open");
-            [[SLWindow shared] openWithBundleId:SLTargetBundleId()];
+            [SLWindow openOrFocusBundleId:SLTargetBundleId()];
         });
         notify_register_dispatch(SL_CLOSE_NOTIFICATION, &closeToken, dispatch_get_main_queue(), ^(int token) {
             SLLog(@"[notify] close");
-            [[SLWindow shared] close];
+            [SLWindow closeAllWindows];
         });
         notify_register_dispatch(SL_SETTINGS_NOTIFICATION, &settingsToken, dispatch_get_main_queue(), ^(int token) {
             SLLog(@"[notify] settings");
