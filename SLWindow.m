@@ -16,7 +16,8 @@ typedef NS_ENUM(NSInteger, SLWindowState) {
 // v0.1.26：回归卡外悬浮胶囊。
 // v0.1.27：毛玻璃 + 柔影 + 细高光。
 // v0.1.28：小巧精致——56x20、距顶 6pt、22x3 白线，命中容差 10pt。
-// v0.1.29：去掉胶囊底/描边/阴影，只留一根白线把手；卡片贴顶（minY<=30）时把手自动翻到卡片底部。
+// v0.1.29：去掉胶囊底/描边/阴影，只留一根白线把手；卡片贴顶时把手自动翻到卡片底部。
+// v0.1.32：翻转阈值 30→60pt（卡片顶到刘海/状态栏附近就翻到底部）。
 // 容器 56x20 仅作布局基准，命中区 76x40；拖动/点按/双击关闭/上滑收起/下扫收纳不变。
 static const CGFloat SLHandleWidth = 56.0;
 static const CGFloat SLHandleHeight = 20.0;
@@ -24,7 +25,14 @@ static const CGFloat SLHandleGap = 6.0;
 static const CGFloat SLHandleHitPad = 10.0;
 static const CGFloat SLHandleLineWidth = 22.0;
 static const CGFloat SLHandleLineHeight = 3.0;
-static const CGFloat SLHandleFlipMinY = 30.0;   // 卡片顶 <= 30pt 视为贴顶 ⇒ 把手翻到卡片底部
+static const CGFloat SLHandleFlipMinY = 60.0;   // 卡片顶 <= 60pt（靠近刘海/状态栏）视为贴顶 ⇒ 把手翻到卡片底部
+// v0.1.32：卡片右下角拉伸手柄（替换双指捏合）
+static const CGFloat SLCornerGripSize = 30.0;    // 视觉容器 30x30
+static const CGFloat SLCornerGripEdge = 6.0;     // 容器右下角距卡片右下角内缩 6pt
+static const CGFloat SLCornerGripInset = 4.0;    // L 形折角距容器右下角内缩 4pt
+static const CGFloat SLCornerGripArm = 12.0;     // L 形短线臂长
+static const CGFloat SLCornerGripThick = 2.5;    // L 形线粗
+static const CGFloat SLCornerGripHitPad = 14.0;  // 命中区外扩 ⇒ 约 58x58
 // D1 收纳条：贴右侧边缘的细长条，点按恢复，保留毛玻璃材质
 static const CGFloat SLStowBarWidth = 8.0;
 static const CGFloat SLStowBarHeight = 96.0;
@@ -244,6 +252,49 @@ static const CGFloat SLStowBarHeight = 96.0;
 }
 @end
 
+/// v0.1.32：卡片右下角拉伸手柄（纯视觉层）。朝右下的 L 形圆角白线，不参与命中；
+/// 拖动由挂载在 rootViewController.view 上的 _cornerPan 处理。
+@interface SLCornerGripView : UIView
+@end
+
+@implementation SLCornerGripView
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.backgroundColor = [UIColor clearColor];
+        self.userInteractionEnabled = NO;
+        for (NSInteger i = 0; i < 2; i++) {
+            UIView *bar = [[UIView alloc] initWithFrame:CGRectZero];
+            bar.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.85];
+            bar.layer.cornerRadius = SLCornerGripThick / 2.0;
+            bar.layer.shadowColor = [UIColor blackColor].CGColor;
+            bar.layer.shadowOpacity = 0.30;
+            bar.layer.shadowRadius = 1.5;
+            bar.layer.shadowOffset = CGSizeMake(0, 0.5);
+            bar.userInteractionEnabled = NO;
+            bar.tag = 1 + i;
+            [self addSubview:bar];
+        }
+    }
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGSize s = self.bounds.size;
+    if (s.width < 1.0 || s.height < 1.0) return;
+    // 折角点落在容器右下角内侧：横臂向左、竖臂向上
+    CGFloat x = s.width - SLCornerGripInset;
+    CGFloat y = s.height - SLCornerGripInset;
+    UIView *h = [self viewWithTag:1];
+    UIView *v = [self viewWithTag:2];
+    h.frame = CGRectMake(x - SLCornerGripArm, y - SLCornerGripThick / 2.0,
+                         SLCornerGripArm, SLCornerGripThick);
+    v.frame = CGRectMake(x - SLCornerGripThick / 2.0, y - SLCornerGripArm,
+                         SLCornerGripThick, SLCornerGripArm);
+}
+@end
+
 @interface SLStowBarView : SLGlassBarView
 @end
 
@@ -276,12 +327,13 @@ static NSString *SLWindowStateName(SLWindowState st) {
     BOOL _handleAtBottom;      // v0.1.29：卡片贴顶时把手翻到卡片底部
     UIPanGestureRecognizer *_topPan;
     UITapGestureRecognizer *_topTap;
-    // v0.1.31（D3）：卡片自由缩放（双指捏合 / 设置页档位）
-    UIPinchGestureRecognizer *_pinch;
-    BOOL _pinchActive;
-    CGFloat _pinchStartCardScale;
-    CGFloat _scalePreview;     // 捏合过程中的预览比例；0 表示用设置值
-    CGPoint _pinchStartCenter;
+    // v0.1.32（D3 改版）：角落拉伸手柄缩放（替换双指捏合）
+    SLCornerGripView *_cornerGrip;
+    UIPanGestureRecognizer *_cornerPan;
+    BOOL _resizeActive;
+    CGRect _resizeStartFrame;
+    CGFloat _resizeStartScale;
+    CGFloat _scalePreview;     // 拉伸过程中的预览比例；0 表示用设置值
     NSTimeInterval _lastTopTapTime;
     NSUInteger _singleTapSeq;
     // v0.1.19：开窗前的 keyWindow，关窗后恢复（对齐 flyme-multitasking-ios）
@@ -366,12 +418,18 @@ static NSString *SLWindowStateName(SLWindowState st) {
         [_topTap requireGestureRecognizerToFail:_topPan];
         [vc.view addGestureRecognizer:_topTap];
 
-        // v0.1.31（D3）：双指在卡片上捏合缩放窗口（等比，60%~135%），松手记住。
-        // 挂 rootViewController.view 上，由 delegate 过滤到卡片区；收纳态不响应。
-        _pinch = [[UIPinchGestureRecognizer alloc] initWithTarget:self action:@selector(handlePinch:)];
-        _pinch.delegate = self;
-        _pinch.cancelsTouchesInView = NO;
-        [vc.view addGestureRecognizer:_pinch];
+        // v0.1.32：卡片右下角拉伸手柄（替换双指捏合）——拖角落等比缩放 60%~135%。
+        // 视觉层纯显示，pan 挂 rootViewController.view 上由 delegate 过滤到右下角命中框。
+        _cornerGrip = [[SLCornerGripView alloc] initWithFrame:CGRectZero];
+        _cornerGrip.hidden = YES;
+        [vc.view addSubview:_cornerGrip];
+
+        _cornerPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleCornerPan:)];
+        _cornerPan.maximumNumberOfTouches = 1;
+        _cornerPan.delegate = self;
+        _cornerPan.cancelsTouchesInView = YES;
+        _cornerPan.delaysTouchesBegan = NO;
+        [vc.view addGestureRecognizer:_cornerPan];
     }
     return self;
 }
@@ -390,7 +448,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
     return CGRectMake(c.x - v.width / 2.0, c.y - v.height / 2.0, v.width, v.height);
 }
 
-/// v0.1.29：把手容器 56x20，默认悬在卡片上方 6pt；卡片贴顶（minY <= 30）时翻到卡片下方 6pt。
+/// v0.1.32：把手容器 56x20，默认悬在卡片上方 6pt；卡片顶进入刘海/状态栏附近（minY <= 60）时翻到卡片下方。
 - (BOOL)handleGoesBelowForCardFrame:(CGRect)cf {
     return CGRectGetMinY(cf) <= SLHandleFlipMinY;
 }
@@ -399,8 +457,23 @@ static NSString *SLWindowStateName(SLWindowState st) {
     BOOL below = [self handleGoesBelowForCardFrame:cf];
     CGFloat y = below ? (CGRectGetMaxY(cf) + SLHandleGap)
                       : (CGRectGetMinY(cf) - SLHandleGap - SLHandleHeight);
+    // v0.1.32：翻到底部后若卡片太大顶出屏幕，夹回屏内保证把手始终可抓
+    CGFloat maxY = self.bounds.size.height - SLHandleHeight;
+    if (maxY > 0.0) y = MAX(0.0, MIN(maxY, y));
     return CGRectMake(round(CGRectGetMidX(cf) - SLHandleWidth / 2.0), round(y),
                       SLHandleWidth, SLHandleHeight);
+}
+
+/// v0.1.32：卡片右下角拉伸手柄容器（30x30，右下角内缩 6pt）。
+- (CGRect)cornerGripFrameForCardFrame:(CGRect)cf {
+    return CGRectMake(CGRectGetMaxX(cf) - SLCornerGripEdge - SLCornerGripSize,
+                      CGRectGetMaxY(cf) - SLCornerGripEdge - SLCornerGripSize,
+                      SLCornerGripSize, SLCornerGripSize);
+}
+
+/// 命中区外扩 14pt ⇒ 约 58x58，手指略偏也能抓住。
+- (CGRect)cornerGripHitFrameForCardFrame:(CGRect)cf {
+    return CGRectInset([self cornerGripFrameForCardFrame:cf], -SLCornerGripHitPad, -SLCornerGripHitPad);
 }
 
 /// 命中区四周 10pt 容差 ⇒ 76x40；翻到底部时命中区跟着走。
@@ -424,12 +497,14 @@ static NSString *SLWindowStateName(SLWindowState st) {
     if (_state == SLWindowStateStowed) {
         _chrome.frame = CGRectZero;
         _stowBar.frame = [self stowBarFrame];
+        _cornerGrip.frame = CGRectZero;
         _handleAtBottom = NO;
     } else {
         _stowBar.frame = CGRectZero;
         CGRect cf = [self visualCardFrame];
         BOOL below = [self handleGoesBelowForCardFrame:cf];
         _chrome.frame = [self handleHostFrameForCardFrame:cf];
+        _cornerGrip.frame = [self cornerGripFrameForCardFrame:cf];
         if (below != _handleAtBottom) {
             _handleAtBottom = below;
             SLLog(@"[window] 把手位置 ⇒ %@", below ? @"卡片底部（贴顶自动翻转）" : @"卡片上方");
@@ -449,19 +524,21 @@ static NSString *SLWindowStateName(SLWindowState st) {
     CGRect card = _card.frame;
     BOOL geomInCard = CGRectContainsPoint(card, local);
     BOOL inCard = hitInCard || geomInCard;
-    BOOL inTop = CGRectContainsPoint([self topHandleHitFrameForCardFrame:card], local);
     BOOL stowed = (_state == SLWindowStateStowed);
+    BOOL inCorner = !stowed && CGRectContainsPoint([self cornerGripHitFrameForCardFrame:card], local);
+    BOOL inTop = CGRectContainsPoint([self topHandleHitFrameForCardFrame:card], local);
     BOOL inStow = stowed && CGRectContainsPoint([self stowBarHitFrame], local);
     if (_entryLogCount < 20) {
         _entryLogCount++;
         SLLog(@"[window] hitTest 入口 于=%@ raw=(%.0f,%.0f) p=(%.0f,%.0f) card=(%.0f,%.0f;%.0fx%.0f) hit=%@ state=%ld",
-              inStow ? @"细条" : (inTop ? @"顶部" : (inCard ? @"卡片" : @"外")),
+              inStow ? @"细条" : (inCorner ? @"角落" : (inTop ? @"顶部" : (inCard ? @"卡片" : @"外"))),
               point.x, point.y, local.x, local.y,
               CGRectGetMinX(card), CGRectGetMinY(card), card.size.width, card.size.height,
               superHit ? NSStringFromClass([superHit class]) : @"nil", (long)_state);
     }
     if (stowed) return inStow ? self.rootViewController.view : nil;
-    if (!inCard && !inTop) return nil;
+    if (!inCard && !inTop && !inCorner) return nil;
+    if (inCorner) return self.rootViewController.view;
     if (inTop) {
         if (_topHitLogCount < 2) {
             _topHitLogCount++;
@@ -478,7 +555,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
 
 #pragma mark - 尺寸
 
-/// v0.1.31（D3）：当前生效的缩放比例（捏合预览优先，否则读设置 cardScale）。
+/// v0.1.31（D3）：当前生效的缩放比例（拉伸预览优先，否则读设置 cardScale）。
 - (CGFloat)effectiveCardScale {
     return _scalePreview > 0.0 ? _scalePreview : SLCardScale();
 }
@@ -564,13 +641,14 @@ static NSString *SLWindowStateName(SLWindowState st) {
     _stowedPrevState = startState;
     _card.hidden = NO;
     _chrome.hidden = NO;
+    _cornerGrip.hidden = NO;
     _stowBar.hidden = YES;
     _autoDockPending = (startState == SLWindowStateFloat);
     _autoDockSeq++;
     _loggedContentScale = NO;
-    // v0.1.31（D3）：清掉上一次捏合残留，开窗尺寸按设置 cardScale 生效
+    // v0.1.32（D3）：清掉上一次拉伸残留，开窗尺寸按设置 cardScale 生效
     _scalePreview = 0.0;
-    _pinchActive = NO;
+    _resizeActive = NO;
     // v0.1.18：每次开窗重置触摸诊断计数，避免只打一次、后续失灵时无日志可查
     _entryLogCount = 0;
     _hitLogCount = 0;
@@ -611,6 +689,9 @@ static NSString *SLWindowStateName(SLWindowState st) {
     SLLog(@"[window] 卡片缩放 %.0f%%（设置 cardScale）", [self effectiveCardScale] * 100.0);
     SLLog(@"[window] 卡外把手 %.0fx%.0f 距卡片=%.0fpt 无胶囊底 贴顶自动翻到底部", SLHandleLineWidth, SLHandleLineHeight, SLHandleGap);
     SLLog(@"[window] 卡外把手 拖动/点按/双击关闭/上滑收起/下扫收纳");
+    SLLog(@"[window] 角落拉伸手柄 %.0fx%.0f L形白线 命中%.0fx%.0f（拖右下角等比缩放 60%%~135%%）",
+          SLCornerGripSize, SLCornerGripSize,
+          SLCornerGripSize + SLCornerGripHitPad * 2.0, SLCornerGripSize + SLCornerGripHitPad * 2.0);
 }
 
 /// 内容首帧就绪后才启动「0.45s 后自动吸附右下角」；若用户此前已点按/拖动胶囊则不再自动吸附。
@@ -666,10 +747,11 @@ static NSString *SLWindowStateName(SLWindowState st) {
         self->_card.transform = CGAffineTransformIdentity;
         self->_card.hidden = NO;
         self->_chrome.hidden = NO;
+        self->_cornerGrip.hidden = YES;
         self->_stowBar.hidden = YES;
         self->_state = SLWindowStateFloat;
         self->_scalePreview = 0.0;
-        self->_pinchActive = NO;
+        self->_resizeActive = NO;
         [self syncChromeFrame];
         for (UIView *v in self->_card.sceneContainer.subviews) [v removeFromSuperview];
         self->_mountedSceneStack = nil;
@@ -715,6 +797,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
     _state = SLWindowStateStowed;
     _card.hidden = YES;
     _chrome.hidden = YES;
+    _cornerGrip.hidden = YES;
     _stowBar.hidden = NO;
     [self syncChromeFrame];
     SLLog(@"[window] 收纳 ⇒ 右侧细条 保留会话（原形态=%@）", SLWindowStateName(_stowedPrevState));
@@ -728,6 +811,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
     _state = prev;
     _card.hidden = NO;
     _chrome.hidden = NO;
+    _cornerGrip.hidden = NO;
     _stowBar.hidden = YES;
     CGRect f = (prev == SLWindowStateFloat) ? [self floatFrame] : [self dockFrame:prev];
     [self applyCardVisualFrame:f];
@@ -735,70 +819,83 @@ static NSString *SLWindowStateName(SLWindowState st) {
     SLLog(@"[window] 从细条恢复 ⇒ %@", SLWindowStateName(prev));
 }
 
-#pragma mark - 手势
+#pragma mark - 角落拉伸缩放（v0.1.32：替换双指捏合）
 
-/// v0.1.31（D3）：捏合预览——按比例算新尺寸，保持当前中心（夹回屏内）直接改 transform；
-/// 不写设置、不改形态，松手后由 handlePinch: 落位并保存。
-- (void)applyPinchPreviewCardScale:(CGFloat)cardScale {
-    _scalePreview = cardScale;
-    CGSize v;
-    if (_state == SLWindowStateDockedLeft || _state == SLWindowStateDockedRight) {
-        v = [self dockFrame:_state].size;
-    } else {
-        v = [self scaledFloatSize];
-    }
-    CGSize base = _card.bounds.size;
-    CGFloat vis = base.width > 0 ? v.width / base.width : cardScale;
-    CGPoint c = _card.center;
-    c.x = MAX(v.width / 2.0, MIN(self.bounds.size.width - v.width / 2.0, c.x));
-    c.y = MAX(v.height / 2.0, MIN(self.bounds.size.height - v.height / 2.0, c.y));
-    _card.center = c;
-    _card.transform = CGAffineTransformMakeScale(vis, vis);
-    [self syncChromeFrame];
+/// 拉伸可用上限：60%~135%，同时不超过屏宽（浮卡按基准宽、挂靠按 156pt 基准宽折算，两侧各留 4pt）。
+- (CGFloat)maxCardScaleForState:(SLWindowState)state {
+    CGFloat baseW = (state == SLWindowStateDockedLeft || state == SLWindowStateDockedRight)
+                    ? SLDockedWidth() : _card.bounds.size.width;
+    CGFloat maxByScreen = (self.bounds.size.width - 8.0) / MAX(1.0, baseW);
+    return MIN(SLCardScaleMax, maxByScreen);
 }
 
-/// v0.1.31（D3）：双指捏合缩放窗口——等比 60%~135%，同时不超过屏幕可用宽度；
-/// 松手把比例存进设置（cardScale），浮卡保持中心、挂靠重新落位。
-- (void)handlePinch:(UIPinchGestureRecognizer *)g {
+/// 按比例算目标可视尺寸：浮卡与挂靠都按各自基准等比缩放。
+- (CGSize)visualSizeForCardScale:(CGFloat)cardScale state:(SLWindowState)state {
+    if (state == SLWindowStateDockedLeft || state == SLWindowStateDockedRight) {
+        CGSize canvas = SLSceneCanvasSize();
+        CGFloat w = round(SLDockedWidth() * cardScale);
+        CGFloat h = round(w * canvas.height / canvas.width);
+        return CGSizeMake(w, h);
+    }
+    CGSize base = _card.bounds.size;
+    return CGSizeMake(round(base.width * cardScale), round(base.height * cardScale));
+}
+
+/// 拖右下角：以卡片左上角为锚点等比缩放实时预览；超出屏边时夹回屏内，把手与角落手柄同步跟随。
+- (void)applyCornerPreviewCardScale:(CGFloat)cardScale {
+    _scalePreview = cardScale;
+    CGSize v = [self visualSizeForCardScale:cardScale state:_state];
+    CGRect f = CGRectMake(_resizeStartFrame.origin.x, _resizeStartFrame.origin.y,
+                          v.width, v.height);
+    CGFloat sw = self.bounds.size.width;
+    CGFloat sh = self.bounds.size.height;
+    if (CGRectGetMaxX(f) > sw) f.origin.x = sw - f.size.width;
+    if (CGRectGetMaxY(f) > sh) f.origin.y = sh - f.size.height;
+    if (f.origin.x < 0.0) f.origin.x = 0.0;
+    if (f.origin.y < 0.0) f.origin.y = 0.0;
+    [self applyCardVisualFrame:f];
+}
+
+- (void)handleCornerPan:(UIPanGestureRecognizer *)pan {
     if (_state == SLWindowStateStowed) return;
-    if (g.state == UIGestureRecognizerStateBegan) {
-        _pinchActive = YES;
-        _pinchStartCardScale = [self effectiveCardScale];
-        _pinchStartCenter = _card.center;
+    if (pan.state == UIGestureRecognizerStateBegan) {
+        _resizeActive = YES;
         _autoDockPending = NO;
         _autoDockSeq++;
-        SLLog(@"[window] 捏合开始 缩放=%.0f%%", _pinchStartCardScale * 100.0);
+        _resizeStartFrame = [self visualCardFrame];
+        _resizeStartScale = [self effectiveCardScale];
+        SLLog(@"[window] 拉伸开始 缩放=%.0f%%", _resizeStartScale * 100.0);
         return;
     }
-    if (g.state == UIGestureRecognizerStateChanged) {
-        if (!_pinchActive) return;
-        CGFloat want = _pinchStartCardScale * g.scale;
-        // 屏宽上限：浮卡按基准宽、挂靠按 156pt 基准宽折算，两侧各留 4pt
-        CGFloat baseW = (_state == SLWindowStateDockedLeft || _state == SLWindowStateDockedRight)
-                        ? SLDockedWidth() : _card.bounds.size.width;
-        CGFloat maxByScreen = (self.bounds.size.width - 8.0) / MAX(1.0, baseW);
-        CGFloat hi = MIN(SLCardScaleMax, maxByScreen);
+    if (pan.state == UIGestureRecognizerStateChanged) {
+        if (!_resizeActive) return;
+        CGPoint t = [pan translationInView:self.rootViewController.view];
+        CGSize f = _resizeStartFrame.size;
+        // 沿对角线投影：横向/纵向拖右下角都能顺滑改变大小
+        CGFloat denom = MAX(1.0, f.width * f.width + f.height * f.height);
+        CGFloat factor = ((f.width + t.x) * f.width + (f.height + t.y) * f.height) / denom;
+        CGFloat want = _resizeStartScale * factor;
+        CGFloat hi = [self maxCardScaleForState:_state];
         want = MAX(SLCardScaleMin, MIN(hi, want));
-        if (fabs(want - _scalePreview) < 0.005) return;
-        [self applyPinchPreviewCardScale:want];
+        if (fabs(want - _scalePreview) < 0.004) return;
+        [self applyCornerPreviewCardScale:want];
         return;
     }
-    if (g.state != UIGestureRecognizerStateEnded && g.state != UIGestureRecognizerStateCancelled) return;
-    if (!_pinchActive) return;
-    _pinchActive = NO;
-    BOOL cancelled = (g.state == UIGestureRecognizerStateCancelled);
-    CGFloat finalScale = cancelled ? _pinchStartCardScale
-                              : (_scalePreview > 0.0 ? _scalePreview : _pinchStartCardScale);
+    if (pan.state != UIGestureRecognizerStateEnded && pan.state != UIGestureRecognizerStateCancelled) return;
+    if (!_resizeActive) return;
+    _resizeActive = NO;
+    BOOL cancelled = (pan.state == UIGestureRecognizerStateCancelled);
+    CGFloat finalScale = cancelled ? _resizeStartScale
+                              : (_scalePreview > 0.0 ? _scalePreview : _resizeStartScale);
     _scalePreview = 0.0;
-    SLSetCardScale(finalScale);
+    if (!cancelled) SLSetCardScale(finalScale);
     BOOL docked = (_state == SLWindowStateDockedLeft || _state == SLWindowStateDockedRight);
     if (docked) {
         [self animateCardToFrame:[self dockFrame:_state] state:_state];
     } else {
-        CGPoint mid = cancelled ? _pinchStartCenter : _card.center;
-        [self animateCardToFrame:[self floatFrameAtCenter:mid] state:SLWindowStateFloat];
+        [self animateCardToFrame:[self floatFrameAtCenter:_card.center] state:SLWindowStateFloat];
     }
-    SLLog(@"[window] 捏合结束 缩放=%.0f%%%@", finalScale * 100.0, cancelled ? @"（取消）" : @"");
+    SLLog(@"[window] 拉伸结束 缩放=%.0f%%%@", finalScale * 100.0, cancelled ? @"（取消）" : @"");
 }
 
 /// v0.1.18：pan/tap 挂在 rootViewController.view 上，这里按坐标把非把手区触摸全部放行给托管 App。
@@ -811,31 +908,25 @@ static NSString *SLWindowStateName(SLWindowState st) {
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch {
     CGPoint p = [touch locationInView:self.rootViewController.view];
-    // v0.1.31（D3）：捏合只在卡片可视矩形内起手，收纳态/关闭或设置关闭时不响应。
-    if (g == _pinch) {
+    // v0.1.32：角落拉伸手柄只在右下角命中框内起手；收纳/关闭或设置关闭时不响应。
+    if (g == _cornerPan) {
         if (!_open || _closing || self.hidden || _state == SLWindowStateStowed) return NO;
-        if (!SLSettingBool(@"pinchScale", YES)) return NO;
-        // 起手容差 8pt：双指略有偏差也能开始捏合
-        return CGRectContainsPoint(CGRectInset([self visualCardFrame], -8.0, -8.0), p);
+        if (!SLSettingBool(@"cornerResize", YES)) return NO;
+        return CGRectContainsPoint([self cornerGripHitFrameForCardFrame:[self visualCardFrame]], p);
     }
     if (g != _topPan && g != _topTap) return YES;
     return [self sl_pointInTopHandle:p];
 }
 
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
-    if (g == _pinch) {
+    if (g == _cornerPan) {
         if (!_open || _closing || self.hidden || _state == SLWindowStateStowed) return NO;
-        return SLSettingBool(@"pinchScale", YES);
+        if (!SLSettingBool(@"cornerResize", YES)) return NO;
+        return CGRectContainsPoint([self cornerGripHitFrameForCardFrame:[self visualCardFrame]],
+                                   [g locationInView:self.rootViewController.view]);
     }
     if (g != _topPan && g != _topTap) return YES;
     return [self sl_pointInTopHandle:[g locationInView:self.rootViewController.view]];
-}
-
-/// v0.1.31：捏合必须与托管 App 内的滚动/缩放手势同时识别，否则双指一落就被 App 手势
-/// 抢先识别导致窗口缩放无法开始。
-- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g
-shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
-    return (g == _pinch || other == _pinch);
 }
 
 /// v0.1.26：单击延迟 0.30s 执行，双击时取消待执行的单击并关闭。

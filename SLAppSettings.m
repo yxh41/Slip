@@ -187,7 +187,7 @@ static NSDictionary<NSString *, NSString *> *SLNameMapFromApps(NSArray<NSDiction
 typedef NS_ENUM(NSInteger, SLSettingsSection) {
     SLSettingsSectionTarget = 0,
     SLSettingsSectionOpenMode,
-    SLSettingsSectionScale,     // v0.1.31（D3）：卡片大小 + 双指捏合缩放
+    SLSettingsSectionScale,     // v0.1.32（D3）：卡片大小 + 角落拉伸手柄
     SLSettingsSectionGestures,
     SLSettingsSectionFavorites,
     SLSettingsSectionReset,
@@ -248,7 +248,7 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
         return @"默认形态为居中浮卡时，首帧就绪 0.45s 后自动吸右下角（自动吸附关闭则停留浮卡）。";
     }
     if (section == SLSettingsSectionScale) {
-        return @"双指在卡片上捏合也能直接缩放（60%~135%），松手记住；浮卡与挂靠尺寸按同一比例等比变化。";
+        return @"拖卡片右下角的把手可等比缩放（60%~135%），松手记住；浮卡与挂靠尺寸按同一比例变化。";
     }
     if (section == SLSettingsSectionGestures) {
         return @"改动立即生效；双击把手关闭与上滑收起交还全屏不受影响。";
@@ -270,17 +270,17 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     if (indexPath.section == SLSettingsSectionScale && indexPath.row == 1) {
-        static NSString *pinchId = @"SLPinchCell";
-        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:pinchId];
+        static NSString *cornerId = @"SLCornerResizeCell";
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cornerId];
         if (!cell) {
-            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:pinchId];
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:cornerId];
             cell.selectionStyle = UITableViewCellSelectionStyleNone;
             UISwitch *sw = [[UISwitch alloc] init];
-            [sw addTarget:self action:@selector(pinchSwitchChanged:) forControlEvents:UIControlEventValueChanged];
+            [sw addTarget:self action:@selector(cornerSwitchChanged:) forControlEvents:UIControlEventValueChanged];
             cell.accessoryView = sw;
         }
-        cell.textLabel.text = @"双指捏合缩放";
-        ((UISwitch *)cell.accessoryView).on = SLSettingBool(@"pinchScale", YES);
+        cell.textLabel.text = @"角落拉伸手柄";
+        ((UISwitch *)cell.accessoryView).on = SLSettingBool(@"cornerResize", YES);
         return cell;
     }
 
@@ -369,9 +369,9 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
     SLLog(@"[settings] %@ ⇒ %@", keys[row], sw.isOn ? @"开" : @"关");
 }
 
-- (void)pinchSwitchChanged:(UISwitch *)sw {
-    SLSetSettingBool(@"pinchScale", sw.isOn);
-    SLLog(@"[settings] pinchScale ⇒ %@", sw.isOn ? @"开" : @"关");
+- (void)cornerSwitchChanged:(UISwitch *)sw {
+    SLSetSettingBool(@"cornerResize", sw.isOn);
+    SLLog(@"[settings] cornerResize ⇒ %@", sw.isOn ? @"开" : @"关");
 }
 
 - (void)pickCardScale {
@@ -383,7 +383,7 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
         @[ @1.30, @"特大 130%" ],
     ];
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"卡片大小"
-                                                               message:@"也可在卡片上双指捏合直接缩放"
+                                                               message:@"也可拖卡片右下角拉伸手柄直接缩放"
                                                         preferredStyle:UIAlertControllerStyleActionSheet];
     for (NSArray *o in opts) {
         CGFloat v = [o[0] doubleValue];
@@ -516,9 +516,9 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
     UIWindow *prev = _window.isKeyWindow ? nil : (scene.keyWindow ?: [UIApplication sharedApplication].keyWindow);
     _previousKeyWindow = (prev && prev != _window) ? prev : nil;
     [_window makeKeyAndVisible];
-    SLLog(@"[settings] 显示 目标=%@ openMode=%@ scale=%.0f%% pinch=%d autoDock=%d stow=%d tap=%d 收藏=%lu",
+    SLLog(@"[settings] 显示 目标=%@ openMode=%@ scale=%.0f%% corner=%d autoDock=%d stow=%d tap=%d 收藏=%lu",
           SLTargetBundleId(), SLSettingString(@"openMode", @"float"), SLCardScale() * 100.0,
-          SLSettingBool(@"pinchScale", YES), SLSettingBool(@"autoDock", YES),
+          SLSettingBool(@"cornerResize", YES), SLSettingBool(@"autoDock", YES),
           SLSettingBool(@"stowSwipe", YES), SLSettingBool(@"tapToggle", YES),
           (unsigned long)SLFavorites().count);
 }
