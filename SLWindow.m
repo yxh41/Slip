@@ -19,13 +19,16 @@ typedef NS_ENUM(NSInteger, SLWindowState) {
 // v0.1.29：去掉胶囊底/描边/阴影，只留一根白线把手；卡片贴顶时把手自动翻到卡片底部。
 // v0.1.32：翻转阈值 30→60pt（卡片顶到刘海/状态栏附近就翻到底部）。
 // 容器 56x20 仅作布局基准，命中区 76x40；拖动/点按/双击关闭/上滑收起/下扫收纳不变。
-static const CGFloat SLHandleWidth = 56.0;
-static const CGFloat SLHandleHeight = 20.0;
+// v0.1.37：把手加粗加长（白线 22x3 → 32x4.5、容器 56x20 → 64x24、命中外扩 10 → 12 ⇒ 88x48），
+// 并改为「智能选侧」：比较卡片上方/下方可用空间，卡片偏上就翻到卡片底部（朝屏幕中心），居中浮卡默认顶部。
+static const CGFloat SLHandleWidth = 64.0;
+static const CGFloat SLHandleHeight = 24.0;
 static const CGFloat SLHandleGap = 6.0;
-static const CGFloat SLHandleHitPad = 10.0;
-static const CGFloat SLHandleLineWidth = 22.0;
-static const CGFloat SLHandleLineHeight = 3.0;
+static const CGFloat SLHandleHitPad = 12.0;
+static const CGFloat SLHandleLineWidth = 32.0;
+static const CGFloat SLHandleLineHeight = 4.5;
 static const CGFloat SLHandleFlipMinY = 60.0;   // 卡片顶 <= 60pt（靠近刘海/状态栏）视为贴顶 ⇒ 把手翻到卡片底部
+static const CGFloat SLHandleSideBias = 24.0;   // v0.1.37：下方空间比上方多出 24pt 以上才翻到底部（居中附近不抖）
 // v0.1.33：角落拉伸手柄 ⇒ 移到卡片外侧、左右两个底角都有、L 形改圆弧（90° 圆弧包住卡片角）
 // v0.1.34：弧线加粗更圆润（粗 2.5→3.5、半径 18→20），挂靠态不显示手柄，出现/按压缩放弹性（Q 弹）
 static const CGFloat SLCornerGripRadius = 20.0;  // 圆弧半径（1/4 圆）
@@ -236,35 +239,80 @@ static NSInteger sSLActiveSlot = -1;
 }
 @end
 
-/// v0.1.29：把手不再有胶囊底/描边/阴影，只有一根 22x3 圆角白线（极淡投影保可见性）。
+/// v0.1.29：把手不再有胶囊底/描边/阴影，只有一根圆角白线（极淡投影保可见性）。
+/// v0.1.37：加粗加长（32x4.5）+ 三组动画：出现/翻面时从卡片边缘「探出来」（位移+压扁回弹+淡入）、
+/// 拖动抓取时略微放大提亮（lifted），松手弹回。
 @interface SLGrabberView : UIView
+- (void)playRevealFromSide:(BOOL)below;
+- (void)setLifted:(BOOL)lifted;
 @end
 
-@implementation SLGrabberView
+@implementation SLGrabberView {
+    UIView *_line;
+}
+
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
     if (self) {
         self.backgroundColor = [UIColor clearColor];
         self.userInteractionEnabled = NO;
         UIView *line = [[UIView alloc] initWithFrame:CGRectZero];
-        line.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.92];
+        line.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.94];
         line.layer.cornerRadius = SLHandleLineHeight / 2.0;
         line.layer.shadowColor = [UIColor blackColor].CGColor;
-        line.layer.shadowOpacity = 0.28;
-        line.layer.shadowRadius = 1.5;
-        line.layer.shadowOffset = CGSizeMake(0, 0.5);
+        line.layer.shadowOpacity = 0.32;
+        line.layer.shadowRadius = 2.0;
+        line.layer.shadowOffset = CGSizeMake(0, 0.6);
         line.userInteractionEnabled = NO;
         line.tag = 1;
         [self addSubview:line];
+        _line = line;
     }
     return self;
+}
+
+/// v0.1.37：从卡片边缘探出——below=YES 说明把手在卡片底部，从上方（卡片侧）向下弹出。
+- (void)playRevealFromSide:(BOOL)below {
+    if (!_line) return;
+    CGFloat dy = below ? -8.0 : 8.0;
+    CAAnimationGroup *g = [CAAnimationGroup animation];
+    g.duration = 0.36;
+    g.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+    CAKeyframeAnimation *ty = [CAKeyframeAnimation animationWithKeyPath:@"transform.translation.y"];
+    ty.values = @[@(dy), @(-dy * 0.12), @0.0];
+    ty.keyTimes = @[@0.0, @0.62, @1.0];
+    CAKeyframeAnimation *sy = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale.y"];
+    sy.values = @[@0.20, @1.30, @0.92, @1.0];
+    sy.keyTimes = @[@0.0, @0.46, @0.76, @1.0];
+    CAKeyframeAnimation *sx = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale.x"];
+    sx.values = @[@0.62, @1.08, @1.0];
+    sx.keyTimes = @[@0.0, @0.55, @1.0];
+    CAKeyframeAnimation *op = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
+    op.values = @[@0.0, @1.0, @1.0];
+    op.keyTimes = @[@0.0, @0.30, @1.0];
+    g.animations = @[ty, sy, sx, op];
+    [_line.layer addAnimation:g forKey:@"slReveal"];
+}
+
+/// v0.1.37：拖动卡片时把手轻微放大提亮（lifted=YES），松手弹回。
+- (void)setLifted:(BOOL)lifted {
+    if (!_line) return;
+    [UIView animateWithDuration:lifted ? 0.14 : 0.26
+                          delay:0
+         usingSpringWithDamping:lifted ? 1.0 : 0.55
+          initialSpringVelocity:0
+                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                     animations:^{
+        self->_line.transform = lifted ? CGAffineTransformMakeScale(1.14, 1.30) : CGAffineTransformIdentity;
+        self->_line.layer.shadowOpacity = lifted ? 0.46 : 0.32;
+    } completion:nil];
 }
 
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGSize s = self.bounds.size;
     if (s.width < 1.0 || s.height < 1.0) return;
-    UIView *line = [self viewWithTag:1];
+    UIView *line = _line ?: [self viewWithTag:1];
     line.frame = CGRectMake(round((s.width - SLHandleLineWidth) / 2.0),
                             round((s.height - SLHandleLineHeight) / 2.0),
                             SLHandleLineWidth, SLHandleLineHeight);
@@ -302,42 +350,97 @@ static NSInteger sSLActiveSlot = -1;
     return self;
 }
 
-/// v0.1.34：出现时的 Q 弹（0.55 → 1.16 过冲 → 0.96 → 1.0），只加 presentation 动画不动 model transform。
+/// v0.1.34：出现时的 Q 弹；v0.1.37：做得更明显——0.30 → 1.36 过冲 + 从卡片角转出来（旋转摆动）
+/// + 弧线自带描边画出（strokeEnd 0.05→1）+ 淡入，只加 presentation 动画不动 model。
 - (void)popScale {
     if (!_arc) return;
     CAKeyframeAnimation *a = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
-    a.values = @[@0.55, @1.16, @0.95, @1.0];
-    a.keyTimes = @[@0.0, @0.50, @0.78, @1.0];
-    a.duration = 0.44;
+    a.values = @[@0.30, @1.36, @0.90, @1.10, @1.0];
+    a.keyTimes = @[@0.0, @0.40, @0.64, @0.84, @1.0];
+    a.duration = 0.64;
     a.timingFunctions = @[
         [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut],
         [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut],
         [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut],
+        [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut],
     ];
     [_arc removeAnimationForKey:@"slPress"];
     [_arc addAnimation:a forKey:@"slPop"];
+
+    // 弧线从起笔处画出来（很像"长"出一枚圆柄）
+    CABasicAnimation *draw = [CABasicAnimation animationWithKeyPath:@"strokeEnd"];
+    draw.fromValue = @0.05;
+    draw.toValue = @1.0;
+    draw.duration = 0.44;
+    draw.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+    [_arc addAnimation:draw forKey:@"slDraw"];
+
+    // 从卡片角转出来（左右镜像方向，看起来从角里甩出来）
+    CGFloat swing = _leftCorner ? 0.55 : -0.55;
+    CAKeyframeAnimation *rot = [CAKeyframeAnimation animationWithKeyPath:@"transform.rotation.z"];
+    rot.values = @[@(swing), @(-swing * 0.18), @(swing * 0.06), @0.0];
+    rot.keyTimes = @[@0.0, @0.50, @0.80, @1.0];
+    rot.duration = 0.60;
+    rot.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+    [_arc addAnimation:rot forKey:@"slRot"];
+
+    CAKeyframeAnimation *fade = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
+    fade.values = @[@0.0, @1.0, @1.0];
+    fade.keyTimes = @[@0.0, @0.35, @1.0];
+    fade.duration = 0.30;
+    [_arc addAnimation:fade forKey:@"slFadeIn"];
 }
 
-/// v0.1.34：按住/拖动时鼓起（1.0 → 1.16 保持），松手带一点回弹回到 1.0。
+/// v0.1.34：按住/拖动时鼓起；v0.1.37：更明显——1.0 → 1.30 保持 + 投影加深拉大，松手 1.30 → 1.0 带弹性过冲。
 - (void)setPressed:(BOOL)pressed {
     if (!_arc || _arc.hidden) return;
     if (pressed) {
         CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
         a.fromValue = @1.0;
-        a.toValue = @1.16;
-        a.duration = 0.15;
+        a.toValue = @1.30;
+        a.duration = 0.18;
         a.fillMode = kCAFillModeForwards;
         a.removedOnCompletion = NO;
-        a.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+        a.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.30 :1.45 :0.70 :1.0];
         [_arc addAnimation:a forKey:@"slPress"];
+        CABasicAnimation *glow = [CABasicAnimation animationWithKeyPath:@"shadowOpacity"];
+        glow.fromValue = @0.38;
+        glow.toValue = @0.58;
+        glow.duration = 0.18;
+        glow.fillMode = kCAFillModeForwards;
+        glow.removedOnCompletion = NO;
+        [_arc addAnimation:glow forKey:@"slGlow"];
+        CABasicAnimation *rad = [CABasicAnimation animationWithKeyPath:@"shadowRadius"];
+        rad.fromValue = @1.8;
+        rad.toValue = @4.5;
+        rad.duration = 0.18;
+        rad.fillMode = kCAFillModeForwards;
+        rad.removedOnCompletion = NO;
+        [_arc addAnimation:rad forKey:@"slGlowR"];
     } else {
         CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
-        a.fromValue = @1.16;
+        a.fromValue = @1.30;
         a.toValue = @1.0;
-        a.duration = 0.32;
-        a.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.34 :1.56 :0.64 :1.0];
+        a.duration = 0.40;
+        a.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.30 :1.56 :0.62 :1.0];
         [_arc removeAnimationForKey:@"slPress"];
         [_arc addAnimation:a forKey:@"slRelease"];
+        [_arc removeAnimationForKey:@"slGlow"];
+        [_arc removeAnimationForKey:@"slGlowR"];
+        CABasicAnimation *unglow = [CABasicAnimation animationWithKeyPath:@"shadowOpacity"];
+        unglow.fromValue = @0.58;
+        unglow.toValue = @0.38;
+        unglow.duration = 0.30;
+        unglow.fillMode = kCAFillModeForwards;
+        unglow.removedOnCompletion = NO;
+        [_arc addAnimation:unglow forKey:@"slGlow"];
+        CABasicAnimation *unrad = [CABasicAnimation animationWithKeyPath:@"shadowRadius"];
+        unrad.fromValue = @4.5;
+        unrad.toValue = @1.8;
+        unrad.duration = 0.30;
+        unrad.fillMode = kCAFillModeForwards;
+        unrad.removedOnCompletion = NO;
+        [_arc addAnimation:unrad forKey:@"slGlowR"];
     }
 }
 
@@ -346,6 +449,11 @@ static NSInteger sSLActiveSlot = -1;
     [_arc removeAnimationForKey:@"slPop"];
     [_arc removeAnimationForKey:@"slPress"];
     [_arc removeAnimationForKey:@"slRelease"];
+    [_arc removeAnimationForKey:@"slDraw"];
+    [_arc removeAnimationForKey:@"slRot"];
+    [_arc removeAnimationForKey:@"slFadeIn"];
+    [_arc removeAnimationForKey:@"slGlow"];
+    [_arc removeAnimationForKey:@"slGlowR"];
 }
 
 - (void)layoutSubviews {
@@ -664,9 +772,21 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     return CGRectMake(c.x - v.width / 2.0, c.y - v.height / 2.0, v.width, v.height);
 }
 
-/// v0.1.32：把手容器 56x20，默认悬在卡片上方 6pt；卡片顶进入刘海/状态栏附近（minY <= 60）时翻到卡片下方。
+/// v0.1.37：智能选侧——按卡片在屏幕里的位置决定把手放卡片顶部还是底部：
+/// ① 卡片顶进入刘海/状态栏区（<=60pt）或上方放不下 ⇒ 底部；
+/// ② 卡片贴底（挂靠右下/左下）或下方放不下 ⇒ 顶部；
+/// ③ 两侧都放得下 ⇒ 放到空间更大的一侧（朝屏幕中心）：卡片偏上（下方比上方多 24pt 以上）翻到底部，
+///    居中浮卡默认顶部（浮卡居中时上下对称，24pt 偏置避免中线抖动）。
 - (BOOL)handleGoesBelowForCardFrame:(CGRect)cf {
-    return CGRectGetMinY(cf) <= SLHandleFlipMinY;
+    CGFloat top = CGRectGetMinY(cf);
+    CGFloat bottom = self.bounds.size.height - CGRectGetMaxY(cf);
+    CGFloat need = SLHandleHeight + SLHandleGap;
+    if (top <= SLHandleFlipMinY) return YES;
+    BOOL canTop = top >= need;
+    BOOL canBottom = bottom >= need;
+    if (!canBottom) return NO;
+    if (!canTop) return YES;
+    return (bottom - top) > SLHandleSideBias;
 }
 
 - (CGRect)handleHostFrameForCardFrame:(CGRect)cf {
@@ -737,7 +857,12 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
         _chrome.frame = [self handleHostFrameForCardFrame:cf];
         if (below != _handleAtBottom) {
             _handleAtBottom = below;
-            SLLog(@"[window] 把手位置 ⇒ %@ 槽=%ld", below ? @"卡片底部（贴顶自动翻转）" : @"卡片上方", (long)_slot);
+            CGFloat top = CGRectGetMinY(cf);
+            CGFloat bottom = self.bounds.size.height - CGRectGetMaxY(cf);
+            SLLog(@"[window] 把手位置 ⇒ %@ 槽=%ld 上=%.0f 下=%.0f", below ? @"卡片底部（贴顶/偏上自动翻转）" : @"卡片上方",
+                  (long)_slot, top, bottom);
+            // v0.1.37：翻面时从卡片边缘"探出来"（位移+压扁回弹+淡入）
+            if (_open && !_closing) [_chrome playRevealFromSide:below];
         }
     }
     // v0.1.34：角落手柄显隐统一在这里管——挂靠/收纳隐藏，回到浮卡时重新出现并 Q 弹一下
@@ -973,7 +1098,9 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     CGFloat openScale = _card.bounds.size.width > 0 ? f.size.width / _card.bounds.size.width : 1.0;
     _card.center = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f));
     _card.transform = CGAffineTransformMakeScale(openScale * 0.88, openScale * 0.88);
+    _handleAtBottom = NO;   // v0.1.37：重置把手侧，首次 sync 会按卡片位置智能选侧并打日志/播"探出"动画
     [self syncChromeFrame];
+    [_chrome playRevealFromSide:_handleAtBottom];
     [UIView animateWithDuration:0.28 delay:0
          usingSpringWithDamping:0.82 initialSpringVelocity:0
                         options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
@@ -991,7 +1118,7 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
           (long)_slot, [self slotSpawnOffset].x, [self slotSpawnOffset].y);
     SLLog(@"[window] 开局形态 %@（设置 openMode=%@）", SLWindowStateName(startState), openMode);
     SLLog(@"[window] 卡片缩放 %.0f%%（设置 cardScale 槽=%ld）", [self effectiveCardScale] * 100.0, (long)_slot);
-    SLLog(@"[window] 卡外把手 %.0fx%.0f 距卡片=%.0fpt 无胶囊底 贴顶自动翻到底部", SLHandleLineWidth, SLHandleLineHeight, SLHandleGap);
+    SLLog(@"[window] 卡外把手 %.0fx%.0f 距卡片=%.0fpt 无胶囊底 智能选侧（贴顶/偏上翻到底部）", SLHandleLineWidth, SLHandleLineHeight, SLHandleGap);
     SLLog(@"[window] 卡外把手 拖动/点按/双击关闭/上滑收起/下扫收纳");
     SLLog(@"[window] 角落拉伸手柄 左右下角各一 卡外圆弧 r=%.0f 线粗%.1f 间隙%.0f 命中%.0fx%.0f（仅浮卡显示，挂靠/收纳隐藏，拖角等比缩放 60%%~135%%）",
           SLCornerGripRadius, SLCornerGripThick, SLCornerGripGap,
@@ -1149,6 +1276,7 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     _stowBar.hidden = YES;
     CGRect f = (prev == SLWindowStateFloat) ? [self floatFrame] : [self dockFrame:prev];
     [self applyCardVisualFrame:f];
+    [_chrome playRevealFromSide:_handleAtBottom];   // v0.1.37：从细条恢复时把手探出
     [self animateCardToFrame:f state:prev];
     SLLog(@"[window] 从细条恢复 ⇒ %@ 槽=%ld", SLWindowStateName(prev), (long)_slot);
 }
@@ -1341,6 +1469,8 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
         if (!stowed) {
             _dragStartCenter = _card.center;
             _dragVisualSize = [self visualCardFrame].size;
+            // v0.1.37：抓取把手时轻微放大提亮
+            [_chrome setLifted:YES];
         }
         return;
     }
@@ -1367,6 +1497,8 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
         }
         return;
     }
+    // v0.1.37：松手/取消把手弹回原尺寸
+    [_chrome setLifted:NO];
     // v0.1.28 D1：把手快速下扫（竖直为主）⇒ 收纳成右侧细条，保留会话；v0.1.30 可设置关闭
     if (SLSettingBool(@"stowSwipe", YES) && pan.state == UIGestureRecognizerStateEnded &&
         t.y > 110 && v.y > 420 && fabs(t.x) < fabs(t.y) * 0.9) {
