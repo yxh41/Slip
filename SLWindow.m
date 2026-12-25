@@ -11,12 +11,11 @@ typedef NS_ENUM(NSInteger, SLWindowState) {
     SLWindowStateDockedLeft,
 };
 
-// v0.1.21：纯手势零控件（v0.1.16~20）让用户找不到可摸的把手、也关不掉 ⇒ 恢复极简可见拉条。
-// 只画一条 32x4pt 白色细拉条（无背景/渐变/×），并把顶部可操作区扩大到 44~56pt：
-// 浮卡 46pt、挂靠 44pt，占卡片顶部一小条，一眼可见、明显好摸。
-static const CGFloat SLChromeMinHeight = 44.0;
-static const CGFloat SLChromeMaxHeight = 56.0;
-static const CGFloat SLStatusBarCanvasRatio = 64.0 / 844.0;
+// v0.1.22：挂靠小卡顶部区太窄、且 requireGestureRecognizerToFail 链带来 ~0.3s 手感延迟。
+// 顶部可操作区统一放宽到 56pt（另加 6pt 边缘容差），拉条仍是 32x4pt 白线（无背景/渐变/×）。
+static const CGFloat SLChromeMinHeight = 56.0;
+static const CGFloat SLChromeMaxHeight = 60.0;
+static const CGFloat SLStatusBarCanvasRatio = 72.0 / 844.0;
 
 #pragma mark - 卡片（整屏画布等比缩放呈现面）
 
@@ -168,7 +167,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
     SLGrabberView *_chrome;
     UIPanGestureRecognizer *_topPan;
     UITapGestureRecognizer *_topTap;
-    UITapGestureRecognizer *_topDoubleTap;
+    NSTimeInterval _lastTopTapTime;
     // v0.1.19：开窗前的 keyWindow，关窗后恢复（对齐 flyme-multitasking-ios）
     UIWindow *_previousKeyWindow;
     SLWindowState _state;
@@ -233,19 +232,16 @@ static NSString *SLWindowStateName(SLWindowState st) {
         _chrome = [[SLGrabberView alloc] initWithFrame:CGRectZero];
         [vc.view addSubview:_chrome];
 
-        // v0.1.18：手势直接挂在 rootViewController.view（响应链必经，不依赖透明空白视图命中）；
-        // 由下方 UIGestureRecognizerDelegate 按坐标限定只收卡片顶部 44~56pt 的触摸。
+        // v0.1.22：pan/tap 直挂 rootViewController.view，去掉 requireGestureRecognizerToFail 链
+        // （双击识别器 0.3s 超时会拖慢拖动与单击）；单击/双击改在 handleGrabberTap: 用时间戳自判。
         _topPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleGrabberPan:)];
         _topPan.delegate = self;
+        _topPan.delaysTouchesBegan = NO;
+        _topPan.delaysTouchesEnded = NO;
         [vc.view addGestureRecognizer:_topPan];
-        _topDoubleTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleGrabberDoubleTap:)];
-        _topDoubleTap.numberOfTapsRequired = 2;
-        _topDoubleTap.delegate = self;
-        [vc.view addGestureRecognizer:_topDoubleTap];
         _topTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleGrabberTap:)];
         _topTap.delegate = self;
-        [_topTap requireGestureRecognizerToFail:_topPan];
-        [_topTap requireGestureRecognizerToFail:_topDoubleTap];
+        _topTap.delaysTouchesBegan = NO;
         [vc.view addGestureRecognizer:_topTap];
     }
     return self;
@@ -275,6 +271,11 @@ static NSString *SLWindowStateName(SLWindowState st) {
     return CGRectMake(CGRectGetMinX(cf), CGRectGetMinY(cf), cf.size.width, [self chromeHeightForCardFrame:cf]);
 }
 
+/// v0.1.22：顶部区命中矩形四周放 6pt 容差，挂靠小卡边缘也能稳稳起拖。
+- (CGRect)topHandleHitFrameForCardFrame:(CGRect)cf {
+    return CGRectInset([self handleHostFrameForCardFrame:cf], -6.0, -6.0);
+}
+
 - (void)syncChromeFrame {
     _chrome.frame = [self handleHostFrameForCardFrame:[self visualCardFrame]];
 }
@@ -291,7 +292,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
     CGRect card = _card.frame;
     BOOL geomInCard = CGRectContainsPoint(card, local);
     BOOL inCard = hitInCard || geomInCard;
-    BOOL inTop = inCard && CGRectContainsPoint([self handleHostFrameForCardFrame:card], local);
+    BOOL inTop = inCard && CGRectContainsPoint([self topHandleHitFrameForCardFrame:card], local);
     if (_entryLogCount < 20) {
         _entryLogCount++;
         SLLog(@"[window] hitTest 入口 于=%@ raw=(%.0f,%.0f) p=(%.0f,%.0f) card=(%.0f,%.0f;%.0fx%.0f) hit=%@ state=%ld",
@@ -406,7 +407,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
     SLLog(@"[window] open bundle=%@ 浮卡=%.0fx%.0f 画布=%.0fx%.0f level=%.0f 前key=%@",
           bundleId, f.size.width, f.size.height, SLSceneCanvasSize().width, SLSceneCanvasSize().height,
           self.windowLevel, _previousKeyWindow ? NSStringFromClass([_previousKeyWindow class]) : @"无");
-    SLLog(@"[window] 顶部拉条 高=%.0fpt 拖动/点按/双击关闭/上滑收起", [self chromeHeightForCardFrame:f]);
+    SLLog(@"[window] 顶部拉条 高=%.0fpt 容差=6pt 拖动/点按/双击关闭/上滑收起", [self chromeHeightForCardFrame:f]);
 }
 
 /// 内容首帧就绪后才启动「0.45s 后自动吸附右下角」；若用户此前已点按/拖动胶囊则不再自动吸附。
@@ -493,28 +494,31 @@ static NSString *SLWindowStateName(SLWindowState st) {
 /// v0.1.18：pan/tap 挂在 rootViewController.view 上，这里按坐标把非顶部区触摸全部放行给托管 App。
 - (BOOL)sl_pointInTopHandle:(CGPoint)p {
     if (!_open || _closing || self.hidden || !self.userInteractionEnabled) return NO;
-    return CGRectContainsPoint([self handleHostFrameForCardFrame:[self visualCardFrame]], p);
+    return CGRectContainsPoint([self topHandleHitFrameForCardFrame:[self visualCardFrame]], p);
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch {
-    if (g != _topPan && g != _topTap && g != _topDoubleTap) return YES;
+    if (g != _topPan && g != _topTap) return YES;
     return [self sl_pointInTopHandle:[touch locationInView:self.rootViewController.view]];
 }
 
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
-    if (g != _topPan && g != _topTap && g != _topDoubleTap) return YES;
+    if (g != _topPan && g != _topTap) return YES;
     return [self sl_pointInTopHandle:[g locationInView:self.rootViewController.view]];
 }
 
-/// v0.1.21：双击顶部拉条区 = 纯关闭（不交还全屏），替代 × 按钮；上滑收起仍交还全屏。
-- (void)handleGrabberDoubleTap:(UITapGestureRecognizer *)g {
-    if (g.state != UIGestureRecognizerStateEnded) return;
-    SLLog(@"[window] 双击顶部区 ⇒ 关闭");
-    [self close];
-}
-
+/// v0.1.22：单击/双击在 tap 内用时间戳自判（0.32s 内两次=双击关闭），
+/// 不再引入独立双击识别器或 requireGestureRecognizerToFail，拖动/单击零等待。
 - (void)handleGrabberTap:(UITapGestureRecognizer *)g {
     if (g.state != UIGestureRecognizerStateEnded) return;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    BOOL isDouble = (_lastTopTapTime > 0.0 && (now - _lastTopTapTime) < 0.32);
+    _lastTopTapTime = isDouble ? 0.0 : now;
+    if (isDouble) {
+        SLLog(@"[window] 双击顶部区 ⇒ 关闭");
+        [self close];
+        return;
+    }
     _autoDockPending = NO;
     _autoDockSeq++;
     if (_state == SLWindowStateFloat) {
