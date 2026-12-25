@@ -11,11 +11,12 @@ typedef NS_ENUM(NSInteger, SLWindowState) {
     SLWindowStateDockedLeft,
 };
 
-// v0.1.15：卡外悬浮胶囊改为卡片顶部一体条（贴在卡片顶内侧，像卡片自己的标题/把手区）。
-// 高度按画布状态栏 47/844 比例随卡片缩放，夹在 24~34pt：浮卡 34pt、挂靠 24pt。
-static const CGFloat SLChromeMinHeight = 30.0;
-static const CGFloat SLChromeMaxHeight = 40.0;
-static const CGFloat SLStatusBarCanvasRatio = 47.0 / 844.0;
+// v0.1.21：纯手势零控件（v0.1.16~20）让用户找不到可摸的把手、也关不掉 ⇒ 恢复极简可见拉条。
+// 只画一条 32x4pt 白色细拉条（无背景/渐变/×），并把顶部可操作区扩大到 44~56pt：
+// 浮卡 46pt、挂靠 44pt，占卡片顶部一小条，一眼可见、明显好摸。
+static const CGFloat SLChromeMinHeight = 44.0;
+static const CGFloat SLChromeMaxHeight = 56.0;
+static const CGFloat SLStatusBarCanvasRatio = 64.0 / 844.0;
 
 #pragma mark - 卡片（整屏画布等比缩放呈现面）
 
@@ -118,11 +119,41 @@ static const CGFloat SLStatusBarCanvasRatio = 47.0 / 844.0;
 }
 @end
 
+#pragma mark - 卡片顶部极简拉条（v0.1.21：仅一条 32x4pt 白线，无背景、无 ×）
+
+/// 纯视觉层：userInteractionEnabled=NO，不参与命中；手势仍挂在 rootViewController.view 上。
+@interface SLGrabberView : UIView
+@end
+
+@implementation SLGrabberView
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.backgroundColor = [UIColor clearColor];
+        self.userInteractionEnabled = NO;
+        UIView *pill = [[UIView alloc] initWithFrame:CGRectZero];
+        pill.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.85];
+        pill.layer.cornerRadius = 2.0;
+        pill.userInteractionEnabled = NO;
+        pill.tag = 1;
+        [self addSubview:pill];
+    }
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGSize s = self.bounds.size;
+    if (s.width < 1.0 || s.height < 1.0) return;
+    UIView *pill = [self viewWithTag:1];
+    pill.frame = CGRectMake(round((s.width - 32.0) / 2.0), round((s.height - 4.0) / 2.0), 32.0, 4.0);
+}
+@end
+
 #pragma mark - SLWindow
 
-/// v0.1.18：卡片顶部不可见操作区不再用独立透明视图承载（v0.1.16/17 真机全部手势失灵）。
-/// pan/tap 直接挂在 rootViewController.view（响应链必经），由 UIGestureRecognizerDelegate 按坐标
-/// 限定只有落在顶部 30~40pt 才接住；拖动=移动/吸附、点按=切 浮卡↔挂靠、上滑=收起交还全屏。
+/// v0.1.21：顶部拉条可拖动/点按/双击关闭/上滑收起，手势挂在 rootViewController.view
+/// 并由 UIGestureRecognizerDelegate 按顶部区坐标过滤，卡片主体仍归托管 App。
 
 static NSString *SLWindowStateName(SLWindowState st) {
     switch (st) {
@@ -134,8 +165,10 @@ static NSString *SLWindowStateName(SLWindowState st) {
 
 @implementation SLWindow {
     SLCardView *_card;
+    SLGrabberView *_chrome;
     UIPanGestureRecognizer *_topPan;
     UITapGestureRecognizer *_topTap;
+    UITapGestureRecognizer *_topDoubleTap;
     // v0.1.19：开窗前的 keyWindow，关窗后恢复（对齐 flyme-multitasking-ios）
     UIWindow *_previousKeyWindow;
     SLWindowState _state;
@@ -196,14 +229,23 @@ static NSString *SLWindowStateName(SLWindowState st) {
         _card.center = CGPointMake(self.bounds.size.width / 2.0, self.bounds.size.height / 2.0);
         [vc.view addSubview:_card];
 
+        // v0.1.21：极简可见拉条（纯视觉、不参与命中），几何由 syncChromeFrame 贴到卡片顶内侧。
+        _chrome = [[SLGrabberView alloc] initWithFrame:CGRectZero];
+        [vc.view addSubview:_chrome];
+
         // v0.1.18：手势直接挂在 rootViewController.view（响应链必经，不依赖透明空白视图命中）；
-        // 由下方 UIGestureRecognizerDelegate 按坐标限定只收卡片顶部 30~40pt 的触摸。
+        // 由下方 UIGestureRecognizerDelegate 按坐标限定只收卡片顶部 44~56pt 的触摸。
         _topPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleGrabberPan:)];
         _topPan.delegate = self;
         [vc.view addGestureRecognizer:_topPan];
+        _topDoubleTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleGrabberDoubleTap:)];
+        _topDoubleTap.numberOfTapsRequired = 2;
+        _topDoubleTap.delegate = self;
+        [vc.view addGestureRecognizer:_topDoubleTap];
         _topTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleGrabberTap:)];
         _topTap.delegate = self;
         [_topTap requireGestureRecognizerToFail:_topPan];
+        [_topTap requireGestureRecognizerToFail:_topDoubleTap];
         [vc.view addGestureRecognizer:_topTap];
     }
     return self;
@@ -231,6 +273,10 @@ static NSString *SLWindowStateName(SLWindowState st) {
 
 - (CGRect)handleHostFrameForCardFrame:(CGRect)cf {
     return CGRectMake(CGRectGetMinX(cf), CGRectGetMinY(cf), cf.size.width, [self chromeHeightForCardFrame:cf]);
+}
+
+- (void)syncChromeFrame {
+    _chrome.frame = [self handleHostFrameForCardFrame:[self visualCardFrame]];
 }
 
 // 窗口铺满整屏但只在卡片可视矩形内认领触摸，其余区域以及关闭动画期间一律穿透。
@@ -296,6 +342,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
     CGFloat scale = b.width > 0 ? frame.size.width / b.width : 1.0;
     _card.center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
     _card.transform = CGAffineTransformMakeScale(scale, scale);
+    [self syncChromeFrame];
 }
 
 #pragma mark - 开关
@@ -344,12 +391,14 @@ static NSString *SLWindowStateName(SLWindowState st) {
     self.alpha = 0.0;
     _card.center = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f));
     _card.transform = CGAffineTransformMakeScale(0.88, 0.88);
+    [self syncChromeFrame];
     [UIView animateWithDuration:0.28 delay:0
          usingSpringWithDamping:0.82 initialSpringVelocity:0
                         options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                      animations:^{
         self.alpha = 1.0;
         _card.transform = CGAffineTransformIdentity;
+        [self syncChromeFrame];
     } completion:nil];
 
     // v0.1.5：自动吸附不再从 open 起算 0.45s（冷启动首批 layer 要约 4s，旧版会把黑卡先吸到右下角）。
@@ -357,6 +406,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
     SLLog(@"[window] open bundle=%@ 浮卡=%.0fx%.0f 画布=%.0fx%.0f level=%.0f 前key=%@",
           bundleId, f.size.width, f.size.height, SLSceneCanvasSize().width, SLSceneCanvasSize().height,
           self.windowLevel, _previousKeyWindow ? NSStringFromClass([_previousKeyWindow class]) : @"无");
+    SLLog(@"[window] 顶部拉条 高=%.0fpt 拖动/点按/双击关闭/上滑收起", [self chromeHeightForCardFrame:f]);
 }
 
 /// 内容首帧就绪后才启动「0.45s 后自动吸附右下角」；若用户此前已点按/拖动胶囊则不再自动吸附。
@@ -404,6 +454,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
         self->_previousKeyWindow = nil;
         if (prev && prev != self) [prev makeKeyWindow];
         self->_card.transform = CGAffineTransformIdentity;
+        [self syncChromeFrame];
         self->_state = SLWindowStateFloat;
         for (UIView *v in self->_card.sceneContainer.subviews) [v removeFromSuperview];
         self->_mountedSceneStack = nil;
@@ -427,6 +478,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
                      animations:^{
         _card.center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
         _card.transform = CGAffineTransformMakeScale(scale, scale);
+        [self syncChromeFrame];
     } completion:^(BOOL finished) {
         if (changed) {
             SLLog(@"[window] 形态 %@ 可视=%.0fx%.0f 内容比例=%.3f",
@@ -445,13 +497,20 @@ static NSString *SLWindowStateName(SLWindowState st) {
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch {
-    if (g != _topPan && g != _topTap) return YES;
+    if (g != _topPan && g != _topTap && g != _topDoubleTap) return YES;
     return [self sl_pointInTopHandle:[touch locationInView:self.rootViewController.view]];
 }
 
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
-    if (g != _topPan && g != _topTap) return YES;
+    if (g != _topPan && g != _topTap && g != _topDoubleTap) return YES;
     return [self sl_pointInTopHandle:[g locationInView:self.rootViewController.view]];
+}
+
+/// v0.1.21：双击顶部拉条区 = 纯关闭（不交还全屏），替代 × 按钮；上滑收起仍交还全屏。
+- (void)handleGrabberDoubleTap:(UITapGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateEnded) return;
+    SLLog(@"[window] 双击顶部区 ⇒ 关闭");
+    [self close];
 }
 
 - (void)handleGrabberTap:(UITapGestureRecognizer *)g {
@@ -483,6 +542,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
         c.x = MAX(_dragVisualSize.width / 2.0, MIN(self.bounds.size.width - _dragVisualSize.width / 2.0, c.x));
         c.y = MAX(_dragVisualSize.height / 2.0, MIN(self.bounds.size.height - _dragVisualSize.height / 2.0, c.y));
         _card.center = c;
+        [self syncChromeFrame];
         return;
     }
     if (pan.state != UIGestureRecognizerStateEnded && pan.state != UIGestureRecognizerStateCancelled) return;
