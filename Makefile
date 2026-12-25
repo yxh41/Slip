@@ -9,7 +9,7 @@ DEBUG = 0
 include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = Slip
-Slip_FILES = Tweak.xm SLConfig.m SLSceneHost.m SLWindow.m SLAppPicker.m
+Slip_FILES = Tweak.xm SLConfig.m SLSceneHost.m SLWindow.m SLAppPicker.m SLAppSettings.m
 Slip_FRAMEWORKS = UIKit Foundation CoreFoundation QuartzCore
 Slip_CFLAGS = -fobjc-arc -Wno-unused-parameter -Wno-unused-variable -Wno-deprecated-declarations
 

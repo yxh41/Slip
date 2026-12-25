@@ -1,6 +1,7 @@
 #import "SLAppPicker.h"
 #import "SLConfig.h"
 #import "SLWindow.h"
+#import "SLAppSettings.h"
 
 #pragma mark - 列表页
 
@@ -27,10 +28,20 @@
     self.searchBar.delegate = self;
     self.tableView.tableHeaderView = self.searchBar;
 
-    self.navigationItem.rightBarButtonItem =
-        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemCancel
-                                                      target:self action:@selector(cancelTapped)];
+    // v0.1.30 D2：右上角加「设置」入口（应用选择器 → 设置页）
+    UIBarButtonItem *cancel = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemCancel
+                                                                            target:self action:@selector(cancelTapped)];
+    UIBarButtonItem *settings = [[UIBarButtonItem alloc] initWithTitle:@"设置"
+                                                                 style:UIBarButtonItemStylePlain
+                                                                target:self action:@selector(settingsTapped)];
+    self.navigationItem.rightBarButtonItems = @[ settings, cancel ];
     [self reloadData];
+}
+
+- (void)settingsTapped {
+    SLLog(@"[picker] 设置入口");
+    [[SLAppPicker shared] hide];
+    [[SLAppSettings shared] show];
 }
 
 - (void)reloadData {

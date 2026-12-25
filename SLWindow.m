@@ -528,12 +528,18 @@ static NSString *SLWindowStateName(SLWindowState st) {
     SLRememberTarget(_bundleId);
     _open = YES;
     _closing = NO;
-    _state = SLWindowStateFloat;
-    _stowedPrevState = SLWindowStateFloat;
+    // v0.1.30 D2：默认打开形态取设置（float / dockedRight / dockedLeft）；
+    // 挂靠开局时不再等 0.45s 自动吸附，直接落到对应角落。
+    NSString *openMode = SLSettingString(@"openMode", @"float");
+    SLWindowState startState = SLWindowStateFloat;
+    if ([openMode isEqualToString:@"dockedRight"]) startState = SLWindowStateDockedRight;
+    else if ([openMode isEqualToString:@"dockedLeft"]) startState = SLWindowStateDockedLeft;
+    _state = startState;
+    _stowedPrevState = startState;
     _card.hidden = NO;
     _chrome.hidden = NO;
     _stowBar.hidden = YES;
-    _autoDockPending = YES;
+    _autoDockPending = (startState == SLWindowStateFloat);
     _autoDockSeq++;
     _loggedContentScale = NO;
     // v0.1.18：每次开窗重置触摸诊断计数，避免只打一次、后续失灵时无日志可查
@@ -548,21 +554,22 @@ static NSString *SLWindowStateName(SLWindowState st) {
     [SLSceneHost shared].delegate = self;
     [[SLSceneHost shared] openBundleId:bundleId];
 
-    CGRect f = [self floatFrame];
+    CGRect f = (startState == SLWindowStateFloat) ? [self floatFrame] : [self dockFrame:startState];
     // v0.1.19：对齐 flyme/PullOver-X，开窗必须 makeKeyAndVisible，否则浮窗可能不在命中测试顶层。
     UIWindow *prev = self.isKeyWindow ? nil : (self.windowScene.keyWindow ?: [UIApplication sharedApplication].keyWindow);
     _previousKeyWindow = (prev && prev != self) ? prev : nil;
     [self makeKeyAndVisible];
     self.alpha = 0.0;
+    CGFloat openScale = _card.bounds.size.width > 0 ? f.size.width / _card.bounds.size.width : 1.0;
     _card.center = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f));
-    _card.transform = CGAffineTransformMakeScale(0.88, 0.88);
+    _card.transform = CGAffineTransformMakeScale(openScale * 0.88, openScale * 0.88);
     [self syncChromeFrame];
     [UIView animateWithDuration:0.28 delay:0
          usingSpringWithDamping:0.82 initialSpringVelocity:0
                         options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                      animations:^{
         self.alpha = 1.0;
-        _card.transform = CGAffineTransformIdentity;
+        _card.transform = CGAffineTransformMakeScale(openScale, openScale);
         [self syncChromeFrame];
     } completion:nil];
 
@@ -571,6 +578,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
     SLLog(@"[window] open bundle=%@ 浮卡=%.0fx%.0f 画布=%.0fx%.0f level=%.0f 前key=%@",
           bundleId, f.size.width, f.size.height, SLSceneCanvasSize().width, SLSceneCanvasSize().height,
           self.windowLevel, _previousKeyWindow ? NSStringFromClass([_previousKeyWindow class]) : @"无");
+    SLLog(@"[window] 开局形态 %@（设置 openMode=%@）", SLWindowStateName(startState), openMode);
     SLLog(@"[window] 卡外把手 %.0fx%.0f 距卡片=%.0fpt 无胶囊底 贴顶自动翻到底部", SLHandleLineWidth, SLHandleLineHeight, SLHandleGap);
     SLLog(@"[window] 卡外把手 拖动/点按/双击关闭/上滑收起/下扫收纳");
 }
@@ -579,6 +587,11 @@ static NSString *SLWindowStateName(SLWindowState st) {
 - (void)scheduleAutoDockIfPending {
     if (!_autoDockPending || !_open || _closing) return;
     _autoDockPending = NO;
+    // v0.1.30 D2：自动吸附可在设置页关闭 ⇒ 开窗后停留在居中浮卡
+    if (!SLSettingBool(@"autoDock", YES)) {
+        SLLog(@"[window] 自动吸附已关 ⇒ 停留浮卡");
+        return;
+    }
     NSUInteger seq = ++_autoDockSeq;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
@@ -740,6 +753,11 @@ static NSString *SLWindowStateName(SLWindowState st) {
 }
 
 - (void)performSingleTapToggle {
+    // v0.1.30 D2：点按把手切形态可在设置页关闭（双击关闭与拖动不受影响）
+    if (!SLSettingBool(@"tapToggle", YES)) {
+        SLLog(@"[window] 点按切形态已关 ⇒ 忽略");
+        return;
+    }
     _autoDockPending = NO;
     _autoDockSeq++;
     if (_state == SLWindowStateFloat) {
@@ -785,8 +803,9 @@ static NSString *SLWindowStateName(SLWindowState st) {
         }
         return;
     }
-    // v0.1.28 D1：胶囊快速下扫（竖直为主）⇒ 收纳成右侧细条，保留会话
-    if (pan.state == UIGestureRecognizerStateEnded && t.y > 110 && v.y > 420 && fabs(t.x) < fabs(t.y) * 0.9) {
+    // v0.1.28 D1：把手快速下扫（竖直为主）⇒ 收纳成右侧细条，保留会话；v0.1.30 可设置关闭
+    if (SLSettingBool(@"stowSwipe", YES) && pan.state == UIGestureRecognizerStateEnded &&
+        t.y > 110 && v.y > 420 && fabs(t.x) < fabs(t.y) * 0.9) {
         SLLog(@"[window] 下扫胶囊 ⇒ 收纳细条");
         [self stow];
         return;
@@ -805,8 +824,10 @@ static NSString *SLWindowStateName(SLWindowState st) {
     CGFloat gapLeft = CGRectGetMinX(cur);
     CGFloat gapRight = sw - CGRectGetMaxX(cur);
     CGFloat gapBottom = sh - CGRectGetMaxY(cur);
-    BOOL nearRight = gapRight <= 80.0 && gapBottom <= 100.0;
-    BOOL nearLeft  = gapLeft <= 80.0 && gapBottom <= 100.0;
+    // v0.1.30 D2：自动吸附可在设置页关闭（靠角松手也按自由停留处理）
+    BOOL autoDock = SLSettingBool(@"autoDock", YES);
+    BOOL nearRight = autoDock && gapRight <= 80.0 && gapBottom <= 100.0;
+    BOOL nearLeft  = autoDock && gapLeft <= 80.0 && gapBottom <= 100.0;
     if (nearRight || nearLeft) {
         SLWindowState st = nearRight ? SLWindowStateDockedRight : SLWindowStateDockedLeft;
         [self animateCardToFrame:[self dockFrame:st] state:st];

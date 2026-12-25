@@ -5,11 +5,12 @@
 extern "C" {
 #endif
 
-#define SL_VERSION "0.1.29"
+#define SL_VERSION "0.1.30"
 
 /// 外部唤起通知名（可在越狱终端 `notifyutil -p com.yxh41.slip.open` 触发）
 #define SL_OPEN_NOTIFICATION "com.yxh41.slip.open"
 #define SL_CLOSE_NOTIFICATION "com.yxh41.slip.close"
+#define SL_SETTINGS_NOTIFICATION "com.yxh41.slip.settings"
 
 /// 诊断日志（同时落盘 + NSLog，便于真机抓）
 void SLLog(NSString *fmt, ...);
@@ -23,6 +24,16 @@ void SLRememberTarget(NSString *bundleId);
 NSArray<NSString *> *SLFavorites(void);
 BOOL SLToggleFavorite(NSString *bundleId);
 NSArray<NSDictionary *> *SLInstalledApps(void);
+
+/// v0.1.30（D2）：设置项键值存储（com.yxh41.slip.settings，纯文本 key=value）
+NSString *SLSettingString(NSString *key, NSString *fallback);
+BOOL SLSettingBool(NSString *key, BOOL fallback);
+void SLSetSettingString(NSString *key, NSString *value);
+void SLSetSettingBool(NSString *key, BOOL value);
+void SLResetSettings(void);
+
+/// 设置默认目标（同时写 target 与 last，角落上滑立即打开它）
+void SLSetDefaultTarget(NSString *bundleId);
 
 /// 场景逻辑画布尺寸：App 始终按整屏（竖屏 390x844）布局并渲染，
 /// 卡片只是等比缩放呈现面（v0.1.4：内容随小窗整体缩放，不再裁切错位）。

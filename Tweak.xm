@@ -8,6 +8,7 @@
 #import "SLConfig.h"
 #import "SLWindow.h"
 #import "SLSceneHost.h"
+#import "SLAppSettings.h"
 
 // SDK 里 SBHomeScreenViewController 只有前向声明，补继承以便编译期看到 view 属性。
 @interface SBHomeScreenViewController : UIViewController
@@ -100,7 +101,7 @@ static SLTriggerView *SLEnsureTriggerOnView(UIView *hostView) {
         %init;
         SLLog(@"Slip %s ctor (%s) target=%@", SL_VERSION, __DATE__, SLTargetBundleId());
 
-        int openToken = -1, closeToken = -1;
+        int openToken = -1, closeToken = -1, settingsToken = -1;
         notify_register_dispatch(SL_OPEN_NOTIFICATION, &openToken, dispatch_get_main_queue(), ^(int token) {
             SLLog(@"[notify] open");
             [[SLWindow shared] openWithBundleId:SLTargetBundleId()];
@@ -108,6 +109,10 @@ static SLTriggerView *SLEnsureTriggerOnView(UIView *hostView) {
         notify_register_dispatch(SL_CLOSE_NOTIFICATION, &closeToken, dispatch_get_main_queue(), ^(int token) {
             SLLog(@"[notify] close");
             [[SLWindow shared] close];
+        });
+        notify_register_dispatch(SL_SETTINGS_NOTIFICATION, &settingsToken, dispatch_get_main_queue(), ^(int token) {
+            SLLog(@"[notify] settings");
+            [[SLAppSettings shared] show];
         });
     }
 }

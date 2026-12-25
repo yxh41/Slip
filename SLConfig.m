@@ -164,6 +164,82 @@ NSArray<NSDictionary *> *SLInstalledApps(void) {
     return out;
 }
 
+#pragma mark - v0.1.30（D2）设置项存储
+
+/// 设置文件：纯文本 key=value，每行一项；缺省由各读取点的 fallback 决定。
+static NSMutableDictionary<NSString *, NSString *> *SLReadSettings(void) {
+    NSMutableDictionary<NSString *, NSString *> *out = [NSMutableDictionary dictionary];
+    NSError *err = nil;
+    NSString *raw = [NSString stringWithContentsOfFile:SLPrefsFile("com.yxh41.slip.settings")
+                                             encoding:NSUTF8StringEncoding error:&err];
+    if (err || raw.length == 0) return out;
+    NSCharacterSet *ws = [NSCharacterSet whitespaceCharacterSet];
+    for (NSString *line in [raw componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+        NSRange eq = [line rangeOfString:@"="];
+        if (eq.location == NSNotFound) continue;
+        NSString *k = [[line substringToIndex:eq.location] stringByTrimmingCharactersInSet:ws];
+        NSString *v = [[line substringFromIndex:eq.location + 1] stringByTrimmingCharactersInSet:ws];
+        if (k.length > 0 && v.length > 0) out[k] = v;
+    }
+    return out;
+}
+
+static void SLWriteSettings(NSDictionary<NSString *, NSString *> *dict) {
+    NSArray<NSString *> *keys = [[dict allKeys] sortedArrayUsingSelector:@selector(compare:)];
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    for (NSString *k in keys) [lines addObject:[NSString stringWithFormat:@"%@=%@", k, dict[k]]];
+    NSString *content = [lines componentsJoinedByString:@"\n"];
+    NSError *err = nil;
+    BOOL ok = [content writeToFile:SLPrefsFile("com.yxh41.slip.settings")
+                        atomically:YES encoding:NSUTF8StringEncoding error:&err];
+    if (err || !ok) SLLog(@"[config] 设置写入失败: %@", err.localizedDescription ?: @"unknown");
+}
+
+NSString *SLSettingString(NSString *key, NSString *fallback) {
+    if (key.length == 0) return fallback;
+    NSString *v = SLReadSettings()[key];
+    return v.length > 0 ? v : fallback;
+}
+
+BOOL SLSettingBool(NSString *key, BOOL fallback) {
+    if (key.length == 0) return fallback;
+    NSString *v = SLReadSettings()[key].lowercaseString;
+    if (v.length == 0) return fallback;
+    if ([v isEqualToString:@"1"] || [v isEqualToString:@"true"] || [v isEqualToString:@"yes"] ||
+        [v isEqualToString:@"on"]) return YES;
+    if ([v isEqualToString:@"0"] || [v isEqualToString:@"false"] || [v isEqualToString:@"no"] ||
+        [v isEqualToString:@"off"]) return NO;
+    return fallback;
+}
+
+void SLSetSettingString(NSString *key, NSString *value) {
+    if (key.length == 0 || value.length == 0) return;
+    NSMutableDictionary *dict = SLReadSettings();
+    dict[key] = value;
+    SLWriteSettings(dict);
+    SLLog(@"[config] 设置 %@=%@", key, value);
+}
+
+void SLSetSettingBool(NSString *key, BOOL value) {
+    SLSetSettingString(key, value ? @"1" : @"0");
+}
+
+void SLResetSettings(void) {
+    NSString *path = SLPrefsFile("com.yxh41.slip.settings");
+    if (access(path.UTF8String, F_OK) == 0) unlink(path.UTF8String);
+    SLLog(@"[config] 设置恢复默认");
+}
+
+void SLSetDefaultTarget(NSString *bundleId) {
+    if (!SLValidBundleId(bundleId)) return;
+    NSError *err = nil;
+    [bundleId writeToFile:SLPrefsFile("com.yxh41.slip.target")
+               atomically:YES encoding:NSUTF8StringEncoding error:&err];
+    if (err) SLLog(@"[config] 默认目标写入失败 %@: %@", bundleId, err.localizedDescription);
+    SLRememberTarget(bundleId);
+    SLLog(@"[config] 默认目标 ⇒ %@", bundleId);
+}
+
 static UIWindowScene *SLActiveWindowScene(void) {
     UIApplication *app = [UIApplication sharedApplication];
     UIWindowScene *fallback = nil;
