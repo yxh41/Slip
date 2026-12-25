@@ -9,6 +9,9 @@
 /// 双窗口统一入口：同目标已开 ⇒ 聚焦该窗口并恢复（细条/挂靠态拉回浮卡）；否则找空闲槽；
 /// 两槽都占 ⇒ 关最早打开的那个再开新目标。
 + (void)openOrFocusBundleId:(NSString *)bundleId;
+/// v0.1.36（P0-4）：下角上滑手势专用入口——0 窗开 target；1 窗命中聚焦/不命中开第二窗；
+/// 两窗已满时命中聚焦，不命中则只聚焦最近活跃窗（不踢窗、不换目标）。
++ (void)triggerOpenWithBundleId:(NSString *)bundleId;
 /// 关闭所有已开窗口（外部 close 通知用）。
 + (void)closeAllWindows;
 - (void)openWithBundleId:(NSString *)bundleId;

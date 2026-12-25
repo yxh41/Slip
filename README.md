@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.35）
+# 轻窗 Slip（PoC · v0.1.36）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -23,7 +23,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 - **设置页（v0.1.30 D2）**：选择器右上角「设置」或通知 `com.yxh41.slip.settings` 进入。
   默认目标选择、默认打开形态（居中浮卡/右下挂靠/左下挂靠）、自动吸附/下扫收起/点按切形态开关、
   收藏管理（取消收藏）、恢复默认设置；配置写 `com.yxh41.slip.settings`（`key=value` 文本）。
-- **双窗口（v0.1.35 D4）**：最多 2 个窗口同时托管 2 个 App（槽 0 窗口层级 1001、槽 1 为 1001.1，聚焦即置顶）。
+- **双窗口（v0.1.35 D4 / v0.1.36 P0 打磨）**：最多 2 个窗口同时托管 2 个 App（活跃窗层级 1001.2、非活跃 1001.0，触摸卡片即切活跃）；
   每个窗口一条独立会话（scene / layer stack / generation 全隔离），两条 scene 同时在多场景保护名单里；
   同目标再触发 ⇒ 聚焦已有窗口（细条恢复 / 挂靠拉回浮卡），新目标 ⇒ 占空闲槽，两槽都占 ⇒ 关最早开的再开；
   各窗口独立拖动/挂靠/收纳/缩放/关闭；外部 `com.yxh41.slip.close` 关闭全部窗口。
@@ -59,6 +59,27 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.36**：P0 九条（双窗口硬伤统一修）
+  - **P0-1 两窗不重叠 / 挂靠避让**：槽 1 浮卡开局与回浮卡位置相对槽 0 右下错开 `SLDualSpawnOffsetX=38 / SLDualSpawnOffsetY=52`（夹回屏内）；
+    两窗挂同一侧时槽 0 永远贴底、槽 1 叠到它上方一个卡高 + 8pt（`dockFrame:` 判 `peerOccupyingDockState:`）；
+    新增 `+relayoutDockedWindows`（幂等，动画 completion 里再调一次），任一窗挂靠/关闭后另一窗自动回位；
+    收纳条槽 1 下移 `SLStowBarSlotOffset=120pt`（96 高 + 命中外扩 12 互不重叠）。
+  - **P0-3 活跃窗置顶**：新增静态 `sSLActiveSlot` 与 `+refreshWindowLevels`——活跃槽 `StatusBar+1.2`、非活跃 `StatusBar+1.0`，
+    均在控制中心（1080）之下；`hitTest:` 认领本窗（卡片/把手/角落/细条）后 `dispatch_async` 调 `-activateWindowSlot`
+    切活跃 + 抬层级（不在事件派发中直接改 windowLevel）；关窗时活跃槽让给仍开着的另一窗或清空。
+  - **P0-4 下角上滑触发语义**：新增 `+triggerOpenWithBundleId:`——0 窗开新窗、1 窗目标命中则聚焦/恢复否则开第二窗、
+    2 窗目标命中聚焦、未命中**只聚焦当前活跃（否则最近）窗口，不再踢窗**；`+openOrFocusBundleId:` 保留给选择器/通知（仍会踢最早）。
+  - **P0-5 卡片大小按窗独立**：`SLConfig` 新增 `SLCardScaleForSlot(slot)` / `SLSetCardScaleForSlot(slot, scale)`（存 `cardScale0/cardScale1`，
+    0 = 跟随默认档位）；`effectiveCardScale` 顺序改为 `_scalePreview` > 本窗槽位比例 > 默认档位 `SLCardScale()`；
+    角落拉伸改存本窗；设置页改档位会清两窗独立比例统一跟随。
+  - **P0-7 关窗链与瞬态清理**：`closeHandingBack:` 开头立刻复位 `_resizeActive / _scalePreview / 两枚手柄按压态`；
+    completion 只给「仍可见且不在关闭中」的前 key 窗恢复 key（跳过正在关的 Slip 窗）；重置 `_gripsShown` + 手柄动画；
+    被踢位/关闭后由 `+relayoutDockedWindows` 解除另一窗的避让偏移。
+  - **P0-8 多场景保护槽位**：`SL_MAX_PROTECTED=4` 满槽时挤出最老场景并打日志 `[keeper] 保护槽位已满（上限 4）⇒ 挤出最老场景 …`。
+  - **P0-9 日志补齐槽位**：`hitTest 入口 / 形态 / 收纳 / 从细条恢复 / 拉伸开始·结束 / 双击胶囊 / 点按胶囊 / 上滑收起 / 吸附 /
+    松手自由停留 / 键盘弹出 / 内容缩放 / 已装入 sceneStack / 托管失败 / 把手位置 / 角落手柄 显隐 / 同目标再触发 / open`
+    等全部带 `槽=%ld`；新增 `多窗口 活跃切换`、`多窗口 触发聚焦 / 双窗已满 ⇒ 聚焦最近窗口 / 触发 开新目标`、`多窗口 挂靠避让` 日志。
+  - 判据升至 v0.1.36。
 - **v0.1.35**：D4 双窗口（多会话 + generation 隔离）
   - `SLSceneHost` 拆成「管理器 + `SLSceneSession` 会话」：原来单例里的 scene / layerManager / KVO / 主画面栈 / 键盘栈 /
     generation / 10s 超时 / LIVE 看门狗 / 前台保活 全部搬到会话实例里；管理器 `openSessionForBundleId:delegate:` /
@@ -400,7 +421,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 真机验证清单
 
-1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.35 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
+1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.36 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
 2. 主屏右下角上滑，日志应依次出现 `下角触摸落脚` → `下角上滑命中` →
    `open` → `launchApplicationWithIdentifier` → `命中 scene` → `[keeper] 保护 scene=…` →
    `settings foreground=1` →（冷启动 App 首批 layer 未到时会有一条 `暂无可渲染 layer，等 KVO/退避重试`，
@@ -458,3 +479,14 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
     两块小窗应同时显示各自画面且互不串台；再次上滑触发已开的目标 ⇒ `[window] 多窗口 聚焦已有窗口 槽=…` 并恢复该窗口；
     两窗都开着再选 App C ⇒ `[window] 多窗口 双窗口已满 ⇒ 关闭最早窗口 槽=… 腾位开 <C>`；
     关掉其中一个不应影响另一个（`[keeper] 解除保护 …（剩 1）`）；`notifyutil -p com.yxh41.slip.close` 关全部。
+12. **P0 九条（v0.1.36）**：
+    - 开 App A（`槽=0`）再开 App B（`槽=1`）：两张浮卡不应完全叠死（B 相对居中向右下偏 38×52）；把两窗都拖到右下挂靠 ⇒
+      日志 `[window] 多窗口 挂靠避让 槽=1 ⇒ 挪到 (…,…)`，A 贴底、B 在 A 正上方一个卡高 + 8pt；关掉 B ⇒ A 回到底部（避让解除）。
+    - 点 A 卡片 ⇒ `[window] 多窗口 活跃切换 槽=0`，A 压在 B 上；再点 B ⇒ `槽=1` 反过来（层级 1001.2 vs 1001.0，低于控制中心）。
+    - 两窗都开着（A、B），下角上滑目标为 C（未开）⇒ 应出现 `[window] 多窗口 触发 双窗已满 ⇒ 聚焦最近窗口 槽=…`，**两窗都还在**（不踢窗）；
+      上滑目标为已开的 A ⇒ `[window] 多窗口 触发聚焦 槽=0 目标=<A>` 并恢复该窗口；只开 1 窗时上滑未开目标 ⇒ `触发 开新目标 …（已开=1）` 开第二窗。
+    - 分别拉 A / B 的角落手柄缩放 ⇒ 各存各的 `cardScale0 / cardScale1`（日志 `拉伸结束 … 槽=…`、`open … 卡片缩放 …%（设置 cardScale 槽=…）`），
+      互不影响；随后在设置页改「窗口大小」档位 ⇒ 两窗都跟随新档位。
+    - 收纳态：A 收进右侧细条，B 再收纳 ⇒ 两条细条上下错开（槽 1 下移 120pt）不重叠。
+    - 关窗 / 被踢位：`[window] close 槽=…` 后另一窗仍在且层级回到活跃/非活跃正确档；再次开窗不会残留上一次的拉伸/按压态。
+    - 最多 4 条 scene 保护：连开超过 4 个目标（后续会被踢位）若出现 `[keeper] 保护槽位已满（上限 4）⇒ 挤出最老场景 …` 属正常兜底。

@@ -253,11 +253,39 @@ CGFloat SLCardScale(void) {
     return s;
 }
 
+/// v0.1.36（P0-5）：双窗口各自比例键（cardScale0 / cardScale1）；未设置为 "0"。
+static NSString *SLSlotScaleKey(NSInteger slot) {
+    return [NSString stringWithFormat:@"cardScale%ld", (long)(slot == 1 ? 1 : 0)];
+}
+
+CGFloat SLCardScaleForSlot(NSInteger slot) {
+    NSString *raw = SLSettingString(SLSlotScaleKey(slot), @"0");
+    CGFloat s = [raw doubleValue];
+    if (s <= 0.0) return 0.0;   // 未单独设置 ⇒ 跟随默认档位
+    if (s < SLCardScaleMin) s = SLCardScaleMin;
+    if (s > SLCardScaleMax) s = SLCardScaleMax;
+    return s;
+}
+
+void SLSetCardScaleForSlot(NSInteger slot, CGFloat scale) {
+    NSString *key = SLSlotScaleKey(slot);
+    if (scale <= 0.0) {
+        SLSetSettingString(key, @"0");   // 清独立比例 ⇒ 回默认档位
+        return;
+    }
+    if (scale < SLCardScaleMin) scale = SLCardScaleMin;
+    if (scale > SLCardScaleMax) scale = SLCardScaleMax;
+    SLSetSettingString(key, [NSString stringWithFormat:@"%.3f", scale]);
+}
+
 void SLSetCardScale(CGFloat scale) {
     if (scale <= 0.0) scale = 1.0;
     if (scale < SLCardScaleMin) scale = SLCardScaleMin;
     if (scale > SLCardScaleMax) scale = SLCardScaleMax;
     SLSetSettingString(@"cardScale", [NSString stringWithFormat:@"%.3f", scale]);
+    // v0.1.36（P0-5）：改默认档位时清掉两窗独立比例，双窗统一跟随新档位
+    SLSetCardScaleForSlot(0, 0.0);
+    SLSetCardScaleForSlot(1, 0.0);
 }
 
 static UIWindowScene *SLActiveWindowScene(void) {
@@ -418,6 +446,7 @@ void SLProtectScene(id scene) {
     id handle = nil;
     id ident = nil;
     NSUInteger slot = 0;
+    id evicted = nil;
     pthread_mutex_lock(&sSLProtectLock);
     SLEnsureProtectSlots();
     // 同一场景重复保护（看门狗兜底）时保留已记录值，不覆盖成 nil。
@@ -440,10 +469,13 @@ void SLProtectScene(id scene) {
         slot = idx;
     } else {
         if (sSLProtectedScenes.count >= SL_MAX_PROTECTED) {
+            // v0.1.36（P0-8）：挤槽留痕，避免静默丢保护
+            id oldScene = sSLProtectedScenes[0];
             [sSLProtectedScenes removeObjectAtIndex:0];
             [sSLProtectedSceneHandles removeObjectAtIndex:0];
             [sSLProtectedSceneIdents removeObjectAtIndex:0];
             [sSLProtectedVetoCounts removeObjectAtIndex:0];
+            evicted = oldScene;
         }
         [sSLProtectedScenes addObject:scene];
         [sSLProtectedSceneHandles addObject:handle ?: (id)[NSNull null]];
@@ -452,6 +484,7 @@ void SLProtectScene(id scene) {
         slot = sSLProtectedScenes.count - 1;
     }
     pthread_mutex_unlock(&sSLProtectLock);
+    if (evicted) SLLog(@"[keeper] 保护槽位已满（上限 %d）⇒ 挤出最老场景 %@", SL_MAX_PROTECTED, SLSceneBrief(evicted));
     SLLog(@"[keeper] 保护 scene=%@ handle=%@ 槽=%lu/%d", SLSceneBrief(scene),
           handle ? NSStringFromClass([handle class]) : @"无", (unsigned long)slot + 1, SL_MAX_PROTECTED);
 }

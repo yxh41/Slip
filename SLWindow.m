@@ -38,6 +38,23 @@ static const CGFloat SLStowBarWidth = 8.0;
 static const CGFloat SLStowBarHeight = 96.0;
 // v0.1.35（D4 双窗口）：同时最多 2 个窗口实例（槽 0 / 槽 1），各自 holds 一条 SLSceneSession 会话。
 static const NSInteger SLMaxWindows = 2;
+// v0.1.36（P0 打磨）：双窗错位（槽 1 浮卡向右/下错开，露出两窗把手与边缘）、收纳细条错位、聚焦层级。
+static const CGFloat SLDualSpawnOffsetX = 38.0;
+static const CGFloat SLDualSpawnOffsetY = 52.0;
+static const CGFloat SLStowBarSlotOffset = 120.0;   // 槽 1 收纳条下移 120pt（96 高 + 命中外扩 12 互不重叠）
+static const CGFloat SLWindowLevelActive = 1.2;      // 活跃窗：StatusBar + 1.2
+static const CGFloat SLWindowLevelIdle = 1.0;        // 非活跃窗：StatusBar + 1.0（均低于控制中心 1080）
+
+// v0.1.36（P0-3）：当前活跃槽（最近打开 / 被触摸 / 被聚焦的窗）。
+static NSInteger sSLActiveSlot = -1;
+
+@class SLWindow;
+@interface SLWindow (SLP0Private)
++ (void)refreshWindowLevels;
++ (SLWindow *)peerOccupyingDockState:(SLWindowState)state excluding:(SLWindow *)excl;
++ (void)focusWindow:(SLWindow *)w restoreBundle:(NSString *)bundleId;
++ (void)relayoutDockedWindows;
+@end
 
 #pragma mark - 卡片（整屏画布等比缩放呈现面）
 
@@ -376,6 +393,12 @@ static NSString *SLWindowStateName(SLWindowState st) {
     }
 }
 
+/// 判定两个矩形是否基本重合（transform 换算有亚像素误差，用容差避免 relayout 反复动画）。
+static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
+    return fabs(a.origin.x - b.origin.x) < 1.5 && fabs(a.origin.y - b.origin.y) < 1.5 &&
+           fabs(a.size.width - b.size.width) < 1.5 && fabs(a.size.height - b.size.height) < 1.5;
+}
+
 @implementation SLWindow {
     SLCardView *_card;
     SLGrabberView *_chrome;
@@ -448,8 +471,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
         SLWindow *w = [self windowForSlot:i];
         if (w->_open && !w->_closing && [w->_bundleId isEqualToString:bundleId]) {
             SLLog(@"[window] 多窗口 聚焦已有窗口 槽=%ld 目标=%@", (long)i, bundleId);
-            [w makeKeyAndVisible];
-            [w openWithBundleId:bundleId];
+            [self focusWindow:w restoreBundle:bundleId];
             return;
         }
     }
@@ -471,6 +493,76 @@ static NSString *SLWindowStateName(SLWindowState st) {
     }
     SLLog(@"[window] 多窗口 打开 槽=%ld 目标=%@", (long)slot, bundleId);
     [target openWithBundleId:bundleId];
+}
+
+/// v0.1.36（P0-3）：按活跃槽刷两窗层级（活跃 1001.2 > 非活跃 1001.0；选择器/设置页 1002 仍在上面）。
++ (void)refreshWindowLevels {
+    for (NSInteger i = 0; i < SLMaxWindows; i++) {
+        SLWindow *w = [self windowForSlot:i];
+        w.windowLevel = UIWindowLevelStatusBar + ((i == sSLActiveSlot) ? SLWindowLevelActive : SLWindowLevelIdle);
+    }
+}
+
+/// v0.1.36（P0-1）：另一窗是否正占着同一挂靠侧（避免两卡挂靠完全重合）。
++ (SLWindow *)peerOccupyingDockState:(SLWindowState)state excluding:(SLWindow *)excl {
+    for (NSInteger i = 0; i < SLMaxWindows; i++) {
+        SLWindow *w = [self windowForSlot:i];
+        if (w == excl) continue;
+        if (w->_open && !w->_closing && w->_state == state) return w;
+    }
+    return nil;
+}
+
+/// v0.1.36（P0-3/P0-4）：聚焦某窗——置活跃 + 置顶；restoreBundle 非空时走「同目标再触发」恢复（细条/挂靠→浮卡）。
++ (void)focusWindow:(SLWindow *)w restoreBundle:(NSString *)bundleId {
+    if (!w) return;
+    [w activateWindowSlot];
+    [w makeKeyAndVisible];
+    if (bundleId.length > 0) [w openWithBundleId:bundleId];
+}
+
+/// v0.1.36（P0-1）：重排挂靠避让——两窗挂同侧时把槽 1 挪到槽 0 上方；槽 0 关掉后槽 1 回到底部。
+/// 幂等：目标 frame 与当前几乎一致就跳过，靠 completion 再调一次也不会递归。
++ (void)relayoutDockedWindows {
+    for (NSInteger i = 0; i < SLMaxWindows; i++) {
+        SLWindow *w = [self windowForSlot:i];
+        if (!w->_open || w->_closing) continue;
+        if (w->_state != SLWindowStateDockedLeft && w->_state != SLWindowStateDockedRight) continue;
+        CGRect want = [w dockFrame:w->_state];
+        if (CGRectGetWidth(want) < 1.0) continue;
+        if (SLFramesNearlyEqual(want, [w visualCardFrame])) continue;
+        SLLog(@"[window] 多窗口 挂靠避让 槽=%ld ⇒ 挪到 (%.0f,%.0f)", (long)i, want.origin.x, want.origin.y);
+        [w animateCardToFrame:want state:w->_state];
+    }
+}
+
+/// v0.1.36（P0-4）：下角上滑手势的触发语义。
+/// 0 窗 ⇒ 开 target；1 窗 ⇒ target 在窗内聚焦/恢复，否则开第二窗；2 窗 ⇒ 命中聚焦，未命中只聚焦最近活跃窗。
++ (void)triggerOpenWithBundleId:(NSString *)bundleId {
+    if (bundleId.length == 0) return;
+    NSInteger openCount = 0;
+    SLWindow *hit = nil, *recent = nil, *active = nil;
+    for (NSInteger i = 0; i < SLMaxWindows; i++) {
+        SLWindow *w = [self windowForSlot:i];
+        if (!w->_open || w->_closing) continue;
+        openCount++;
+        if ([w->_bundleId isEqualToString:bundleId]) hit = w;
+        if (!recent || w->_openStamp > recent->_openStamp) recent = w;
+        if (i == sSLActiveSlot) active = w;
+    }
+    if (hit) {
+        SLLog(@"[window] 多窗口 触发聚焦 槽=%ld 目标=%@", (long)hit->_slot, bundleId);
+        [self focusWindow:hit restoreBundle:bundleId];
+        return;
+    }
+    if (openCount >= SLMaxWindows) {
+        SLWindow *pick = active ?: recent;
+        SLLog(@"[window] 多窗口 触发 双窗已满 ⇒ 聚焦最近窗口 槽=%ld（目标=%@）", (long)pick->_slot, bundleId);
+        [self focusWindow:pick restoreBundle:nil];
+        return;
+    }
+    SLLog(@"[window] 多窗口 触发 开新目标 %@（已开=%ld）", bundleId, (long)openCount);
+    [self openOrFocusBundleId:bundleId];
 }
 
 + (void)closeAllWindows {
@@ -501,7 +593,8 @@ static NSString *SLWindowStateName(SLWindowState st) {
         // v0.1.26：降到状态栏上方 1 点（1001），低于控制中心 SBControlCenterWindow=1080，避免挡住快捷面板
         // v0.1.35 D4：槽 1 比槽 0 高 0.1，聚焦时 makeKeyAndVisible 即压到上面；两张卡外仍全穿透。
         _slot = slot;
-        self.windowLevel = UIWindowLevelStatusBar + 1.0 + 0.1 * (CGFloat)slot;
+        // v0.1.36（P0-3）：初始都按非活跃 1001.0，激活时由 refreshWindowLevels 抬到 1001.2
+        self.windowLevel = UIWindowLevelStatusBar + SLWindowLevelIdle;
         self.backgroundColor = [UIColor clearColor];
         self.hidden = YES;
         self.userInteractionEnabled = YES;
@@ -613,12 +706,11 @@ static NSString *SLWindowStateName(SLWindowState st) {
     return CGRectInset([self handleHostFrameForCardFrame:cf], -SLHandleHitPad, -SLHandleHitPad);
 }
 
-/// D1：右侧收纳细条，贴边居中（8x96）。
+/// D1：右侧收纳细条，贴边居中（8x96）；v0.1.36（P0-2）槽 1 下移 120pt，两窗同时收纳时两条完全分开。
 - (CGRect)stowBarFrame {
     CGSize s = self.bounds.size;
-    return CGRectMake(round(s.width - SLStowBarWidth - 2.0),
-                      round((s.height - SLStowBarHeight) / 2.0),
-                      SLStowBarWidth, SLStowBarHeight);
+    CGFloat y = round((s.height - SLStowBarHeight) / 2.0) + (_slot == 1 ? SLStowBarSlotOffset : 0.0);
+    return CGRectMake(round(s.width - SLStowBarWidth - 2.0), y, SLStowBarWidth, SLStowBarHeight);
 }
 
 - (CGRect)stowBarHitFrame {
@@ -645,7 +737,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
         _chrome.frame = [self handleHostFrameForCardFrame:cf];
         if (below != _handleAtBottom) {
             _handleAtBottom = below;
-            SLLog(@"[window] 把手位置 ⇒ %@", below ? @"卡片底部（贴顶自动翻转）" : @"卡片上方");
+            SLLog(@"[window] 把手位置 ⇒ %@ 槽=%ld", below ? @"卡片底部（贴顶自动翻转）" : @"卡片上方", (long)_slot);
         }
     }
     // v0.1.34：角落手柄显隐统一在这里管——挂靠/收纳隐藏，回到浮卡时重新出现并 Q 弹一下
@@ -660,7 +752,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
             _gripsShown = YES;
             [_cornerGripR popScale];
             [_cornerGripL popScale];
-            SLLog(@"[window] 角落手柄 显示（浮卡）");
+            SLLog(@"[window] 角落手柄 显示（浮卡） 槽=%ld", (long)_slot);
         }
     } else {
         _cornerGripR.frame = CGRectZero;
@@ -671,7 +763,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
             _gripsShown = NO;
             [_cornerGripR resetAnimation];
             [_cornerGripL resetAnimation];
-            if (_open && !_closing) SLLog(@"[window] 角落手柄 隐藏（%@）", SLWindowStateName(_state));
+            if (_open && !_closing) SLLog(@"[window] 角落手柄 隐藏（%@） 槽=%ld", SLWindowStateName(_state), (long)_slot);
         }
     }
 }
@@ -696,11 +788,18 @@ static NSString *SLWindowStateName(SLWindowState st) {
     BOOL inStow = stowed && CGRectContainsPoint([self stowBarHitFrame], local);
     if (_entryLogCount < 20) {
         _entryLogCount++;
-        SLLog(@"[window] hitTest 入口 于=%@ raw=(%.0f,%.0f) p=(%.0f,%.0f) card=(%.0f,%.0f;%.0fx%.0f) hit=%@ state=%ld",
+        SLLog(@"[window] hitTest 入口 于=%@ raw=(%.0f,%.0f) p=(%.0f,%.0f) card=(%.0f,%.0f;%.0fx%.0f) hit=%@ state=%ld 槽=%ld",
               inStow ? @"细条" : (inCorner ? @"角落" : (inTop ? @"顶部" : (inCard ? @"卡片" : @"外"))),
               point.x, point.y, local.x, local.y,
               CGRectGetMinX(card), CGRectGetMinY(card), card.size.width, card.size.height,
-              superHit ? NSStringFromClass([superHit class]) : @"nil", (long)_state);
+              superHit ? NSStringFromClass([superHit class]) : @"nil", (long)_state, (long)_slot);
+    }
+    // v0.1.36（P0-3）：触摸落在本窗认领区（卡片/把手/角落/细条）⇒ 下一轮 runloop 把本窗置活跃并抬层级，
+    // 不在此处直接改 windowLevel，避免事件派发中被系统重排。
+    BOOL claimed = stowed ? inStow : (inCard || inTop || inCorner);
+    if (claimed && sSLActiveSlot != _slot) {
+        __weak SLWindow *weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf activateWindowSlot]; });
     }
     if (stowed) return inStow ? self.rootViewController.view : nil;
     if (!inCard && !inTop && !inCorner) return nil;
@@ -722,8 +821,11 @@ static NSString *SLWindowStateName(SLWindowState st) {
 #pragma mark - 尺寸
 
 /// v0.1.31（D3）：当前生效的缩放比例（拉伸预览优先，否则读设置 cardScale）。
+/// v0.1.36（P0-5）：本窗独立比例（cardScale0/cardScale1）优先，没有则跟随默认档位 cardScale。
 - (CGFloat)effectiveCardScale {
-    return _scalePreview > 0.0 ? _scalePreview : SLCardScale();
+    if (_scalePreview > 0.0) return _scalePreview;
+    CGFloat slotScale = SLCardScaleForSlot(_slot);
+    return slotScale > 0.0 ? slotScale : SLCardScale();
 }
 
 /// 浮卡按缩放比例等比后的尺寸（卡片逻辑 bounds 恒为基准浮卡尺寸，只改 transform）。
@@ -733,11 +835,22 @@ static NSString *SLWindowStateName(SLWindowState st) {
     return CGSizeMake(round(base.width * s), round(base.height * s));
 }
 
+/// v0.1.36（P0-1）：槽 1 的开局/回浮卡位置相对居中向右下错开，避免与槽 0 完全叠死。
+- (CGPoint)slotSpawnOffset {
+    return _slot == 1 ? CGPointMake(SLDualSpawnOffsetX, SLDualSpawnOffsetY) : CGPointZero;
+}
+
 - (CGRect)floatFrame {
     CGSize s = self.bounds.size;
     CGSize f = [self scaledFloatSize];
-    return CGRectMake(round((s.width - f.width) / 2.0), round((s.height - f.height) / 2.0),
-                      f.width, f.height);
+    CGPoint off = [self slotSpawnOffset];
+    CGFloat x = round((s.width - f.width) / 2.0 + off.x);
+    CGFloat y = round((s.height - f.height) / 2.0 + off.y);
+    CGFloat maxX = MAX(0.0, s.width - f.width);
+    CGFloat maxY = MAX(0.0, s.height - f.height);
+    x = MAX(0.0, MIN(maxX, x));
+    y = MAX(0.0, MIN(maxY, y));
+    return CGRectMake(x, y, f.width, f.height);
 }
 
 /// v0.1.23：以当前中心摆放浮卡尺寸并夹回屏内，松手不再强制弹回屏幕正中。
@@ -759,7 +872,14 @@ static NSString *SLWindowStateName(SLWindowState st) {
     CGFloat margin = 10.0;
     CGFloat bottom = s.height - 34.0;   // Home 条上方
     CGFloat x = (side == SLWindowStateDockedLeft) ? margin : (s.width - w - margin);
-    return CGRectMake(x, bottom - h, w, h);
+    CGFloat y = bottom - h;
+    // v0.1.36（P0-1）：两窗挂同侧时槽 0 永远贴底、槽 1 叠到它上方一个卡高 + 8pt（确定性避让，不互踢）
+    SLWindow *peer = [SLWindow peerOccupyingDockState:side excluding:self];
+    if (peer && _slot == 1) {
+        y -= (h + 8.0);
+        if (y < 8.0) y = 8.0;
+    }
+    return CGRectMake(x, round(y), w, h);
 }
 
 /// 把卡片摆到目标视觉矩形：卡片逻辑 bounds 不变，只改 center + 等比 transform（内容随之缩放）。
@@ -773,20 +893,29 @@ static NSString *SLWindowStateName(SLWindowState st) {
 
 #pragma mark - 开关
 
+/// v0.1.36（P0-3）：把本窗置为活跃窗（层级 1001.2，另一窗回 1001.0）。
+- (void)activateWindowSlot {
+    if (sSLActiveSlot == _slot) return;
+    sSLActiveSlot = _slot;
+    [SLWindow refreshWindowLevels];
+    SLLog(@"[window] 多窗口 活跃切换 槽=%ld", (long)_slot);
+}
+
 - (void)openWithBundleId:(NSString *)bundleId {
     if (bundleId.length == 0) return;
     if (_open && !_closing && [_bundleId isEqualToString:bundleId]) {
         // 同一目标已开着时不再无声返回——收纳态恢复，挂靠态拉回居中浮卡，给出明确反馈。
         _autoDockPending = NO;
         _autoDockSeq++;
+        [self activateWindowSlot];
         if (_state == SLWindowStateStowed) {
             [self unstow];
-            SLLog(@"[window] 同目标再触发 ⇒ 从细条恢复 %@", bundleId);
+            SLLog(@"[window] 同目标再触发 ⇒ 从细条恢复 %@ 槽=%ld", bundleId, (long)_slot);
         } else if (_state != SLWindowStateFloat) {
             [self animateCardToFrame:[self floatFrame] state:SLWindowStateFloat];
-            SLLog(@"[window] 同目标再触发 ⇒ 浮卡居中 %@", bundleId);
+            SLLog(@"[window] 同目标再触发 ⇒ 浮卡居中 %@ 槽=%ld", bundleId, (long)_slot);
         } else {
-            SLLog(@"[window] 同目标再触发（已在浮卡）%@", bundleId);
+            SLLog(@"[window] 同目标再触发（已在浮卡）%@ 槽=%ld", bundleId, (long)_slot);
         }
         return;
     }
@@ -817,6 +946,10 @@ static NSString *SLWindowStateName(SLWindowState st) {
     // v0.1.32（D3）：清掉上一次拉伸残留，开窗尺寸按设置 cardScale 生效
     _scalePreview = 0.0;
     _resizeActive = NO;
+    // v0.1.36（P0-7）：被踢位/复用时重放角落手柄出现弹性
+    _gripsShown = NO;
+    [_cornerGripR resetAnimation];
+    [_cornerGripL resetAnimation];
     // v0.1.18：每次开窗重置触摸诊断计数，避免只打一次、后续失灵时无日志可查
     _entryLogCount = 0;
     _hitLogCount = 0;
@@ -834,6 +967,8 @@ static NSString *SLWindowStateName(SLWindowState st) {
     UIWindow *prev = self.isKeyWindow ? nil : (self.windowScene.keyWindow ?: [UIApplication sharedApplication].keyWindow);
     _previousKeyWindow = (prev && prev != self) ? prev : nil;
     [self makeKeyAndVisible];
+    // v0.1.36（P0-3）：新开的窗成为活跃窗（抬高到 1001.2，旧窗回 1001.0）
+    [self activateWindowSlot];
     self.alpha = 0.0;
     CGFloat openScale = _card.bounds.size.width > 0 ? f.size.width / _card.bounds.size.width : 1.0;
     _card.center = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f));
@@ -850,12 +985,12 @@ static NSString *SLWindowStateName(SLWindowState st) {
 
     // v0.1.5：自动吸附不再从 open 起算 0.45s（冷启动首批 layer 要约 4s，旧版会把黑卡先吸到右下角）。
     // 改为首个内容帧发布后，再展示 0.45s 浮卡并吸附右下角，见 scheduleAutoDockIfPending。
-    SLLog(@"[window] open bundle=%@ 浮卡=%.0fx%.0f 画布=%.0fx%.0f level=%.0f 前key=%@ 槽=%ld",
+    SLLog(@"[window] open bundle=%@ 浮卡=%.0fx%.0f 画布=%.0fx%.0f level=%.0f 前key=%@ 槽=%ld 回浮卡偏移=(%.0f,%.0f)",
           bundleId, f.size.width, f.size.height, SLSceneCanvasSize().width, SLSceneCanvasSize().height,
           self.windowLevel, _previousKeyWindow ? NSStringFromClass([_previousKeyWindow class]) : @"无",
-          (long)_slot);
+          (long)_slot, [self slotSpawnOffset].x, [self slotSpawnOffset].y);
     SLLog(@"[window] 开局形态 %@（设置 openMode=%@）", SLWindowStateName(startState), openMode);
-    SLLog(@"[window] 卡片缩放 %.0f%%（设置 cardScale）", [self effectiveCardScale] * 100.0);
+    SLLog(@"[window] 卡片缩放 %.0f%%（设置 cardScale 槽=%ld）", [self effectiveCardScale] * 100.0, (long)_slot);
     SLLog(@"[window] 卡外把手 %.0fx%.0f 距卡片=%.0fpt 无胶囊底 贴顶自动翻到底部", SLHandleLineWidth, SLHandleLineHeight, SLHandleGap);
     SLLog(@"[window] 卡外把手 拖动/点按/双击关闭/上滑收起/下扫收纳");
     SLLog(@"[window] 角落拉伸手柄 左右下角各一 卡外圆弧 r=%.0f 线粗%.1f 间隙%.0f 命中%.0fx%.0f（仅浮卡显示，挂靠/收纳隐藏，拖角等比缩放 60%%~135%%）",
@@ -869,7 +1004,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
     _autoDockPending = NO;
     // v0.1.30 D2：自动吸附可在设置页关闭 ⇒ 开窗后停留在居中浮卡
     if (!SLSettingBool(@"autoDock", YES)) {
-        SLLog(@"[window] 自动吸附已关 ⇒ 停留浮卡");
+        SLLog(@"[window] 自动吸附已关 ⇒ 停留浮卡 槽=%ld", (long)_slot);
         return;
     }
     NSUInteger seq = ++_autoDockSeq;
@@ -877,7 +1012,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
                    dispatch_get_main_queue(), ^{
         if (seq != _autoDockSeq || !_open || _closing || _state != SLWindowStateFloat) return;
         [self animateCardToFrame:[self dockFrame:SLWindowStateDockedRight] state:SLWindowStateDockedRight];
-        SLLog(@"[window] 自动吸附 右下角（内容就绪 0.45s）");
+        SLLog(@"[window] 自动吸附 右下角（内容就绪 0.45s） 槽=%ld", (long)_slot);
     });
 }
 
@@ -892,6 +1027,11 @@ static NSString *SLWindowStateName(SLWindowState st) {
     _singleTapSeq++;
     _autoDockPending = NO;
     _autoDockSeq++;
+    // v0.1.36（P0-7）：被踢位/关闭时立刻复位瞬态手势，避免残留拉伸/按压动画带进新开窗口
+    _resizeActive = NO;
+    _scalePreview = 0.0;
+    [_cornerGripR setPressed:NO];
+    [_cornerGripL setPressed:NO];
     NSString *closingBundle = [_bundleId copy];
     NSString *handBackBundle = handBack ? closingBundle : nil;
     SLLog(@"[window] close 槽=%ld 目标=%@", (long)_slot, closingBundle ?: @"nil");
@@ -914,7 +1054,20 @@ static NSString *SLWindowStateName(SLWindowState st) {
         self.hidden = YES;
         UIWindow *prev = self->_previousKeyWindow;
         self->_previousKeyWindow = nil;
-        if (prev && prev != self) [prev makeKeyWindow];
+        // v0.1.36（P0-7）：只恢复仍可见且不在关闭中的窗口（另一 Slip 窗正在关就跳过，交给活跃槽逻辑）
+        BOOL prevUsable = prev && prev != self && !prev.hidden;
+        if (prevUsable && [prev isKindOfClass:[SLWindow class]] && ((SLWindow *)prev)->_closing) prevUsable = NO;
+        if (prevUsable) [prev makeKeyWindow];
+        // v0.1.36（P0-3）：关的是活跃窗 ⇒ 活跃槽让给仍开着的另一窗（没有则清空），并刷新两窗层级
+        if (sSLActiveSlot == self->_slot) {
+            sSLActiveSlot = -1;
+            for (NSInteger i = 0; i < SLMaxWindows; i++) {
+                if (i == self->_slot) continue;
+                SLWindow *w = [SLWindow windowForSlot:i];
+                if (w->_open && !w->_closing) { sSLActiveSlot = i; break; }
+            }
+        }
+        [SLWindow refreshWindowLevels];
         self->_card.transform = CGAffineTransformIdentity;
         self->_card.hidden = NO;
         self->_chrome.hidden = NO;
@@ -924,6 +1077,9 @@ static NSString *SLWindowStateName(SLWindowState st) {
         self->_state = SLWindowStateFloat;
         self->_scalePreview = 0.0;
         self->_resizeActive = NO;
+        self->_gripsShown = NO;
+        [self->_cornerGripR resetAnimation];
+        [self->_cornerGripL resetAnimation];
         [self syncChromeFrame];
         for (UIView *v in self->_card.sceneContainer.subviews) [v removeFromSuperview];
         self->_mountedSceneStack = nil;
@@ -933,6 +1089,8 @@ static NSString *SLWindowStateName(SLWindowState st) {
             SLLog(@"[window] 交还全屏 %@", handBackBundle);
             SLBringBundleToForeground(handBackBundle);
         }
+        // v0.1.36（P0-1/P0-7）：本窗关了 ⇒ 另一窗若还挂着同侧，回到底部（避让解除）
+        [SLWindow relayoutDockedWindows];
     }];
 }
 
@@ -950,10 +1108,12 @@ static NSString *SLWindowStateName(SLWindowState st) {
         [self syncChromeFrame];
     } completion:^(BOOL finished) {
         if (changed) {
-            SLLog(@"[window] 形态 %@ 可视=%.0fx%.0f 内容比例=%.3f",
+            SLLog(@"[window] 形态 %@ 可视=%.0fx%.0f 内容比例=%.3f 槽=%ld",
                   SLWindowStateName(state), frame.size.width, frame.size.height,
-                  frame.size.width / MAX(1.0, SLSceneCanvasSize().width));
+                  frame.size.width / MAX(1.0, SLSceneCanvasSize().width), (long)_slot);
         }
+        // v0.1.36（P0-1）：形态落位后按双窗挂靠避让再排一次（幂等）
+        [SLWindow relayoutDockedWindows];
     }];
 }
 
@@ -973,7 +1133,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
     _cornerGripL.hidden = YES;
     _stowBar.hidden = NO;
     [self syncChromeFrame];
-    SLLog(@"[window] 收纳 ⇒ 右侧细条 保留会话（原形态=%@）", SLWindowStateName(_stowedPrevState));
+    SLLog(@"[window] 收纳 ⇒ 右侧细条 保留会话（原形态=%@） 槽=%ld", SLWindowStateName(_stowedPrevState), (long)_slot);
 }
 
 /// 点按右侧细条（或同目标再触发）⇒ 恢复收纳前形态。
@@ -990,7 +1150,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
     CGRect f = (prev == SLWindowStateFloat) ? [self floatFrame] : [self dockFrame:prev];
     [self applyCardVisualFrame:f];
     [self animateCardToFrame:f state:prev];
-    SLLog(@"[window] 从细条恢复 ⇒ %@", SLWindowStateName(prev));
+    SLLog(@"[window] 从细条恢复 ⇒ %@ 槽=%ld", SLWindowStateName(prev), (long)_slot);
 }
 
 #pragma mark - 角落拉伸缩放（v0.1.32：替换双指捏合）
@@ -1053,8 +1213,8 @@ static NSString *SLWindowStateName(SLWindowState st) {
                              !CGRectContainsPoint([self cornerHitFrameForCardFrame:_resizeStartFrame right:NO], p);
         // v0.1.34：抓住的那个圆弧鼓起一点（Q 弹反馈）
         [(_resizeRightCorner ? _cornerGripR : _cornerGripL) setPressed:YES];
-        SLLog(@"[window] 拉伸开始 %@角 缩放=%.0f%%", _resizeRightCorner ? @"右下" : @"左下",
-              _resizeStartScale * 100.0);
+        SLLog(@"[window] 拉伸开始 %@角 缩放=%.0f%% 槽=%ld", _resizeRightCorner ? @"右下" : @"左下",
+              _resizeStartScale * 100.0, (long)_slot);
         return;
     }
     if (pan.state == UIGestureRecognizerStateChanged) {
@@ -1079,7 +1239,8 @@ static NSString *SLWindowStateName(SLWindowState st) {
     CGFloat finalScale = cancelled ? _resizeStartScale
                               : (_scalePreview > 0.0 ? _scalePreview : _resizeStartScale);
     _scalePreview = 0.0;
-    if (!cancelled) SLSetCardScale(finalScale);
+    // v0.1.36（P0-5）：拉伸只改本窗独立比例（存 cardScale0/cardScale1），不再写全局默认档位
+    if (!cancelled) SLSetCardScaleForSlot(_slot, finalScale);
     [_cornerGripR setPressed:NO];
     [_cornerGripL setPressed:NO];
     BOOL docked = (_state == SLWindowStateDockedLeft || _state == SLWindowStateDockedRight);
@@ -1088,7 +1249,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
     } else {
         [self animateCardToFrame:[self floatFrameAtCenter:_card.center] state:SLWindowStateFloat];
     }
-    SLLog(@"[window] 拉伸结束 缩放=%.0f%%%@", finalScale * 100.0, cancelled ? @"（取消）" : @"");
+    SLLog(@"[window] 拉伸结束 缩放=%.0f%%%@ 槽=%ld", finalScale * 100.0, cancelled ? @"（取消）" : @"", (long)_slot);
 }
 
 /// v0.1.18：pan/tap 挂在 rootViewController.view 上，这里按坐标把非把手区触摸全部放行给托管 App。
@@ -1141,7 +1302,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
     _lastTopTapTime = isDouble ? 0.0 : now;
     if (isDouble) {
         _singleTapSeq++;
-        SLLog(@"[window] 双击胶囊 ⇒ 关闭");
+        SLLog(@"[window] 双击胶囊 ⇒ 关闭 槽=%ld", (long)_slot);
         [self close];
         return;
     }
@@ -1158,17 +1319,17 @@ static NSString *SLWindowStateName(SLWindowState st) {
 - (void)performSingleTapToggle {
     // v0.1.30 D2：点按把手切形态可在设置页关闭（双击关闭与拖动不受影响）
     if (!SLSettingBool(@"tapToggle", YES)) {
-        SLLog(@"[window] 点按切形态已关 ⇒ 忽略");
+        SLLog(@"[window] 点按切形态已关 ⇒ 忽略 槽=%ld", (long)_slot);
         return;
     }
     _autoDockPending = NO;
     _autoDockSeq++;
     if (_state == SLWindowStateFloat) {
         [self animateCardToFrame:[self dockFrame:SLWindowStateDockedRight] state:SLWindowStateDockedRight];
-        SLLog(@"[window] 点按胶囊 浮卡 → 右下挂靠");
+        SLLog(@"[window] 点按胶囊 浮卡 → 右下挂靠 槽=%ld", (long)_slot);
     } else {
         [self animateCardToFrame:[self floatFrame] state:SLWindowStateFloat];
-        SLLog(@"[window] 点按胶囊 挂靠 → 居中浮卡");
+        SLLog(@"[window] 点按胶囊 挂靠 → 居中浮卡 槽=%ld", (long)_slot);
     }
 }
 
@@ -1201,7 +1362,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
     CGPoint v = [pan velocityInView:self.rootViewController.view];
     if (stowed) {
         if (t.y < -60 && v.y < -300) {
-            SLLog(@"[window] 细条上滑 ⇒ 交还全屏 %@", _bundleId ?: @"nil");
+            SLLog(@"[window] 细条上滑 ⇒ 交还全屏 %@ 槽=%ld", _bundleId ?: @"nil", (long)_slot);
             [self closeHandingBack:YES];
         }
         return;
@@ -1209,13 +1370,13 @@ static NSString *SLWindowStateName(SLWindowState st) {
     // v0.1.28 D1：把手快速下扫（竖直为主）⇒ 收纳成右侧细条，保留会话；v0.1.30 可设置关闭
     if (SLSettingBool(@"stowSwipe", YES) && pan.state == UIGestureRecognizerStateEnded &&
         t.y > 110 && v.y > 420 && fabs(t.x) < fabs(t.y) * 0.9) {
-        SLLog(@"[window] 下扫胶囊 ⇒ 收纳细条");
+        SLLog(@"[window] 下扫胶囊 ⇒ 收纳细条 槽=%ld", (long)_slot);
         [self stow];
         return;
     }
     // 胶囊上滑快速收起：交还全屏（v0.1.14）
     if (t.y < -80 && v.y < -250) {
-        SLLog(@"[window] 上滑收起 ⇒ 交还全屏 %@", _bundleId ?: @"nil");
+        SLLog(@"[window] 上滑收起 ⇒ 交还全屏 %@ 槽=%ld", _bundleId ?: @"nil", (long)_slot);
         [self closeHandingBack:YES];
         return;
     }
@@ -1234,14 +1395,14 @@ static NSString *SLWindowStateName(SLWindowState st) {
     if (nearRight || nearLeft) {
         SLWindowState st = nearRight ? SLWindowStateDockedRight : SLWindowStateDockedLeft;
         [self animateCardToFrame:[self dockFrame:st] state:st];
-        SLLog(@"[window] 吸附 %@ 缝=(左%.0f 右%.0f 底%.0f)",
-              nearRight ? @"右下角" : @"左下角", gapLeft, gapRight, gapBottom);
+        SLLog(@"[window] 吸附 %@ 缝=(左%.0f 右%.0f 底%.0f) 槽=%ld",
+              nearRight ? @"右下角" : @"左下角", gapLeft, gapRight, gapBottom, (long)_slot);
     } else {
         CGPoint curMid = CGPointMake(CGRectGetMidX(cur), CGRectGetMidY(cur));
         BOOL moved = hypot(curMid.x - _dragStartCenter.x, curMid.y - _dragStartCenter.y) > 6.0;
         [self animateCardToFrame:[self floatFrameAtCenter:curMid] state:SLWindowStateFloat];
-        if (moved) SLLog(@"[window] 松手自由停留 缝=(左%.0f 右%.0f 底%.0f)",
-                         gapLeft, gapRight, gapBottom);
+        if (moved) SLLog(@"[window] 松手自由停留 缝=(左%.0f 右%.0f 底%.0f) 槽=%ld",
+                         gapLeft, gapRight, gapBottom, (long)_slot);
     }
 }
 
@@ -1284,7 +1445,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
         _autoDockSeq++;
         if (_state != SLWindowStateStowed) {
             [self animateCardToFrame:[self floatFrame] state:SLWindowStateFloat];
-            SLLog(@"[window] 键盘弹出 ⇒ 挂靠切浮卡");
+            SLLog(@"[window] 键盘弹出 ⇒ 挂靠切浮卡 槽=%ld", (long)_slot);
         }
     }
     [_card setLoading:NO];
@@ -1292,13 +1453,13 @@ static NSString *SLWindowStateName(SLWindowState st) {
         _loggedContentScale = YES;
         CGRect cf = [self visualCardFrame];
         CGSize canvas = container.bounds.size;
-        SLLog(@"[window] 内容缩放 画布=%.0fx%.0f → 卡片=%.0fx%.0f 比例=%.3f",
+        SLLog(@"[window] 内容缩放 画布=%.0fx%.0f → 卡片=%.0fx%.0f 比例=%.3f 槽=%ld",
               canvas.width, canvas.height, cf.size.width, cf.size.height,
-              cf.size.width / MAX(1.0, canvas.width));
+              cf.size.width / MAX(1.0, canvas.width), (long)_slot);
         [self scheduleAutoDockIfPending];
     }
-    SLLog(@"[window] 已装入 sceneStack gen=%lu 主栈=%@ 键盘=%@", (unsigned long)generation,
-          mainChanged ? @"重挂" : @"复用", keyboardStack ? @"有" : @"无");
+    SLLog(@"[window] 已装入 sceneStack gen=%lu 主栈=%@ 键盘=%@ 槽=%ld", (unsigned long)generation,
+          mainChanged ? @"重挂" : @"复用", keyboardStack ? @"有" : @"无", (long)_slot);
 }
 
 - (void)sceneHost:(id)host
@@ -1307,7 +1468,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
           generation:(NSUInteger)generation {
     if (host != _session) return;   // v0.1.35 D4：只认自己这条会话的回调
     if (!_open || ![_bundleId isEqualToString:bundleId]) return;
-    SLLog(@"[window] 托管失败 %@", reason);
+    SLLog(@"[window] 托管失败 %@ 槽=%ld", reason, (long)_slot);
     [self close];
 }
 
@@ -1439,7 +1600,7 @@ static BOOL SLPointInTriggerCorner(CGPoint p, CGSize size) {
     _fired = YES;
     SLLog(@"[trigger] 下角上滑命中 translation=(%.0f, %.0f) v=(%.0f, %.0f) state=%ld",
           t.x, t.y, v.x, v.y, (long)st);
-    [SLWindow openOrFocusBundleId:SLTargetBundleId()];
+    [SLWindow triggerOpenWithBundleId:SLTargetBundleId()];
 }
 
 @end

@@ -5,7 +5,7 @@
 extern "C" {
 #endif
 
-#define SL_VERSION "0.1.35"
+#define SL_VERSION "0.1.36"
 
 /// 外部唤起通知名（可在越狱终端 `notifyutil -p com.yxh41.slip.open` 触发）
 #define SL_OPEN_NOTIFICATION "com.yxh41.slip.open"
@@ -41,6 +41,10 @@ extern const CGFloat SLCardScaleMin;
 extern const CGFloat SLCardScaleMax;
 CGFloat SLCardScale(void);
 void SLSetCardScale(CGFloat scale);
+/// v0.1.36（P0-5）：每窗独立比例，存 cardScale0 / cardScale1；0 表示未单独设置 ⇒ 跟随默认档位 cardScale。
+/// 拉伸只改本窗（SLSetCardScaleForSlot），设置页改档位（SLSetCardScale）会清掉两窗独立比例统一跟随。
+CGFloat SLCardScaleForSlot(NSInteger slot);
+void SLSetCardScaleForSlot(NSInteger slot, CGFloat scale);
 
 /// 场景逻辑画布尺寸：App 始终按整屏（竖屏 390x844）布局并渲染，
 /// 卡片只是等比缩放呈现面（v0.1.4：内容随小窗整体缩放，不再裁切错位）。
