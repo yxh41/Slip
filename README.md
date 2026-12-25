@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.17）
+# 轻窗 Slip（PoC · v0.1.18）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -12,7 +12,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 | 内容呈现 | App 始终按整屏 390×844 布局，卡片内整屏画布**等比缩放**铺满卡片（完整可见、不裁切、触摸自动对齐） |
 | 加载反馈 | 首批 layer 未到时卡片居中显示转圈 +「正在打开…」，不提前吸到角落变黑卡 |
 | 切 App | 开窗期间保护托管场景保持前台活跃（deactivationReasons=0），打开其他 App 时小窗继续显示原 App 而不是变黑；关窗解除保护 |
-| 操作 | 卡片上方悬浮胶囊：左半拖动条（拖到左下/右下吸附、上滑收起）、右半 `×` 关闭；点胶囊切换 浮卡 ↔ 右下挂靠 |
+| 操作 | 卡片表面零常驻控件：顶部 30~40pt 不可见操作区，拖动=移动/吸附、点按=切 浮卡↔挂靠、上滑=收起交还全屏 |
 
 ## 本版（PoC）范围
 
@@ -20,7 +20,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 - 目标 App 默认 `com.apple.mobilesafari`；改目标写纯文本 bundleID 到
   `/var/jb/var/mobile/Library/Preferences/com.yxh41.slip.target`（无引号、可无换行）。
-- 操作胶囊浮在卡片上方 8pt 处（不遮挡 App 内容）：点按切换浮卡/挂靠、拖动移动与吸附、上滑关闭、点 `×` 直接关闭。
+- 无 × 按钮、无渐变、无拉条：卡片顶部 30~40pt 不可见操作区，点按切换浮卡/挂靠、拖动移动与吸附、上滑收起交还全屏。
 - 卡片外区域完全穿透（自定义窗口铺满屏，但 `hitTest:` 只认卡片矩形）。
 - 诊断日志：`/var/jb/var/mobile/Library/Preferences/Slip-Diagnostic.log`（512KB 滚动截断）。
 
@@ -37,6 +37,18 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.18**：修 v0.1.16/17「移动等手势全部失灵」——手势承载从透明空视图移到 root view
+  - 日志证据：`Slip-Diagnostic(6).log` 中 v0.1.15（03:55~03:57）有大量 `触摸认领 于=卡片`、吸附、上滑收起；
+    v0.1.16（09:06/09:17 ctor）与 v0.1.17（09:23/09:25 ctor）开窗/LIVE/自动吸附都正常，
+    但 4 个进程里 `hitTest:` 的两条认领日志一次都没出现，说明透明空白 `SLGrabberView` 不是可靠命中/手势承载面。
+  - 删除 `SLGrabberView` 与 `_grabberHost` 及其全部 frame 同步；pan/tap 直接挂在
+    `rootViewController.view`（响应链必经视图），`SLWindow` 实现 `UIGestureRecognizerDelegate`，
+    在 `gestureRecognizer:shouldReceiveTouch:` 与 `gestureRecognizerShouldBegin:` 里用
+    `handleHostFrameForCardFrame:` 按坐标过滤，仅顶部 30~40pt 接住，卡片主体仍归托管 App。
+  - `hitTest:` 顶部区直接返回 `rootViewController.view`；新增限频入口日志
+    `[window] hitTest 入口 于=顶部/卡片/外 state=…`，并在每次 `open` 重置诊断计数，
+    便于下一轮直接判断「窗口有没有收到触摸」。
+  - 继续无 × 按钮、纯手势零控件；判据升至 v0.1.18。
 - **v0.1.17**：按用户选择「不要 × 按钮」→ 纯手势零控件，并修复 v0.1.16 顶部区失灵
   - 删除 `SLGrabberView` 的 `closeButton` / `setCloseVisible:` / `handleGrabberLongPress:` / `hideCloseButton` 与长按识别器
     （长按与 pan/tap 在同一透明空白视图上抢识别，是 v0.1.16「移动不了 + 长按无 ×」的高概率根因）。
@@ -201,7 +213,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 真机验证清单
 
-1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.17 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
+1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.18 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
 2. 主屏右下角上滑，日志应依次出现 `下角触摸落脚` → `下角上滑命中` →
    `open` → `launchApplicationWithIdentifier` → `命中 scene` → `[keeper] 保护 scene=…` →
    `settings foreground=1` →（冷启动 App 首批 layer 未到时会有一条 `暂无可渲染 layer，等 KVO/退避重试`，
@@ -218,15 +230,16 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
    `[host] 键盘栈重建 keyboard=N（主画面复用）` 与
    `[window] 已装入 sceneStack … 主栈=复用 键盘=有/无`，不应再出现 `sceneStack 构造` 或 `主栈=重挂`；
    主画面不闪、卡片内滚动位置不重置。
-4. **A 触摸与关闭 + 外观（v0.1.14/17）**：卡片内首次点按日志有 `触摸认领 于=卡片`；点卡片顶部 30~40pt 应打
-   `顶部区触摸 hit=操作区`；卡片表面无任何控件、无 × 按钮；点顶部区 = 切 浮卡↔挂靠（`点按顶部区 …`），
-   拖顶部区 = 移动/吸附，顶部上滑 = 收起交还全屏；
-   点胶囊 `×` 关闭时不误触背后 App（动画期间穿透）；胶囊上滑收起应出现 `上滑收起 ⇒ 交还全屏 com.apple.mobilesafari` →
+4. **触摸诊断与收起（v0.1.14/18）**：每次开窗后前 4 次窗口触摸应出现
+   `[window] hitTest 入口 于=顶部/卡片/外 state=…`，卡片内点按有 `触摸认领 于=卡片`，
+   点卡片顶部 30~40pt 有 `顶部区触摸 hit=操作区`；卡片表面无任何控件、无 × 按钮。
+   顶部上滑收起应出现 `上滑收起 ⇒ 交还全屏 com.apple.mobilesafari` →
    `交还全屏 com.apple.mobilesafari` → `[host] 交还全屏 … ⇒ 已发出`，随后 Safari 以全屏打开。
-5. 操作胶囊（卡片上方小胶囊）：点一下切 浮卡 ↔ 右下挂靠；按住拖动卡片，松手靠近左下/右下吸附
-   （`吸附 左下角/右下角 缝=(左… 右… 底…)`）、其他位置回浮卡（`松手未靠角 ⇒ 回浮卡 缝=(…)`）；
-   浮卡和挂靠态都应能拖到角落吸附，挂靠态上拖约 36pt 即可脱角；胶囊上滑收起；点胶囊
-   右侧 `×` 直接关闭（日志 `点关闭按钮` + `close`）。每次切换完成会看到 `形态 … 可视=… 内容比例=…`。
+   若 `hitTest 入口` 都不出现，说明窗口压根没拿到触摸（不是手势问题），把日志发来。
+5. 卡片顶部 30~40pt 不可见操作区：点一下切 浮卡 ↔ 右下挂靠（`点按顶部区 …`）；
+   按住拖动卡片，松手靠近左下/右下吸附（`吸附 左下角/右下角 缝=(左… 右… 底…)`）、
+   其他位置回浮卡（`松手未靠角 ⇒ 回浮卡 缝=(…)`）；浮卡和挂靠态都应能拖到角落吸附，
+   挂靠态上拖约 36pt 即可脱角；每次切换完成会看到 `形态 … 可视=… 内容比例=…`。
 6. **切 App 保持画面**：卡片开着时，从主屏打开另一个 App（例如设置）。日志应出现
    `[keeper] 拦截降级 reasons=… ⇒ 0`（或 `命中受保护 reasons=0 ⇒ 0`）；小窗应继续显示 Safari
    实时画面而不是黑卡；若出现 `[host] 前台失守 ⇒ 重新置前` 说明看门狗兜底生效。

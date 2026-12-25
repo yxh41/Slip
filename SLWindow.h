@@ -2,7 +2,7 @@
 #import <UIKit/UIKit.h>
 #import "SLSceneHost.h"
 
-@interface SLWindow : UIWindow <SLSceneHostDelegate>
+@interface SLWindow : UIWindow <SLSceneHostDelegate, UIGestureRecognizerDelegate>
 + (instancetype)shared;
 - (void)openWithBundleId:(NSString *)bundleId;
 - (void)close;

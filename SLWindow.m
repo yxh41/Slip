@@ -118,31 +118,11 @@ static const CGFloat SLStatusBarCanvasRatio = 47.0 / 844.0;
 }
 @end
 
-#pragma mark - 卡片顶部不可见操作区（v0.1.17：无按钮、纯手势）
-
-/// 🔴 v0.1.17：按用户选择去掉全部按钮（含 v0.1.16 长按才显的 ×）与渐变/拉条。
-/// 卡片顶部保留一块不可见操作区：拖动=移动/吸附、点按=切 浮卡↔挂靠、上滑=收起交还全屏。
-/// 无可见子视图时由 pointInside: 显式认领，确保顶部区手势稳定命中（v0.1.16 在此失灵）。
-@interface SLGrabberView : UIView
-@end
-
-@implementation SLGrabberView
-- (instancetype)initWithFrame:(CGRect)frame {
-    self = [super initWithFrame:frame];
-    if (self) {
-        self.backgroundColor = [UIColor clearColor];
-        self.userInteractionEnabled = YES;
-    }
-    return self;
-}
-
-- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
-    return self.bounds.size.width > 0.0 && self.bounds.size.height > 0.0 &&
-           CGRectContainsPoint(self.bounds, point);
-}
-@end
-
 #pragma mark - SLWindow
+
+/// v0.1.18：卡片顶部不可见操作区不再用独立透明视图承载（v0.1.16/17 真机全部手势失灵）。
+/// pan/tap 直接挂在 rootViewController.view（响应链必经），由 UIGestureRecognizerDelegate 按坐标
+/// 限定只有落在顶部 30~40pt 才接住；拖动=移动/吸附、点按=切 浮卡↔挂靠、上滑=收起交还全屏。
 
 static NSString *SLWindowStateName(SLWindowState st) {
     switch (st) {
@@ -154,7 +134,8 @@ static NSString *SLWindowStateName(SLWindowState st) {
 
 @implementation SLWindow {
     SLCardView *_card;
-    SLGrabberView *_grabberHost;
+    UIPanGestureRecognizer *_topPan;
+    UITapGestureRecognizer *_topTap;
     SLWindowState _state;
     NSString *_bundleId;
     BOOL _open;
@@ -171,6 +152,8 @@ static NSString *SLWindowStateName(SLWindowState st) {
     NSUInteger _hitLogCount;
     // v0.1.17：顶部区触摸诊断（前 2 次打日志，确认透明区手势确实命中）
     NSUInteger _topHitLogCount;
+    // v0.1.18：hitTest 入口诊断（每次开窗重置，前 4 次打日志，直接观测窗口是否收到触摸）
+    NSUInteger _entryLogCount;
 }
 
 + (instancetype)shared {
@@ -199,6 +182,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
 
         UIViewController *vc = [[UIViewController alloc] initWithNibName:nil bundle:nil];
         vc.view.backgroundColor = [UIColor clearColor];
+        vc.view.userInteractionEnabled = YES;
         self.rootViewController = vc;
 
         CGSize canvas = SLSceneCanvasSize();
@@ -207,18 +191,15 @@ static NSString *SLWindowStateName(SLWindowState st) {
         _card.center = CGPointMake(self.bounds.size.width / 2.0, self.bounds.size.height / 2.0);
         [vc.view addSubview:_card];
 
-        // v0.1.15：顶部一体条与卡片同为 root view 子视图，几何由 handleHostFrameForCardFrame: 贴到卡片顶内侧。
-        _grabberHost = [[SLGrabberView alloc] initWithFrame:CGRectZero];
-        [vc.view addSubview:_grabberHost];
-
-        UIPanGestureRecognizer *pan =
-            [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleGrabberPan:)];
-        [_grabberHost addGestureRecognizer:pan];
-        UITapGestureRecognizer *tap =
-            [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleGrabberTap:)];
-        [tap requireGestureRecognizerToFail:pan];
-        [_grabberHost addGestureRecognizer:tap];
-        // v0.1.17：只有 pan + tap 两个手势（tap 等 pan 失败），回到 v0.1.15 已真机验证的组合。
+        // v0.1.18：手势直接挂在 rootViewController.view（响应链必经，不依赖透明空白视图命中）；
+        // 由下方 UIGestureRecognizerDelegate 按坐标限定只收卡片顶部 30~40pt 的触摸。
+        _topPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleGrabberPan:)];
+        _topPan.delegate = self;
+        [vc.view addGestureRecognizer:_topPan];
+        _topTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleGrabberTap:)];
+        _topTap.delegate = self;
+        [_topTap requireGestureRecognizerToFail:_topPan];
+        [vc.view addGestureRecognizer:_topTap];
     }
     return self;
 }
@@ -248,19 +229,26 @@ static NSString *SLWindowStateName(SLWindowState st) {
 }
 
 // 窗口铺满整屏但只在卡片可视矩形内认领触摸，其余区域以及关闭动画期间一律穿透。
-// 🔴 v0.1.17：顶部操作区直接返回 _grabberHost（不再依赖 [super hitTest:] 遍历空白透明视图），
-// 修 v0.1.16 顶部拖动/长按全部失灵；其余区域交回 UIKit 让 App 内容正常收触摸。
+// 🔴 v0.1.18：顶部操作区直接返回 rootViewController.view（pan/tap 就挂在它上面），
+// 不再依赖任何透明空视图命中；入口限频打 hitTest 日志，直接观测窗口是否收到触摸。
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     if (!_open || _closing || self.hidden || !self.userInteractionEnabled) return nil;
     CGPoint local = [self convertPoint:point toView:self.rootViewController.view];
     CGRect card = [self visualCardFrame];
-    if (!CGRectContainsPoint(card, local)) return nil;
-    if (CGRectContainsPoint([self handleHostFrameForCardFrame:card], local)) {
+    BOOL inCard = CGRectContainsPoint(card, local);
+    BOOL inTop = inCard && CGRectContainsPoint([self handleHostFrameForCardFrame:card], local);
+    if (_entryLogCount < 4) {
+        _entryLogCount++;
+        SLLog(@"[window] hitTest 入口 于=%@ state=%ld",
+              inTop ? @"顶部" : (inCard ? @"卡片" : @"外"), (long)_state);
+    }
+    if (!inCard) return nil;
+    if (inTop) {
         if (_topHitLogCount < 2) {
             _topHitLogCount++;
             SLLog(@"[window] 顶部区触摸 hit=操作区");
         }
-        return _grabberHost;
+        return self.rootViewController.view;
     }
     if (_hitLogCount < 2) {
         _hitLogCount++;
@@ -296,7 +284,6 @@ static NSString *SLWindowStateName(SLWindowState st) {
     CGFloat scale = b.width > 0 ? frame.size.width / b.width : 1.0;
     _card.center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
     _card.transform = CGAffineTransformMakeScale(scale, scale);
-    _grabberHost.frame = [self handleHostFrameForCardFrame:frame];
 }
 
 #pragma mark - 开关
@@ -325,6 +312,10 @@ static NSString *SLWindowStateName(SLWindowState st) {
     _autoDockPending = YES;
     _autoDockSeq++;
     _loggedContentScale = NO;
+    // v0.1.18：每次开窗重置触摸诊断计数，避免只打一次、后续失灵时无日志可查
+    _entryLogCount = 0;
+    _hitLogCount = 0;
+    _topHitLogCount = 0;
     for (UIView *v in _card.sceneContainer.subviews) [v removeFromSuperview];
     _mountedSceneStack = nil;
     _mountedKeyboardStack = nil;
@@ -338,14 +329,12 @@ static NSString *SLWindowStateName(SLWindowState st) {
     self.alpha = 0.0;
     _card.center = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f));
     _card.transform = CGAffineTransformMakeScale(0.88, 0.88);
-    _grabberHost.frame = [self handleHostFrameForCardFrame:[self visualCardFrame]];
     [UIView animateWithDuration:0.28 delay:0
          usingSpringWithDamping:0.82 initialSpringVelocity:0
                         options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                      animations:^{
         self.alpha = 1.0;
         _card.transform = CGAffineTransformIdentity;
-        _grabberHost.frame = [self handleHostFrameForCardFrame:f];
     } completion:nil];
 
     // v0.1.5：自动吸附不再从 open 起算 0.45s（冷启动首批 layer 要约 4s，旧版会把黑卡先吸到右下角）。
@@ -396,7 +385,6 @@ static NSString *SLWindowStateName(SLWindowState st) {
         self->_closing = NO;
         self.hidden = YES;
         self->_card.transform = CGAffineTransformIdentity;
-        self->_grabberHost.frame = CGRectZero;
         self->_state = SLWindowStateFloat;
         for (UIView *v in self->_card.sceneContainer.subviews) [v removeFromSuperview];
         self->_mountedSceneStack = nil;
@@ -420,7 +408,6 @@ static NSString *SLWindowStateName(SLWindowState st) {
                      animations:^{
         _card.center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
         _card.transform = CGAffineTransformMakeScale(scale, scale);
-        _grabberHost.frame = [self handleHostFrameForCardFrame:frame];
     } completion:^(BOOL finished) {
         if (changed) {
             SLLog(@"[window] 形态 %@ 可视=%.0fx%.0f 内容比例=%.3f",
@@ -431,6 +418,22 @@ static NSString *SLWindowStateName(SLWindowState st) {
 }
 
 #pragma mark - 手势
+
+/// v0.1.18：pan/tap 挂在 rootViewController.view 上，这里按坐标把非顶部区触摸全部放行给托管 App。
+- (BOOL)sl_pointInTopHandle:(CGPoint)p {
+    if (!_open || _closing || self.hidden || !self.userInteractionEnabled) return NO;
+    return CGRectContainsPoint([self handleHostFrameForCardFrame:[self visualCardFrame]], p);
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch {
+    if (g != _topPan && g != _topTap) return YES;
+    return [self sl_pointInTopHandle:[touch locationInView:self.rootViewController.view]];
+}
+
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
+    if (g != _topPan && g != _topTap) return YES;
+    return [self sl_pointInTopHandle:[g locationInView:self.rootViewController.view]];
+}
 
 - (void)handleGrabberTap:(UITapGestureRecognizer *)g {
     if (g.state != UIGestureRecognizerStateEnded) return;
@@ -447,7 +450,7 @@ static NSString *SLWindowStateName(SLWindowState st) {
 
 - (void)handleGrabberPan:(UIPanGestureRecognizer *)pan {
     if (pan.state == UIGestureRecognizerStateBegan) {
-            _autoDockPending = NO;
+        _autoDockPending = NO;
         _autoDockSeq++;
         _dragStartCenter = _card.center;
         _dragVisualSize = [self visualCardFrame].size;
@@ -461,7 +464,6 @@ static NSString *SLWindowStateName(SLWindowState st) {
         c.x = MAX(_dragVisualSize.width / 2.0, MIN(self.bounds.size.width - _dragVisualSize.width / 2.0, c.x));
         c.y = MAX(_dragVisualSize.height / 2.0, MIN(self.bounds.size.height - _dragVisualSize.height / 2.0, c.y));
         _card.center = c;
-        _grabberHost.frame = [self handleHostFrameForCardFrame:[self visualCardFrame]];
         return;
     }
     if (pan.state != UIGestureRecognizerStateEnded && pan.state != UIGestureRecognizerStateCancelled) return;
