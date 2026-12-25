@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.18）
+# 轻窗 Slip（PoC · v0.1.19）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -37,6 +37,14 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.19**：修 v0.1.18「窗口收到触摸但落点全判在卡片外」
+  - 日志证据：`Slip-Diagnostic(7).log` 出现 4 次 `[window] hitTest 入口 于=外 state=0/1`，无一次 `于=卡片/顶部`，
+    说明 `hitTest` 被调用但卡片区触摸被上层窗口接走（旧 `windowLevel = UIWindowLevelAlert + 1 = 2001`，
+    且从未 `makeKeyAndVisible`）。
+  - 对齐 `flyme-multitasking-ios`：`windowLevel` 提到 `UIWindowLevelAlert + 92.0`（2092，高于场景宿主窗口），
+    开窗时保存 `_previousKeyWindow` 并 `[self makeKeyAndVisible]`，关窗后 `[_previousKeyWindow makeKeyWindow]` 恢复；
+    `hitTest 入口` 日志补全 `p=(…)` 与 `card=(…)` / `root=(…)` 并把上限提到 12 次/开窗。
+  - 继续无 × 按钮、纯手势零控件；判据升至 v0.1.19。
 - **v0.1.18**：修 v0.1.16/17「移动等手势全部失灵」——手势承载从透明空视图移到 root view
   - 日志证据：`Slip-Diagnostic(6).log` 中 v0.1.15（03:55~03:57）有大量 `触摸认领 于=卡片`、吸附、上滑收起；
     v0.1.16（09:06/09:17 ctor）与 v0.1.17（09:23/09:25 ctor）开窗/LIVE/自动吸附都正常，
@@ -213,7 +221,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 真机验证清单
 
-1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.18 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
+1. 安装 deb 后 respring，看诊断日志出现 `Slip 0.1.19 ctor`、`[trigger] 已挂到 SBHomeScreenView`。
 2. 主屏右下角上滑，日志应依次出现 `下角触摸落脚` → `下角上滑命中` →
    `open` → `launchApplicationWithIdentifier` → `命中 scene` → `[keeper] 保护 scene=…` →
    `settings foreground=1` →（冷启动 App 首批 layer 未到时会有一条 `暂无可渲染 layer，等 KVO/退避重试`，

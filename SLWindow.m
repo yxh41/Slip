@@ -136,6 +136,8 @@ static NSString *SLWindowStateName(SLWindowState st) {
     SLCardView *_card;
     UIPanGestureRecognizer *_topPan;
     UITapGestureRecognizer *_topTap;
+    // v0.1.19：开窗前的 keyWindow，关窗后恢复（对齐 flyme-multitasking-ios）
+    UIWindow *_previousKeyWindow;
     SLWindowState _state;
     NSString *_bundleId;
     BOOL _open;
@@ -175,7 +177,10 @@ static NSString *SLWindowStateName(SLWindowState st) {
     self = [super initWithWindowScene:scene];
     if (self) {
         self.frame = scene ? scene.coordinateSpace.bounds : [UIScreen mainScreen].bounds;
-        self.windowLevel = UIWindowLevelAlert + 1;
+        // v0.1.19：旧版 Alert+1(2001) 可能压不过 SpringBoard 上托管 App 的场景窗口，
+        // 导致卡片区域的触摸被上层窗口接走、hitTest 只收到卡片外的点（0.1.18 日志 4 次全 于=外）。
+        // 对齐 flyme-multitasking-ios 的浮窗层级 Alert+92(2092)，高于场景宿主窗口。
+        self.windowLevel = UIWindowLevelAlert + 92.0;
         self.backgroundColor = [UIColor clearColor];
         self.hidden = YES;
         self.userInteractionEnabled = YES;
@@ -237,10 +242,14 @@ static NSString *SLWindowStateName(SLWindowState st) {
     CGRect card = [self visualCardFrame];
     BOOL inCard = CGRectContainsPoint(card, local);
     BOOL inTop = inCard && CGRectContainsPoint([self handleHostFrameForCardFrame:card], local);
-    if (_entryLogCount < 4) {
+    if (_entryLogCount < 12) {
         _entryLogCount++;
-        SLLog(@"[window] hitTest 入口 于=%@ state=%ld",
-              inTop ? @"顶部" : (inCard ? @"卡片" : @"外"), (long)_state);
+        SLLog(@"[window] hitTest 入口 于=%@ p=(%.0f,%.0f) card=(%.0f,%.0f;%.0fx%.0f) root=(%.0fx%.0f) state=%ld",
+              inTop ? @"顶部" : (inCard ? @"卡片" : @"外"),
+              local.x, local.y,
+              CGRectGetMinX(card), CGRectGetMinY(card), card.size.width, card.size.height,
+              self.rootViewController.view.bounds.size.width, self.rootViewController.view.bounds.size.height,
+              (long)_state);
     }
     if (!inCard) return nil;
     if (inTop) {
@@ -325,7 +334,10 @@ static NSString *SLWindowStateName(SLWindowState st) {
     [[SLSceneHost shared] openBundleId:bundleId];
 
     CGRect f = [self floatFrame];
-    self.hidden = NO;
+    // v0.1.19：对齐 flyme/PullOver-X，开窗必须 makeKeyAndVisible，否则浮窗可能不在命中测试顶层。
+    UIWindow *prev = self.isKeyWindow ? nil : (self.windowScene.keyWindow ?: [UIApplication sharedApplication].keyWindow);
+    _previousKeyWindow = (prev && prev != self) ? prev : nil;
+    [self makeKeyAndVisible];
     self.alpha = 0.0;
     _card.center = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f));
     _card.transform = CGAffineTransformMakeScale(0.88, 0.88);
@@ -339,8 +351,9 @@ static NSString *SLWindowStateName(SLWindowState st) {
 
     // v0.1.5：自动吸附不再从 open 起算 0.45s（冷启动首批 layer 要约 4s，旧版会把黑卡先吸到右下角）。
     // 改为首个内容帧发布后，再展示 0.45s 浮卡并吸附右下角，见 scheduleAutoDockIfPending。
-    SLLog(@"[window] open bundle=%@ 浮卡=%.0fx%.0f 画布=%.0fx%.0f", bundleId,
-          f.size.width, f.size.height, SLSceneCanvasSize().width, SLSceneCanvasSize().height);
+    SLLog(@"[window] open bundle=%@ 浮卡=%.0fx%.0f 画布=%.0fx%.0f level=%.0f 前key=%@",
+          bundleId, f.size.width, f.size.height, SLSceneCanvasSize().width, SLSceneCanvasSize().height,
+          self.windowLevel, _previousKeyWindow ? NSStringFromClass([_previousKeyWindow class]) : @"无");
 }
 
 /// 内容首帧就绪后才启动「0.45s 后自动吸附右下角」；若用户此前已点按/拖动胶囊则不再自动吸附。
@@ -384,6 +397,9 @@ static NSString *SLWindowStateName(SLWindowState st) {
         self->_open = NO;
         self->_closing = NO;
         self.hidden = YES;
+        UIWindow *prev = self->_previousKeyWindow;
+        self->_previousKeyWindow = nil;
+        if (prev && prev != self) [prev makeKeyWindow];
         self->_card.transform = CGAffineTransformIdentity;
         self->_state = SLWindowStateFloat;
         for (UIView *v in self->_card.sceneContainer.subviews) [v removeFromSuperview];
