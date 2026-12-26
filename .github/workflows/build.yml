@@ -2,23 +2,23 @@ name: Build
 
 on:
   push:
-  pull_request:
   workflow_dispatch:
-
-permissions:
-  contents: write
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     env:
       THEOS: ${{ github.workspace }}/theos
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Install build deps
-        run: brew install dpkg ldid
+      - name: Prebuilt ldid (x86_64)
+        run: |
+          set -e
+          curl -fsSL -o /tmp/ldid https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64
+          chmod +x /tmp/ldid
+          sudo cp /tmp/ldid /usr/local/bin/ldid
+          ldid -h 2>&1 | head -3 || true
 
       - name: Setup roothide Theos + iPhoneOS16.5 SDK
         run: |
@@ -27,47 +27,35 @@ jobs:
           rm -rf "$THEOS/sdks"
           git clone --filter=blob:none --sparse --depth 1 https://github.com/theos/sdks.git "$THEOS/sdks"
           git -C "$THEOS/sdks" sparse-checkout set iPhoneOS16.5.sdk
-          ls "$THEOS/sdks"
 
-      - name: Build package (roothide, arm64e)
-        run: make package FINALPACKAGE=1
+      - name: Build dylib
+        run: make -j2 FINALPACKAGE=1
 
-      - name: Show deb payload
+      - name: Pack deb (no dpkg / no lzma)
         run: |
-          for d in packages/*.deb; do
-            echo "=== $d ==="
-            dpkg-deb -c "$d" || true
-            dpkg-deb -f "$d" || true
-          done
+          set -e
+          DYLIB=$(find .theos/obj -name 'Slip.dylib' | head -1)
+          test -n "$DYLIB"
+          mkdir -p pkg/Library/MobileSubstrate/DynamicLibraries ctl
+          cp "$DYLIB" pkg/Library/MobileSubstrate/DynamicLibraries/Slip.dylib
+          cp Slip.plist pkg/Library/MobileSubstrate/DynamicLibraries/Slip.plist
+          ldid -S pkg/Library/MobileSubstrate/DynamicLibraries/Slip.dylib
+          chmod 0755 pkg/Library/MobileSubstrate/DynamicLibraries/Slip.dylib
+          chmod 0644 pkg/Library/MobileSubstrate/DynamicLibraries/Slip.plist
+          cp control ctl/control
+          tar -czf data.tar.gz -C pkg .
+          tar -czf control.tar.gz -C ctl control
+          VER=$(grep '^Version:' control | awk '{print $2}')
+          test -n "$VER"
+          OUT=com.yxh41.slip_${VER}_iphoneos-arm64e.deb
+          printf '2.0\n' > debian-binary
+          ar rc "$OUT" debian-binary control.tar.gz data.tar.gz
+          ls -la "$OUT"
+          ar t "$OUT"
 
       - name: Upload deb
         uses: actions/upload-artifact@v4
         with:
           name: slip-deb
-          path: packages/*.deb
+          path: com.yxh41.slip_*_iphoneos-arm64e.deb
           if-no-files-found: error
-
-      - name: Publish deb to ci-deb branch
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -e
-          DEB=$(ls "$GITHUB_WORKSPACE"/packages/*.deb | head -1)
-          NAME=$(basename "$DEB")
-          SHORT=$(git rev-parse --short HEAD)
-          echo "发布：$NAME (commit $SHORT)"
-          rm -rf /tmp/pub && mkdir -p /tmp/pub
-          cp "$DEB" /tmp/pub/
-          cd /tmp/pub
-          git init -q -b ci-deb
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          {
-            echo "本分支由 CI 自动发布，请勿手改。"
-            echo "commit: $SHORT"
-            echo "deb   : $NAME"
-          } > 说明.txt
-          git add -A
-          git commit -q -m "ci-deb: $SHORT $NAME"
-          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" ci-deb
