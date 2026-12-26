@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.54）
+# 轻窗 Slip（PoC · v0.1.55）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -40,6 +40,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
   **v0.1.52：对齐 flyme `transitionFloatingWindowToCentered` → `setFloatingApplicationInputBlocked:YES`**——恢复浮卡动画全程保持 `_dockShield` 盖住整卡 + 直接禁用 `_UIContextLayerHostView` 本身交互，动画 completion 才解除。
   **v0.1.53：对齐 flyme `hostViewForSceneHandle` 的宿主通道**——改用 `[scene uiPresentationManager] → createPresenterWithIdentifier: → presentationView` 作为宿主视图，替换手拼 `_UIContextLayerHostView initWithSceneLayer:`，使远程触摸转发走系统 presenter、遵守 `userInteractionEnabled`；原 `FBSceneHostManager` 仅作 1s 超时兜底。
   **v0.1.54：对齐 flyme `registerGlobalCornerGesture` 的系统手势仲裁层**——把 `cancelsTouchesInView=YES` 的识别器注册到 `_UISystemGestureManager`，在触摸分发给前台 App 之前认领，这才是掐断抖音单击的真正层级。
+  **v0.1.55：对齐 flyme `homeDockGesture` + OPPO 小窗**——独立透明窗只截屏幕底部中段 56pt，静止按压 0.25s + 上滑 ≥40pt ⇒ 把当前全屏前台 App 收成居中浮卡小窗（不自动吸附）+ 右上角常驻悬挂提示「拖至此处小窗」，拖入松手即悬挂右上角；快速上滑仍回主屏。
 - **自由缩放（v0.1.34 D3 → v0.1.39）**：卡片**外侧左下角 + 右下角各一枚圆弧拉伸手柄**（**v0.1.38 半径 24pt、线粗 5pt 圆头**，
   距卡片角 3pt 悬在卡片外，不占卡片内容），**只在浮卡态显示**（挂靠四角、收纳细条时隐藏），
   **浮卡自由移动靠近屏幕左/右边缘 ≤44pt 时只显示远离边缘那一枚圆弧**（近左边缘只显右弧、近右边缘只显左弧），
@@ -72,6 +73,18 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.55**：全屏 App 底部中段「停驻上滑」收成 Slip 小窗 + 右上角悬挂提示（对齐 flyme `homeDockGesture` / OPPO 小窗）
+  - **需求**：用户发 OPPO 小窗录屏——全屏 App 上滑到一定高度后，右侧出现悬挂提示，把卡片拖到右上角松手即悬挂在右上角（关闭 0.45s 自动吸附）。
+  - **参考**：`_ref/flyme-multitasking-ios__Tweak.xm` 的 `homeDockWindow`/`FLMDockGestureRecognizer`（`:814`：`pressDuration=0.25`、`movementTolerance=8`、
+    `swipeThreshold=40`，静止按压确认才进入 Began，靠 UIKit 手势闸门 `canPreventGestureRecognizer=YES` 压住系统主屏上滑手势；
+    快速上滑 0.25s 内位移 ≥8pt 识别器自行失败，让给系统回主屏）+ `activateDockedFrontmostApplication`（`:2816`）。
+  - **实现**：`Tweak.xm` 新增 `SLHomeDockWindow`（`UIWindowLevelStatusBar+0.5` 透明窗，`hitTest:` 只在「无打开的 Slip 窗 + 未锁屏 + 前台非 SpringBoard」
+    且落点位于底部中段 56pt 条内才接管，其余全穿透）/ `SLHomeDockGestureRecognizer` / `SLHomeDockController` / `SLSlSetupHomeDock`（`%ctor` 异步建窗并在首个
+    `UIWindowScene` 就绪后挂到可交互条上）；触发调 `[SLWindow openFullscreenAppAsSmallWindow:前台 bundleId]`。
+  - **UI**：`SLWindow.m` 新增 `SLDockHintView`（右上角半透明圆角块 + 图标 +「拖至此处小窗」，位置与右上角挂靠位重合）；上滑停驻进入的窗口强制居中浮卡、
+    关闭 0.45s 自动吸附、浮卡态常驻提示；拖动进入提示投放区（外扩 24pt）提示高亮「松手悬挂」，松手落在投放区（手指或卡片中心）⇒ 吸附右上角；
+    挂靠落地/收纳/关窗自动隐藏并清标记。
+  - 判据升至 v0.1.55。
 - **v0.1.54**：接入 `_UISystemGestureManager` 系统手势仲裁层（真正掐断发往前台 App 的触摸）
   - **真机（v0.1.53）**：`[host] presenter 宿主就绪 host=_UIScenePresentationView manager=UIScenePresentationManager presenter=_UIScenePresenter`
     已生效，卡内点按仍全部命中全局拦截 + 整卡盾 + host 禁交互，抖音仍识别单击 ⇒ 宿主视图类型不是根因。
@@ -727,3 +740,13 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
       随后出现 `点按悬挂卡片 ⇒ 恢复居中浮卡`；`hitTest 入口` 显示 `hit=UIView`（盾）/`于=卡片`。
     - 点在容差外（如卡顶上方 12pt 以上 `(352,40)`、屏幕中间 `(170,367)`）：`hitTest 入口 … 于=外`，不返回浮卡、不认领触摸。
     - 悬挂态拖动不动（盾上的 tap 不认拖动，根视图 `_topPan` 也 `return NO`）；点卡片内不会触发 App 内按钮；四角（右下/左下/右上/左上）行为一致。
+
+18. **全屏 App 底部中段停驻上滑 ⇒ 收成小窗 + 右上角悬挂提示（v0.1.55）**：
+    - 先全屏打开任意 App（Slip 无窗口），在屏幕底部中段（宽 30%~70%、屏底 56pt 内）**按住不动约 0.25s**，再向上滑 ≥ 40pt：
+      日志 `[window] 上滑停驻窗口 就绪 level=1000.5 …` → `[window] 上滑停驻 长按确认 前台=…` →
+      `[window] 上滑停驻 上滑≥40pt ⇒ 收成 Slip 小窗 + 右上角悬挂提示 前台=…` → `[window] 上滑停驻 收成小窗 槽=0 目标=…` →
+      `[window] 开局形态 居中浮卡（设置 openMode=… → 上滑停驻强制浮卡+右上角悬挂提示）`；卡片停在屏幕中间不自动吸右下角，
+      右上角出现灰色圆角提示块「拖至此处小窗」（`[window] 右上角悬挂提示 显示 区=(…) 拖入松手即挂右上角 槽=0`）。
+    - 拖卡片进入右上角提示块：`[window] 悬挂提示 进入投放区 ⇒ 高亮（松手挂右上角） 槽=0`（提示改「松手悬挂」并放大），
+      松手 `[window] 拖入悬挂提示 ⇒ 悬挂右上角 槽=0` + `形态 右上挂靠 可视=72x156 …`，提示消失（`右上角悬挂提示 隐藏（右上挂靠）`）。
+    - 普通快速上滑（0.25s 内位移 ≥8pt）仍正常回主屏；已开着 Slip 小窗时底部中段不拦截；锁屏态不触发。

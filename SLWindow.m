@@ -549,6 +549,77 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {}
 @end
 
+/// v0.1.55：右上角悬挂提示块（对齐 OPPO 小窗引导：半透明灰底圆角块 + 小窗图标 +「拖至此处小窗」）。
+/// 纯视觉层（userInteractionEnabled=NO），位置与目标挂靠位完全重合 ⇒ 拖进提示块松手即悬挂右上角。
+@interface SLDockHintView : UIView
+- (void)setHot:(BOOL)hot;
+@end
+
+@implementation SLDockHintView {
+    UIImageView *_iconView;
+    UILabel *_titleLabel;
+    CAShapeLayer *_dashLayer;
+    BOOL _hot;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.userInteractionEnabled = NO;
+        self.backgroundColor = [UIColor colorWithWhite:0.42 alpha:0.55];
+        self.layer.cornerRadius = 18.0;
+        self.layer.cornerCurve = kCACornerCurveContinuous;
+        self.layer.masksToBounds = YES;
+        // 虚线描边（拖入目标区的视觉暗示）
+        _dashLayer = [CAShapeLayer layer];
+        _dashLayer.fillColor = [UIColor clearColor].CGColor;
+        _dashLayer.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.42].CGColor;
+        _dashLayer.lineWidth = 1.5;
+        _dashLayer.lineDashPattern = @[ @5, @4 ];
+        [self.layer addSublayer:_dashLayer];
+
+        UIImage *icon = [UIImage systemImageNamed:@"pip.enter"];
+        if (!icon) icon = [UIImage systemImageNamed:@"rectangle.portrait"];
+        _iconView = [[UIImageView alloc] initWithImage:[icon imageWithTintColor:[UIColor colorWithWhite:1.0 alpha:0.88]
+                                                              renderingMode:UIImageRenderingModeAlwaysOriginal]];
+        _iconView.contentMode = UIViewContentModeScaleAspectFit;
+        [self addSubview:_iconView];
+
+        _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        _titleLabel.text = @"拖至此处小窗";
+        _titleLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.92];
+        _titleLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightMedium];
+        _titleLabel.textAlignment = NSTextAlignmentCenter;
+        _titleLabel.numberOfLines = 3;
+        [self addSubview:_titleLabel];
+    }
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.bounds.size.width, h = self.bounds.size.height;
+    _dashLayer.frame = self.bounds;
+    UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(self.bounds, 2.0, 2.0) cornerRadius:16.0];
+    _dashLayer.path = path.CGPath;
+    CGFloat iconSide = 22.0;
+    _iconView.frame = CGRectMake(round((w - iconSide) / 2.0), round(h * 0.26), iconSide, iconSide);
+    _titleLabel.frame = CGRectMake(4.0, CGRectGetMaxY(_iconView.frame) + 8.0, w - 8.0, 44.0);
+}
+
+- (void)setHot:(BOOL)hot {
+    if (_hot == hot) return;
+    _hot = hot;
+    self.backgroundColor = hot ? [UIColor colorWithWhite:0.56 alpha:0.78] : [UIColor colorWithWhite:0.42 alpha:0.55];
+    _dashLayer.strokeColor = [UIColor colorWithWhite:1.0 alpha:(hot ? 0.85 : 0.42)].CGColor;
+    _titleLabel.text = hot ? @"松手悬挂" : @"拖至此处小窗";
+    [UIView animateWithDuration:0.16 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                     animations:^{
+        self.transform = hot ? CGAffineTransformMakeScale(1.06, 1.06) : CGAffineTransformIdentity;
+    } completion:nil];
+}
+@end
+
 @implementation SLWindow {
     SLCardView *_card;
     SLGrabberView *_chrome;
@@ -608,6 +679,12 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     // v0.1.52：对齐 flyme transitionFloatingWindowToCentered → setFloatingApplicationInputBlocked:YES，
     // 恢复浮卡动画期间保持输入屏蔽（盾盖住整卡 + 宿主视图禁用交互），动画 completion 才解除
     BOOL _dockRestoreBlocking;
+    // v0.1.55：对齐 flyme homeDockGesture + OPPO 小窗 —「全屏 App 底部中段停驻上滑 ⇒ 收成小窗」
+    BOOL _dockHintActive;    // 本窗由上滑停驻进入 ⇒ 浮卡态常驻右上角悬挂提示，拖入即挂右上角
+    BOOL _dockHintWanted;    // 类方法开窗前一次性置位，openWithBundleId: 消费
+    BOOL _dockHintHot;       // 拖动中卡片进入提示区 ⇒ 提示高亮「松手悬挂」
+    BOOL _dockHintShown;     // 上一帧提示是否可见（只打变化日志）
+    SLDockHintView *_dockHint;
 }
 
 /// v0.1.51：悬挂卡点按屏蔽期开关。animateCardToFrame: 会在 Began 当帧同步把 _state 切回 Float
@@ -654,6 +731,42 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
         if (CGRectContainsPoint([w dockedTapFrameForCardFrame:[w visualCardFrame]], point)) return YES;
     }
     return NO;
+}
+
+/// v0.1.55：是否已有打开的 Slip 窗口（后台上滑停驻手势的门闩：有小窗时让系统主屏手势照常走）。
++ (BOOL)hasOpenWindow {
+    for (NSInteger slot = 0; slot < SLMaxWindows; slot++) {
+        SLWindow *w = [self windowForSlot:slot];
+        if (w->_open && !w->_closing) return YES;
+    }
+    return NO;
+}
+
+/// v0.1.55：底部中段停驻上滑触发 —— 把当前全屏前台 App 收成居中浮卡小窗：
+/// ① 不受 openMode 设置影响，强制居中浮卡起步；② 不再 0.45s 自动吸附右下角；
+/// ③ 浮卡态常驻右上角悬挂提示（`_dockHintActive`），拖入提示区松手即挂靠右上角。
++ (void)openFullscreenAppAsSmallWindow:(NSString *)bundleId {
+    if (bundleId.length == 0) return;
+    SLWindow *target = nil;
+    NSInteger slot = 0;
+    for (NSInteger i = 0; i < SLMaxWindows; i++) {
+        SLWindow *w = [self windowForSlot:i];
+        if (!w->_open || w->_closing) { target = w; slot = i; break; }
+    }
+    if (!target) {
+        SLWindow *oldest = [self windowForSlot:0];
+        for (NSInteger i = 1; i < SLMaxWindows; i++) {
+            SLWindow *w = [self windowForSlot:i];
+            if (w->_openStamp < oldest->_openStamp) oldest = w;
+        }
+        slot = oldest->_slot;
+        target = oldest;
+        SLLog(@"[window] 多窗口 双窗口已满 ⇒ 关闭最早窗口 槽=%ld 腾位开 %@", (long)slot, bundleId);
+    }
+    target->_dockHintWanted = YES;
+    SLLog(@"[window] 上滑停驻 收成小窗 槽=%ld 目标=%@（强制居中浮卡 + 右上角悬挂提示 + 关闭自动吸附）",
+          (long)slot, bundleId);
+    [target openWithBundleId:bundleId];
 }
 
 + (instancetype)shared {
@@ -874,6 +987,11 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
         _dockTap.cancelsTouchesInView = YES;
         _dockTap.delaysTouchesBegan = NO;
         [_dockShield addGestureRecognizer:_dockTap];
+
+        // v0.1.55：右上角悬挂提示块（默认隐藏；仅上滑停驻进入的小窗在浮卡态常驻显示）
+        _dockHint = [[SLDockHintView alloc] initWithFrame:CGRectZero];
+        _dockHint.hidden = YES;
+        [vc.view addSubview:_dockHint];
     }
     return self;
 }
@@ -1086,6 +1204,33 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     } else {
         _dockShield.frame = CGRectZero;
     }
+    // v0.1.55：右上角悬挂提示——仅上滑停驻进入（_dockHintActive）且停在浮卡态时常驻显示，
+    // 位置与右上角挂靠位重合（外扩 6pt 更像投放区）；挂靠/收纳/关窗自动隐藏，拖入时高亮。
+    BOOL hintOn = _open && !_closing && _dockHintActive && _state == SLWindowStateFloat;
+    _dockHint.hidden = !hintOn;
+    if (hintOn) {
+        CGRect hf = [self dockHintFrame];
+        if (!CGRectEqualToRect(_dockHint.frame, hf)) _dockHint.frame = hf;
+        [_dockHint setHot:_dockHintHot];
+        [self.rootViewController.view bringSubviewToFront:_dockHint];
+    } else {
+        [_dockHint setHot:NO];
+    }
+    if (hintOn != _dockHintShown) {
+        _dockHintShown = hintOn;
+        if (hintOn) {
+            CGRect hf = [self dockHintFrame];
+            SLLog(@"[window] 右上角悬挂提示 显示 区=(%.0f,%.0f;%.0fx%.0f) 拖入松手即挂右上角 槽=%ld",
+                  hf.origin.x, hf.origin.y, hf.size.width, hf.size.height, (long)_slot);
+        } else if (_open && !_closing) {
+            SLLog(@"[window] 右上角悬挂提示 隐藏（%@） 槽=%ld", SLWindowStateName(_state), (long)_slot);
+        }
+    }
+}
+
+/// v0.1.55：右上角悬挂提示块矩形 —— 与右上角挂靠位重合、外扩 6pt 作投放区视觉。
+- (CGRect)dockHintFrame {
+    return CGRectInset([self dockFrame:SLWindowStateDockedTopRight], -6.0, -6.0);
 }
 
 /// v0.1.44：悬挂态点按认领区——卡片本体 + 四周 10pt 手指容差；底边最多到 屏高-34（不压 Home 条）。
@@ -1311,6 +1456,14 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
         _autoDockPending = NO;
         _autoDockSeq++;
         [self activateWindowSlot];
+        // v0.1.55：同目标再触发（上滑停驻）⇒ 也重新亮起右上角悬挂提示（提示被上次挂靠消费过）
+        if (_dockHintWanted) {
+            _dockHintWanted = NO;
+            _dockHintActive = YES;
+            _dockHintHot = NO;
+            [self syncChromeFrame];
+            SLLog(@"[window] 上滑停驻 同目标再触发 ⇒ 恢复右上角悬挂提示 槽=%ld", (long)_slot);
+        }
         if (_state == SLWindowStateStowed) {
             [self unstow];
             SLLog(@"[window] 同目标再触发 ⇒ 从细条恢复 %@ 槽=%ld", bundleId, (long)_slot);
@@ -1332,20 +1485,27 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     _closing = NO;
     // v0.1.30 D2：默认打开形态取设置（float / dockedRight / dockedLeft）；
     // 挂靠开局时不再等 0.45s 自动吸附，直接落到对应角落。
+    // v0.1.55：上滑停驻进入（hintOpen）⇒ 强制居中浮卡起步 + 关闭自动吸附 + 常驻右上角悬挂提示。
+    BOOL hintOpen = _dockHintWanted;
+    _dockHintWanted = NO;
     NSString *openMode = SLSettingString(@"openMode", @"float");
     SLWindowState startState = SLWindowStateFloat;
     if ([openMode isEqualToString:@"dockedRight"]) startState = SLWindowStateDockedRight;
     else if ([openMode isEqualToString:@"dockedLeft"]) startState = SLWindowStateDockedLeft;
     else if ([openMode isEqualToString:@"dockedTopRight"]) startState = SLWindowStateDockedTopRight;
     else if ([openMode isEqualToString:@"dockedTopLeft"]) startState = SLWindowStateDockedTopLeft;
+    if (hintOpen) startState = SLWindowStateFloat;
     _state = startState;
     _stowedPrevState = startState;
+    _dockHintActive = hintOpen;
+    _dockHintHot = NO;
+    _dockHintShown = NO;
     _card.hidden = NO;
     _chrome.hidden = NO;
     _cornerGripR.hidden = NO;
     _cornerGripL.hidden = NO;
     _stowBar.hidden = YES;
-    _autoDockPending = (startState == SLWindowStateFloat);
+    _autoDockPending = (startState == SLWindowStateFloat) && !hintOpen;
     _autoDockSeq++;
     _loggedContentScale = NO;
     // v0.1.32（D3）：清掉上一次拉伸残留，开窗尺寸按设置 cardScale 生效
@@ -1401,7 +1561,8 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
           bundleId, f.size.width, f.size.height, SLSceneCanvasSize().width, SLSceneCanvasSize().height,
           self.windowLevel, _previousKeyWindow ? NSStringFromClass([_previousKeyWindow class]) : @"无",
           (long)_slot, [self slotSpawnOffset].x, [self slotSpawnOffset].y);
-    SLLog(@"[window] 开局形态 %@（设置 openMode=%@）", SLWindowStateName(startState), openMode);
+    SLLog(@"[window] 开局形态 %@（设置 openMode=%@）", SLWindowStateName(startState),
+          hintOpen ? [openMode stringByAppendingString:@" → 上滑停驻强制浮卡+右上角悬挂提示"] : openMode);
     SLLog(@"[window] 卡片缩放 %.0f%%（设置 cardScale 槽=%ld）", [self effectiveCardScale] * 100.0, (long)_slot);
     SLLog(@"[window] 卡外把手 %.0fx%.0f 距卡片=%.0fpt 无胶囊底 智能选侧（贴顶/偏上翻到底部）", SLHandleLineWidth, SLHandleLineHeight, SLHandleGap);
     SLLog(@"[window] 卡外把手 拖动/点按/双击关闭/上滑收起/下扫收纳");
@@ -1441,6 +1602,13 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     _dockShield.hidden = YES;
     _dockShield.userInteractionEnabled = NO;
     _dockShield.frame = CGRectZero;
+    // v0.1.55：关窗立刻撤下右上角悬挂提示并复位标记（下次上滑停驻重新评估）
+    _dockHint.hidden = YES;
+    _dockHintActive = NO;
+    _dockHintWanted = NO;
+    _dockHintHot = NO;
+    _dockHintShown = NO;
+    [_dockHint setHot:NO];
     _singleTapSeq++;
     _autoDockPending = NO;
     _autoDockSeq++;
@@ -1516,6 +1684,12 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
 - (void)animateCardToFrame:(CGRect)frame state:(SLWindowState)state {
     BOOL changed = (_state != state);
     _state = state;
+    // v0.1.55：落到挂靠（含拖入右上角悬挂提示松手）即消费掉悬挂提示，之后不再显示
+    if (SLWindowStateIsDocked(state)) {
+        if (_dockHintActive) SLLog(@"[window] 悬挂提示 已消费（%s） 槽=%ld", "挂靠落位", (long)_slot);
+        _dockHintActive = NO;
+        _dockHintHot = NO;
+    }
     CGSize b = _card.bounds.size;
     CGFloat scale = b.width > 0 ? frame.size.width / b.width : 1.0;
     [UIView animateWithDuration:0.30 delay:0
@@ -1836,6 +2010,15 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
         c.x = MAX(_dragVisualSize.width / 2.0, MIN(self.bounds.size.width - _dragVisualSize.width / 2.0, c.x));
         c.y = MAX(_dragVisualSize.height / 2.0, MIN(self.bounds.size.height - _dragVisualSize.height / 2.0, c.y));
         _card.center = c;
+        // v0.1.55：上滑停驻小窗 —— 拖动中卡片进入右上角悬挂提示投放区 ⇒ 提示高亮「松手悬挂」
+        if (_dockHintActive) {
+            BOOL hot = CGRectContainsPoint(CGRectInset([self dockHintFrame], -24.0, -24.0), c);
+            if (hot != _dockHintHot) {
+                _dockHintHot = hot;
+                SLLog(@"[window] 悬挂提示 %@ 槽=%ld",
+                      hot ? @"进入投放区 ⇒ 高亮（松手挂右上角）" : @"离开投放区", (long)_slot);
+            }
+        }
         [self syncChromeFrame];
         return;
     }
@@ -1852,6 +2035,21 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     }
     // v0.1.37：松手/取消把手弹回原尺寸
     [_chrome setLifted:NO];
+    // v0.1.55：上滑停驻小窗的右上角悬挂提示 —— 松手时卡片/手指落在提示投放区 ⇒ 吸附悬挂到右上角
+    if (pan.state == UIGestureRecognizerStateEnded && _dockHintActive) {
+        CGPoint rel = [pan locationInView:self.rootViewController.view];
+        CGRect zf = CGRectInset([self dockHintFrame], -24.0, -24.0);
+        BOOL inZone = CGRectContainsPoint(zf, rel) || CGRectContainsPoint(zf, _card.center);
+        _dockHintHot = NO;
+        if (inZone) {
+            [self animateCardToFrame:[self dockFrame:SLWindowStateDockedTopRight] state:SLWindowStateDockedTopRight];
+            SLLog(@"[window] 拖入悬挂提示 ⇒ 悬挂右上角 槽=%ld", (long)_slot);
+            return;
+        }
+    } else if (pan.state == UIGestureRecognizerStateCancelled && _dockHintHot) {
+        _dockHintHot = NO;
+        [self syncChromeFrame];
+    }
     // v0.1.28 D1：把手快速下扫（竖直为主）⇒ 收纳成右侧细条，保留会话；v0.1.30 可设置关闭
     if (SLSettingBool(@"stowSwipe", YES) && pan.state == UIGestureRecognizerStateEnded &&
         t.y > 110 && v.y > 420 && fabs(t.x) < fabs(t.y) * 0.9) {

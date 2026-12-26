@@ -18,6 +18,10 @@
 + (BOOL)handleGlobalDockedTouchAtPoint:(CGPoint)point;
 /// v0.1.54：只判断不触发——供 _UISystemGestureManager 识别器决定是否接管本根手指
 + (BOOL)hasDockedTapAtPoint:(CGPoint)point;
+/// v0.1.55：当前全屏前台 App 上滑到一定高度 ⇒ 收成 Slip 小窗，关闭自动吸附并显示右上角悬挂提示
++ (void)openFullscreenAppAsSmallWindow:(NSString *)bundleId;
+/// v0.1.55：是否已有打开的 Slip 窗口（全屏上滑手势闸门）
++ (BOOL)hasOpenWindow;
 /// v0.1.51：悬挂卡点按屏蔽期——恢复浮卡动画会同步把 _state 切回 Float 并重新打开托管 scene 交互，
 /// 抬起手指前必须继续按住，否则剩余触摸事件会漏进抖音等托管 App。
 + (void)setDockedTapHostTouchBlocked:(BOOL)blocked;
