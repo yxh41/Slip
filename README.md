@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.55）
+# 轻窗 Slip（PoC · v0.1.56）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -41,6 +41,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
   **v0.1.53：对齐 flyme `hostViewForSceneHandle` 的宿主通道**——改用 `[scene uiPresentationManager] → createPresenterWithIdentifier: → presentationView` 作为宿主视图，替换手拼 `_UIContextLayerHostView initWithSceneLayer:`，使远程触摸转发走系统 presenter、遵守 `userInteractionEnabled`；原 `FBSceneHostManager` 仅作 1s 超时兜底。
   **v0.1.54：对齐 flyme `registerGlobalCornerGesture` 的系统手势仲裁层**——把 `cancelsTouchesInView=YES` 的识别器注册到 `_UISystemGestureManager`，在触摸分发给前台 App 之前认领，这才是掐断抖音单击的真正层级。
   **v0.1.55：对齐 flyme `homeDockGesture` + OPPO 小窗**——独立透明窗只截屏幕底部中段 56pt，静止按压 0.25s + 上滑 ≥40pt ⇒ 把当前全屏前台 App 收成居中浮卡小窗（不自动吸附）+ 右上角常驻悬挂提示「拖至此处小窗」，拖入松手即悬挂右上角；快速上滑仍回主屏。
+  **v0.1.56：修 v0.1.55 上滑停驻无效果**——手势窗层级 1000.5→**1001.5**（高于全屏 App 宿主与 Slip 卡片窗、低于选择器/控制中心），在 `SpringBoard.applicationDidFinishLaunching` +0.8s 与 scene bounds 有效后才建窗并持续校正中段条；hitTest/触摸加诊断日志。
 - **自由缩放（v0.1.34 D3 → v0.1.39）**：卡片**外侧左下角 + 右下角各一枚圆弧拉伸手柄**（**v0.1.38 半径 24pt、线粗 5pt 圆头**，
   距卡片角 3pt 悬在卡片外，不占卡片内容），**只在浮卡态显示**（挂靠四角、收纳细条时隐藏），
   **浮卡自由移动靠近屏幕左/右边缘 ≤44pt 时只显示远离边缘那一枚圆弧**（近左边缘只显右弧、近右边缘只显左弧），
@@ -73,6 +74,10 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.56**：修「上滑停驻没效果」——手势窗层级/创建时机/诊断
+  - **真机（v0.1.55）**：无任何效果。对照 flyme：其手势窗用 `UIWindowLevelAlert + 90`；我们给 `StatusBar + 0.5`（1000.5），低于全屏 App 宿主窗口（Slip 卡片要到 1001~1001.2 才压得住），hitTest 根本落不到手势窗；且 `%ctor` 里建窗时 `UIWindowScene`/`coordinateSpace.bounds` 可能还是 0。
+  - **修复**：`Tweak.xm` 手势窗层级改 `UIWindowLevelStatusBar + 1.5`（1001.5，高于 App 宿主与 Slip 卡片窗、低于选择器/设置页 1002 与控制中心 1080）；`SLSlSetupHomeDock` 校验 scene bounds（无效则 0.3s 重试）且建窗后 `SLSlLayoutHomeDockWindow` 持续校正 frame 与中段条；新增 `%hook SpringBoard -applicationDidFinishLaunching:` 后 0.8s 重新建窗（对齐 flyme）；预热 `hasOpenWindow`；hitTest 拒/命中、触摸 Began、0.25s 内移动 ≥8pt 让给系统 均加前 12 次诊断日志。
+  - 判据升至 v0.1.56。
 - **v0.1.55**：全屏 App 底部中段「停驻上滑」收成 Slip 小窗 + 右上角悬挂提示（对齐 flyme `homeDockGesture` / OPPO 小窗）
   - **需求**：用户发 OPPO 小窗录屏——全屏 App 上滑到一定高度后，右侧出现悬挂提示，把卡片拖到右上角松手即悬挂在右上角（关闭 0.45s 自动吸附）。
   - **参考**：`_ref/flyme-multitasking-ios__Tweak.xm` 的 `homeDockWindow`/`FLMDockGestureRecognizer`（`:814`：`pressDuration=0.25`、`movementTolerance=8`、
@@ -750,3 +755,11 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
     - 拖卡片进入右上角提示块：`[window] 悬挂提示 进入投放区 ⇒ 高亮（松手挂右上角） 槽=0`（提示改「松手悬挂」并放大），
       松手 `[window] 拖入悬挂提示 ⇒ 悬挂右上角 槽=0` + `形态 右上挂靠 可视=72x156 …`，提示消失（`右上角悬挂提示 隐藏（右上挂靠）`）。
     - 普通快速上滑（0.25s 内位移 ≥8pt）仍正常回主屏；已开着 Slip 小窗时底部中段不拦截；锁屏态不触发。
+
+19. **上滑停驻无效果排查（v0.1.56）**：
+    - 启动后日志应有 `[window] 上滑停驻窗口 就绪 level=1001.5 bounds=390x844 区=底56pt …`。
+    - 全屏 App 下手指按住屏幕底部中段（x 117~273、底 56pt）不动 ≥0.25s，再上滑 ≥40pt。
+      - 若日志是 `上滑停驻 0.25s 内移动 ≥8pt ⇒ 让给系统主屏手势`：起手就滑了，需先静止按住 0.25s 再滑。
+      - 若日志是 `上滑停驻 hitTest 拒 …`：看 锁屏/有窗/前台/bounds 哪项不对。
+      - 若连 `hitTest 命中`/`触摸 Began` 都没有：手势窗层级仍不够或被更高窗口盖住，把日志发我。
+      - 成功后依次出现 `上滑停驻 长按确认 前台=…` → `上滑停驻 上滑≥40pt ⇒ 收成 Slip 小窗 + 右上角悬挂提示 前台=…` → `上滑停驻 收成小窗 槽=0 目标=…` + `右上角悬挂提示 显示 …`。

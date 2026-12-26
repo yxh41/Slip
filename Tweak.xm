@@ -336,6 +336,8 @@ static BOOL SLHomeDockEligible(void) {
     return YES;
 }
 
+static NSUInteger sSlHomeDockTouchLogCount = 0;
+
 @interface SLHomeDockGestureRecognizer : UIGestureRecognizer
 @property (nonatomic, assign) NSTimeInterval pressDuration;
 @property (nonatomic, assign) CGFloat movementTolerance;
@@ -368,6 +370,11 @@ static BOOL SLHomeDockEligible(void) {
     _pressConfirmed = NO;
     _triggered = NO;
     _pressToken += 1;
+    if (sSlHomeDockTouchLogCount < 12) {
+        sSlHomeDockTouchLogCount++;
+        SLLog(@"[window] 上滑停驻 触摸 Began 于=(%.0f,%.0f) ⇒ 静止按压 %.2fs 后成立",
+              _pressStart.x, _pressStart.y, self.pressDuration);
+    }
     NSUInteger token = _pressToken;
     __weak SLHomeDockGestureRecognizer *weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(self.pressDuration * NSEC_PER_SEC)),
@@ -389,6 +396,10 @@ static BOOL SLHomeDockEligible(void) {
         // 0.25s 静止确认前手指已移动 ≥8pt ⇒ 自行失败，把这次上滑让给系统主屏手势
         if (hypot(loc.x - _pressStart.x, loc.y - _pressStart.y) >= self.movementTolerance) {
             _pressToken += 1;
+            if (sSlHomeDockTouchLogCount < 12) {
+                sSlHomeDockTouchLogCount++;
+                SLLog(@"[window] 上滑停驻 0.25s 内移动 ≥8pt ⇒ 让给系统主屏手势 落点=(%.0f,%.0f)", loc.x, loc.y);
+            }
             self.state = UIGestureRecognizerStateFailed;
         }
         return;
@@ -494,6 +505,8 @@ static BOOL SLHomeDockEligible(void) {
 }
 @end
 
+static NSUInteger sSlHomeDockHitLogCount = 0;
+
 /// 独立透明窗口：只在「底部中段 56pt + 守门通过」时接管触摸，其它位置 hitTest 返回 nil 全穿透。
 @interface SLHomeDockWindow : UIWindow
 @end
@@ -503,8 +516,22 @@ static BOOL SLHomeDockEligible(void) {
     return NO;
 }
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    if (!SLHomeDockEligible()) return nil;
     if (!SLHomeDockPointInZone(point, self.bounds)) return nil;
+    if (!SLHomeDockEligible()) {
+        // v0.1.56：落点已进入停驻区却被守门拒 ⇒ 留痕（前 12 次），区分「窗口没收到」与「守门拒」
+        if (sSlHomeDockHitLogCount < 12) {
+            sSlHomeDockHitLogCount++;
+            SLLog(@"[window] 上滑停驻 hitTest 拒 于=(%.0f,%.0f) 锁屏=%d 有窗=%d 前台=%@ bounds=%.0fx%.0f",
+                  point.x, point.y, SLHomeDockLocked(), [SLWindow hasOpenWindow],
+                  SLHomeDockFrontmostBundleId() ?: @"<none>", self.bounds.size.width, self.bounds.size.height);
+        }
+        return nil;
+    }
+    if (sSlHomeDockHitLogCount < 12) {
+        sSlHomeDockHitLogCount++;
+        SLLog(@"[window] 上滑停驻 hitTest 命中 于=(%.0f,%.0f) 前台=%@", point.x, point.y,
+              SLHomeDockFrontmostBundleId() ?: @"<none>");
+    }
     return [super hitTest:point withEvent:event];
 }
 @end
@@ -512,10 +539,24 @@ static BOOL SLHomeDockEligible(void) {
 static SLHomeDockWindow *sSlHomeDockWindow = nil;
 static SLHomeDockController *sSlHomeDockController = nil;
 static SLHomeDockGestureRecognizer *sSlHomeDockGesture = nil;
+static UIView *sSlHomeDockZone = nil;
 static NSUInteger sSlHomeDockSetupTries = 0;
 
+/// v0.1.56：按当前屏幕 bounds 校正手势窗口与底部中段条（启动早期 bounds 可能为 0，建窗后也会变）。
+static void SLSlLayoutHomeDockWindow(void) {
+    if (!sSlHomeDockWindow) return;
+    UIWindowScene *scene = sSlHomeDockWindow.windowScene;
+    CGRect b = scene ? scene.coordinateSpace.bounds : [UIScreen mainScreen].bounds;
+    if (CGRectGetWidth(b) < 100.0 || CGRectGetHeight(b) < 100.0) return;
+    if (!CGRectEqualToRect(sSlHomeDockWindow.frame, b)) sSlHomeDockWindow.frame = b;
+    if (sSlHomeDockZone) {
+        CGRect zf = CGRectMake(CGRectGetWidth(b) * 0.30, CGRectGetHeight(b) - SLHomeDockZoneHeight,
+                               CGRectGetWidth(b) * 0.40, SLHomeDockZoneHeight);
+        if (!CGRectEqualToRect(sSlHomeDockZone.frame, zf)) sSlHomeDockZone.frame = zf;
+    }
+}
+
 static void SLSlSetupHomeDock(void) {
-    if (sSlHomeDockWindow) return;
     UIWindowScene *scene = nil;
     for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
         if (![s isKindOfClass:[UIWindowScene class]]) continue;
@@ -523,33 +564,49 @@ static void SLSlSetupHomeDock(void) {
         if (!scene) scene = ws;
         if (ws.activationState == UISceneActivationStateForegroundActive) { scene = ws; break; }
     }
+    if (sSlHomeDockWindow) {
+        SLSlLayoutHomeDockWindow();
+        return;
+    }
     if (!scene) {
-        if (sSlHomeDockSetupTries++ < 20) {
+        if (sSlHomeDockSetupTries++ < 30) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{ SLSlSetupHomeDock(); });
         } else {
-            SLLog(@"[window] 上滑停驻窗口 无可用 UIWindowScene ⇒ 关闭该手势");
+            SLLog(@"[window] 上滑停驻窗口 无可用 UIWindowScene ⇒ 未创建（手势不可用）");
+        }
+        return;
+    }
+    CGRect sb = scene.coordinateSpace.bounds;
+    if (CGRectGetWidth(sb) < 100.0 || CGRectGetHeight(sb) < 100.0) {
+        // v0.1.56：scene 已连上但 bounds 还是 0（SpringBoard 启动早期）⇒ 等布局完成再建，
+        // 否则会建出 0×0 窗口 + 空手势条，之后永远收不到触摸。
+        if (sSlHomeDockSetupTries++ < 30) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ SLSlSetupHomeDock(); });
+        } else {
+            SLLog(@"[window] 上滑停驻窗口 scene bounds 无效 %.0fx%.0f ⇒ 未创建",
+                  CGRectGetWidth(sb), CGRectGetHeight(sb));
         }
         return;
     }
     SLHomeDockWindow *w = [[SLHomeDockWindow alloc] initWithWindowScene:scene];
-    w.frame = scene.coordinateSpace.bounds;
-    // 低于 Slip 卡片窗（StatusBar+1.0/1.2）与控制中心（1080），高于全屏 App 画面
-    w.windowLevel = UIWindowLevelStatusBar + 0.5;
+    w.frame = sb;
+    // v0.1.56：v0.1.55 的 StatusBar+0.5(1000.5) 低于全屏 App 宿主窗口 ⇒ hitTest 根本不落本窗。
+    // 提到 StatusBar+1.5(1001.5)：高于全屏 App 宿主与 Slip 卡片窗(1001~1001.2)、低于选择器/设置页(1002)
+    // 与控制中心(1080)。
+    w.windowLevel = UIWindowLevelStatusBar + 1.5;
     w.backgroundColor = [UIColor clearColor];
     w.userInteractionEnabled = YES;
     UIViewController *vc = [[UIViewController alloc] initWithNibName:nil bundle:nil];
     vc.view.backgroundColor = [UIColor clearColor];
     vc.view.userInteractionEnabled = YES;
     w.rootViewController = vc;
-    CGRect b = w.bounds;
-    UIView *zone = [[UIView alloc] initWithFrame:CGRectMake(CGRectGetWidth(b) * 0.30,
-                                                           CGRectGetHeight(b) - SLHomeDockZoneHeight,
-                                                           CGRectGetWidth(b) * 0.40,
-                                                           SLHomeDockZoneHeight)];
+    UIView *zone = [[UIView alloc] initWithFrame:CGRectZero];
     zone.backgroundColor = [UIColor clearColor];
     zone.userInteractionEnabled = YES;
     [vc.view addSubview:zone];
+    sSlHomeDockZone = zone;
     sSlHomeDockController = [[SLHomeDockController alloc] init];
     sSlHomeDockGesture = [[SLHomeDockGestureRecognizer alloc] initWithTarget:sSlHomeDockController
                                                                      action:@selector(handleHomeDockGesture:)];
@@ -560,9 +617,28 @@ static void SLSlSetupHomeDock(void) {
     [zone addGestureRecognizer:sSlHomeDockGesture];
     w.hidden = NO;
     sSlHomeDockWindow = w;
-    SLLog(@"[window] 上滑停驻窗口 就绪 level=%.1f 区=底%.0fpt 中段30%%~70%%（静止按压%.2fs + 上滑%.0fpt ⇒ 收成小窗并显示右上角提示）",
-          w.windowLevel, SLHomeDockZoneHeight, sSlHomeDockGesture.pressDuration, sSlHomeDockGesture.swipeThreshold);
+    SLSlLayoutHomeDockWindow();
+    (void)[SLWindow hasOpenWindow];   // 预热 Slip 卡片窗口槽，避免首次 hitTest 里 alloc UIWindow
+    SLLog(@"[window] 上滑停驻窗口 就绪 level=%.1f bounds=%.0fx%.0f 区=底%.0fpt 中段30%%~70%%（静止按压%.2fs + 上滑%.0fpt ⇒ 收成小窗并显示右上角提示）",
+          w.windowLevel, w.bounds.size.width, w.bounds.size.height, SLHomeDockZoneHeight,
+          sSlHomeDockGesture.pressDuration, sSlHomeDockGesture.swipeThreshold);
 }
+
+/// v0.1.56：对齐 flyme 在 SpringBoard.applicationDidFinishLaunching 后再起控制器 ——
+/// 等启动完成、窗口场景与屏幕 bounds 就绪再建手势窗口。
+%hook SpringBoard
+
+- (void)applicationDidFinishLaunching:(id)application {
+    %orig;
+    (void)application;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        sSlHomeDockSetupTries = 0;
+        SLSlSetupHomeDock();
+    });
+}
+
+%end
 
 %ctor {
     @autoreleasepool {

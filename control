@@ -1,6 +1,6 @@
 Package: com.yxh41.slip
 Name: Slip
-Version: 0.1.55
+Version: 0.1.56
 Architecture: iphoneos-arm64e
 Description: 轻窗（iOS 16 roothide）：单会话可交互小窗 PoC
 Maintainer: yxh41
