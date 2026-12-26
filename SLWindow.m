@@ -53,6 +53,8 @@ static const CGFloat SLCornerGripEdgeDist = 44.0; // v0.1.38：浮卡距屏幕�
 static const CGFloat SLDockTopInset = 52.0;
 // v0.1.40：挂靠（悬挂）更小的固定尺寸比例：156 × 0.46 ≈ 72 宽、72 × 844/390 ≈ 156 高（只作缩略图，不操作内容）
 static const CGFloat SLDockedScale = 0.46;
+// v0.1.41：悬挂卡只有 72×156，点按命中区向上/左/右外扩 20pt（视觉不变，近邻点按也算点卡回浮卡）
+static const CGFloat SLDockedTapPad = 20.0;
 // D1 收纳条：贴右侧边缘的细长条，点按恢复，保留毛玻璃材质
 static const CGFloat SLStowBarWidth = 8.0;
 static const CGFloat SLStowBarHeight = 96.0;
@@ -577,6 +579,7 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     NSUInteger _topHitLogCount;
     // v0.1.18：hitTest 入口诊断（每次开窗重置，前 4 次打日志，直接观测窗口是否收到触摸）
     NSUInteger _entryLogCount;
+    NSUInteger _dockNearLogCount;   // v0.1.41：悬挂卡近区点按日志（前 8 次，确认近邻点按被认领）
 }
 
 + (instancetype)shared {
@@ -974,6 +977,15 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     }
 }
 
+/// v0.1.41：悬挂态点按认领区——视觉卡片仍 72×156，命中区向上/左/右外扩 SLDockedTapPad，
+/// 底边不外扩（避让 Home 指示条与右下角触发区）。
+- (CGRect)dockedTapFrameForCardFrame:(CGRect)card {
+    return CGRectMake(card.origin.x - SLDockedTapPad,
+                      card.origin.y - SLDockedTapPad,
+                      card.size.width + SLDockedTapPad * 2.0,
+                      card.size.height + SLDockedTapPad);
+}
+
 // 窗口铺满整屏但只在卡片可视矩形内认领触摸，其余区域以及关闭动画期间一律穿透。
 // 🔴 v0.1.20：不再先用手工算出的 visualCardFrame 把触摸挡掉——先问 UIKit 真实命中（superHit），
 // 并用 _card.frame（含 transform 的权威矩形）兜底；顶部区返回 rootViewController.view（pan/tap 挂在这里）。
@@ -985,9 +997,18 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     CGPoint local = [self convertPoint:point toView:self.rootViewController.view];
     CGRect card = _card.frame;
     BOOL geomInCard = CGRectContainsPoint(card, local);
-    BOOL inCard = hitInCard || geomInCard;
     BOOL stowed = (_state == SLWindowStateStowed);
     BOOL dockedNow = SLWindowStateIsDocked(_state);
+    // v0.1.41：悬挂卡点按近区（外扩 20pt，视觉卡片不变）
+    BOOL inDockNear = dockedNow && !geomInCard &&
+                      CGRectContainsPoint([self dockedTapFrameForCardFrame:card], local);
+    if (inDockNear && _dockNearLogCount < 8) {
+        _dockNearLogCount++;
+        SLLog(@"[window] 悬挂点按近区命中 p=(%.0f,%.0f) 卡=(%.0f,%.0f;%.0fx%.0f) 外扩=%.0fpt 槽=%ld",
+              local.x, local.y, CGRectGetMinX(card), CGRectGetMinY(card), card.size.width, card.size.height,
+              SLDockedTapPad, (long)_slot);
+    }
+    BOOL inCard = hitInCard || geomInCard || inDockNear;
     BOOL inCorner = ([self cornerGripRightVisibleForCardFrame:card] &&
                      CGRectContainsPoint([self cornerHitFrameForCardFrame:card right:YES], local)) ||
                     ([self cornerGripLeftVisibleForCardFrame:card] &&
@@ -1176,6 +1197,7 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     _entryLogCount = 0;
     _hitLogCount = 0;
     _topHitLogCount = 0;
+    _dockNearLogCount = 0;
     for (UIView *v in _card.sceneContainer.subviews) [v removeFromSuperview];
     _mountedSceneStack = nil;
     _mountedKeyboardStack = nil;
@@ -1494,7 +1516,8 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     if (!_open || _closing || self.hidden || !self.userInteractionEnabled) return NO;
     if (_state == SLWindowStateStowed) return CGRectContainsPoint([self stowBarHitFrame], p);
     // v0.1.40：悬挂态无把手，整张卡片都可点（点按恢复居中浮卡）
-    if (SLWindowStateIsDocked(_state)) return CGRectContainsPoint([self visualCardFrame], p);
+    if (SLWindowStateIsDocked(_state))
+        return CGRectContainsPoint([self dockedTapFrameForCardFrame:[self visualCardFrame]], p);
     return CGRectContainsPoint([self topHandleHitFrameForCardFrame:[self visualCardFrame]], p);
 }
 
@@ -1515,7 +1538,8 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     // v0.1.40：悬挂态只响应点按（整卡）、不响应拖动
     if (SLWindowStateIsDocked(_state)) {
         if (g == _topPan) return NO;
-        return CGRectContainsPoint([self visualCardFrame], p);
+        // v0.1.41：点按认领区外扩 20pt（上/左/右），小卡片也容易点中
+        return CGRectContainsPoint([self dockedTapFrameForCardFrame:[self visualCardFrame]], p);
     }
     return [self sl_pointInTopHandle:p];
 }
@@ -1534,7 +1558,8 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     if (g != _topPan && g != _topTap) return YES;
     if (SLWindowStateIsDocked(_state)) {
         if (g == _topPan) return NO;
-        return CGRectContainsPoint([self visualCardFrame], [g locationInView:self.rootViewController.view]);
+        return CGRectContainsPoint([self dockedTapFrameForCardFrame:[self visualCardFrame]],
+                                   [g locationInView:self.rootViewController.view]);
     }
     return [self sl_pointInTopHandle:[g locationInView:self.rootViewController.view]];
 }
