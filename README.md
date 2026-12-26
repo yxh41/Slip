@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.51）
+# 轻窗 Slip（PoC · v0.1.52）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -37,6 +37,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
   **v0.1.49：点击悬挂卡恢复浮窗时吞掉该手指点击串（位移 <15pt），不再触发托管 App 的 tap（如抖音暂停）**。
   **v0.1.50：连 Began 一起吞（指针 + 0.30s 时间窗兜底），彻底阻断触摸进托管 App 远程 scene**。
   **v0.1.51：悬挂点按屏蔽期按住托管 scene 交互直到手指抬起**（`setDockedTapHostTouchBlocked:`），整串触摸无条件吞到抬手、1.00s 时间窗兜底，解掉「恢复动画同步重开 scene 交互 + 抬手漏事件」导致的抖音暂停/播放。
+  **v0.1.52：对齐 flyme `transitionFloatingWindowToCentered` → `setFloatingApplicationInputBlocked:YES`**——恢复浮卡动画全程保持 `_dockShield` 盖住整卡 + 直接禁用 `_UIContextLayerHostView` 本身交互，动画 completion 才解除。
 - **自由缩放（v0.1.34 D3 → v0.1.39）**：卡片**外侧左下角 + 右下角各一枚圆弧拉伸手柄**（**v0.1.38 半径 24pt、线粗 5pt 圆头**，
   距卡片角 3pt 悬在卡片外，不占卡片内容），**只在浮卡态显示**（挂靠四角、收纳细条时隐藏），
   **浮卡自由移动靠近屏幕左/右边缘 ≤44pt 时只显示远离边缘那一枚圆弧**（近左边缘只显右弧、近右边缘只显左弧），
@@ -69,6 +70,17 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.52**：对齐 flyme 恢复居中期间的输入屏蔽，彻底解掉抖音暂停/播放
+  - **真机（v0.1.51）**：全局吞 Began + 按住容器交互到抬手仍未解掉抖音暂停/播放。回看参考实现
+    `doimty/flyme-multitasking-ios`：`transitionFloatingWindowToCentered` 在动画开始前调
+    `setFloatingApplicationInputBlocked:YES`，把 `floatingHostView.userInteractionEnabled = NO` 并重新打开
+    盖住整张卡的 `floatingDockInteractionShield`，**直到 0.42s 动画 completion** 才 `configureFloatingInteractionForDockedState` 解除；
+    且 `userInteractionEnabled=NO` 是直接设在 `FBSceneHostManager` 返回的 host view 本身，不是只设外层容器。
+  - **修复**：`SLWindow` 新增 `_dockRestoreBlocking`，`handleDockShieldTouchDown`/`handleDockShieldTap:` 置位并在
+    `animateCardToFrame:` completion 复位；`syncChromeFrame` 中 `hostTouchAllowed` 同时受其约束，并把
+    `_mountedSceneStack`/`_mountedKeyboardStack` 的直接子视图（`_UIContextLayerHostView` 本体）也设
+    `userInteractionEnabled = hostTouchAllowed`；`_dockShield` 在恢复动画期盖住整张卡片，`closeHandingBack:` 复位。
+  - 判据升至 v0.1.52。
 - **v0.1.51**：按住托管 scene 交互直到手指抬起，彻底解掉抖音暂停/播放
   - **真机（v0.1.50）**：`(347,723)`/`(342,723)` 卡内点按已打 `全局吞悬挂点击 Began`，仍触发抖音暂停/播放——根因是
     `handleDockShieldTouchDown` 同步把 `_state` 切回 Float 并 `syncChromeFrame`，**在手指没抬时就重新打开了托管 scene 交互**；
@@ -681,7 +693,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
       点卡片期间不会点进 App（剪裁画面只是缩略图，不响应 App 内按钮/滚动）；在悬挂卡片上拖动不应移动卡片。
     - 浮卡拉右下角圆弧：拖动中只有右下那枚鼓起/投影加深；松手只有右下那枚回弹，左侧圆弧不应跟着弹一下（拉左下同理）；回到浮卡两枚刚出现时都弹入属正常。
 
-17. **悬挂态点按 = 全局事件入口连 Began 一起吞，并按住托管 scene 交互到抬手，不误触 App（卡身 + 12pt 手指容差）（v0.1.51）**：
+17. **悬挂态点按 = 全局事件入口连 Began 一起吞 + 恢复动画全程整卡盾与宿主禁交互，不误触 App（卡身 + 12pt 手指容差）（v0.1.52）**：
     - 悬挂卡仍为 **72×156** 且不显示把手；点卡片内任意位置（按下即生效，不用等抬手）：立即回居中浮卡，
       日志先出 `[window] 悬挂窗口事件 于=(…) 卡内=是 容差内=是 槽=…`，再 `交互盾按下 ⇒ 恢复居中浮卡 槽=…`，随后 `形态 居中浮卡 …`
       （按压被 `sendEvent:` 整串吞掉，不会再出现 `hitTest 入口`/`悬挂拦截`）。

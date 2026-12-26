@@ -605,6 +605,9 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     __unsafe_unretained UITouch *_dockSwallowTouch;
     NSUInteger _dockEventLogCount;
     NSUInteger _dockGlobalLogCount;   // v0.1.48：全局触摸拦截日志（前 8 次）
+    // v0.1.52：对齐 flyme transitionFloatingWindowToCentered → setFloatingApplicationInputBlocked:YES，
+    // 恢复浮卡动画期间保持输入屏蔽（盾盖住整卡 + 宿主视图禁用交互），动画 completion 才解除
+    BOOL _dockRestoreBlocking;
 }
 
 /// v0.1.51：悬挂卡点按屏蔽期开关。animateCardToFrame: 会在 Began 当帧同步把 _state 切回 Float
@@ -1052,18 +1055,23 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
             if (_open && !_closing) SLLog(@"[window] 角落手柄 隐藏（%@） 槽=%ld", SLWindowStateName(_state), (long)_slot);
         }
     }
-    // v0.1.48：悬挂态禁用托管 scene 栈交互（对齐 flyme 挂靠态 floatingHostView.userInteractionEnabled=NO），
-    // 防止 _UIContextLayerHostView 远程视图把卡内触摸直接抢走（卡内触摸从未进过本窗口 sendEvent:）
-    BOOL hostTouchAllowed = !SLWindowStateIsDocked(_state) && !sSlDockedTapHostTouchBlocked;
+    // v0.1.48/52：对齐 flyme 挂靠态 floatingHostView.userInteractionEnabled=NO 与
+    // 恢复居中期间 setFloatingApplicationInputBlocked:YES；hostTouchAllowed 为 NO 时连
+    // _UIContextLayerHostView 本身也一并禁用（只设外层容器挡不住远程视图）。
+    BOOL hostTouchAllowed = !SLWindowStateIsDocked(_state) &&
+                            !sSlDockedTapHostTouchBlocked && !_dockRestoreBlocking;
     _card.sceneContainer.userInteractionEnabled = hostTouchAllowed;
     _mountedSceneStack.userInteractionEnabled = hostTouchAllowed;
     _mountedKeyboardStack.userInteractionEnabled = hostTouchAllowed;
-    // v0.1.45：悬挂态交互盾——盖在卡片 + 10pt 容差区上；点按由盾上的 _dockTap 原生命中
-    BOOL dockShieldOn = _open && !_closing && SLWindowStateIsDocked(_state);
+    for (UIView *v in _mountedSceneStack.subviews) v.userInteractionEnabled = hostTouchAllowed;
+    for (UIView *v in _mountedKeyboardStack.subviews) v.userInteractionEnabled = hostTouchAllowed;
+    // v0.1.52：恢复浮卡动画期间盾仍盖住整张卡（flyme 同款），completion 才撤下并放开宿主交互
+    BOOL dockShieldOn = _open && !_closing && (SLWindowStateIsDocked(_state) || _dockRestoreBlocking);
     _dockShield.hidden = !dockShieldOn;
     _dockShield.userInteractionEnabled = dockShieldOn;
     if (dockShieldOn) {
-        _dockShield.frame = [self dockedTapFrameForCardFrame:[self visualCardFrame]];
+        CGRect cardFrame = [self visualCardFrame];
+        _dockShield.frame = _dockRestoreBlocking ? cardFrame : [self dockedTapFrameForCardFrame:cardFrame];
         [self.rootViewController.view bringSubviewToFront:_dockShield];
     } else {
         _dockShield.frame = CGRectZero;
@@ -1418,6 +1426,7 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
 - (void)closeHandingBack:(BOOL)handBack {
     if (!_open || _closing) return;
     _closing = YES;
+    _dockRestoreBlocking = NO;
     // v0.1.45：关窗立刻撤下悬挂交互盾
     _dockShield.hidden = YES;
     _dockShield.userInteractionEnabled = NO;
@@ -1507,6 +1516,11 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
         _card.transform = CGAffineTransformMakeScale(scale, scale);
         [self syncChromeFrame];
     } completion:^(BOOL finished) {
+        // v0.1.52（对齐 flyme）：恢复浮卡动画结束后才解除输入屏蔽并撤下整卡交互盾
+        if (_dockRestoreBlocking) {
+            _dockRestoreBlocking = NO;
+            [self syncChromeFrame];
+        }
         if (changed) {
             SLLog(@"[window] 形态 %@ 可视=%.0fx%.0f 内容比例=%.3f 槽=%ld",
                   SLWindowStateName(state), frame.size.width, frame.size.height,
@@ -1716,6 +1730,7 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     _singleTapSeq++;
     _autoDockPending = NO;
     _autoDockSeq++;
+    _dockRestoreBlocking = YES;   // v0.1.52：整卡交互盾 + 宿主禁用保持到恢复动画 completion
     [self animateCardToFrame:[self floatFrame] state:SLWindowStateFloat];
     SLLog(@"[window] 交互盾按下 ⇒ 恢复居中浮卡 槽=%ld", (long)_slot);
 }
@@ -1728,6 +1743,7 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     _singleTapSeq++;
     _autoDockPending = NO;
     _autoDockSeq++;
+    _dockRestoreBlocking = YES;
     [self animateCardToFrame:[self floatFrame] state:SLWindowStateFloat];
     SLLog(@"[window] 点按悬挂卡片 ⇒ 恢复居中浮卡 槽=%ld", (long)_slot);
 }
