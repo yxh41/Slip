@@ -646,6 +646,16 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     return NO;
 }
 
+/// v0.1.54：系统手势管理器抢占前只判定，不改形态、不记日志。
++ (BOOL)hasDockedTapAtPoint:(CGPoint)point {
+    for (NSInteger slot = 0; slot < SLMaxWindows; slot++) {
+        SLWindow *w = [self windowForSlot:slot];
+        if (!w->_open || w->_closing || !SLWindowStateIsDocked(w->_state)) continue;
+        if (CGRectContainsPoint([w dockedTapFrameForCardFrame:[w visualCardFrame]], point)) return YES;
+    }
+    return NO;
+}
+
 + (instancetype)shared {
     return [self windowForSlot:0];
 }

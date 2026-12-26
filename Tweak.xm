@@ -97,6 +97,105 @@ static SLTriggerView *SLEnsureTriggerOnView(UIView *hostView) {
 
 %end
 
+// v0.1.54：对齐 flyme registerGlobalCornerGesture —— 真正能掐断「触摸进前台 App」的是
+// _UISystemGestureManager 的全局手势仲裁（在 SpringBoard 把 IOHID 触摸分发给前台 scene 之前）。
+// v0.1.48~53 全在其下游（UIApplication sendEvent: / UIWindow / host view），因此都挡不住抖音单击。
+@interface SLDockSystemGestureRecognizer : UILongPressGestureRecognizer
+@end
+
+@implementation SLDockSystemGestureRecognizer
+- (BOOL)canBePreventedByGestureRecognizer:(UIGestureRecognizer *)preventingGestureRecognizer {
+    (void)preventingGestureRecognizer;
+    return NO;
+}
+- (BOOL)canPreventGestureRecognizer:(UIGestureRecognizer *)preventedGestureRecognizer {
+    (void)preventedGestureRecognizer;
+    return YES;
+}
+- (BOOL)shouldRequireFailureOfGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
+    (void)otherGestureRecognizer;
+    return NO;
+}
+- (BOOL)shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
+    (void)otherGestureRecognizer;
+    return NO;
+}
+@end
+
+static __unsafe_unretained UITouch *sSlDockClaimedTouch = nil;
+static CGPoint sSlDockClaimedStart = CGPointZero;
+static CFAbsoluteTime sSlDockTailUntil = 0.0;
+static BOOL sSlDockClaimedInTrigger = NO;
+static NSUInteger sSlDockBlockSeq = 0;
+static NSUInteger sSlDockSwallowLogCount = 0;
+
+static SLDockSystemGestureRecognizer *sSlDockSystemGesture = nil;
+
+@interface SLDockSystemGestureDelegate : NSObject <UIGestureRecognizerDelegate>
+- (void)handleDockGesture:(UILongPressGestureRecognizer *)g;
+@end
+
+@implementation SLDockSystemGestureDelegate
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch {
+    if (g != sSlDockSystemGesture) return NO;
+    return [SLWindow hasDockedTapAtPoint:[touch locationInView:nil]];
+}
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
+    if (g != sSlDockSystemGesture) return NO;
+    return [SLWindow hasDockedTapAtPoint:[g locationInView:nil]];
+}
+- (void)handleDockGesture:(UILongPressGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateBegan) return;
+    CGPoint p = [g locationInView:nil];
+    if (![SLWindow hasDockedTapAtPoint:p]) return;
+    [SLWindow setDockedTapHostTouchBlocked:YES];
+    // 同时让全局 sendEvent 兜底吞掉该手指后续 1.00s 事件（指针跨事件可能不稳，靠时间窗）
+    sSlDockClaimedTouch = nil;
+    sSlDockClaimedStart = p;
+    sSlDockTailUntil = CFAbsoluteTimeGetCurrent() + 1.00;
+    sSlDockClaimedInTrigger = NO;
+    sSlDockBlockSeq++;
+    if ([SLWindow handleGlobalDockedTouchAtPoint:p]) {
+        SLLog(@"[window] 系统手势接管悬挂卡 于=(%.0f,%.0f)", p.x, p.y);
+    } else {
+        [SLWindow setDockedTapHostTouchBlocked:NO];
+    }
+}
+@end
+
+static SLDockSystemGestureDelegate *sSlDockSystemGestureDelegate = nil;
+
+static void SLSlRegisterSystemGesture(void) {
+    Class mgrCls = NSClassFromString(@"_UISystemGestureManager");
+    SEL sharedSel = NSSelectorFromString(@"sharedInstance");
+    id mgr = (mgrCls && [mgrCls respondsToSelector:sharedSel])
+        ? ((id (*)(id, SEL))objc_msgSend)(mgrCls, sharedSel) : nil;
+    SEL dcSel = NSSelectorFromString(@"displayConfiguration");
+    id dc = ([UIScreen.mainScreen respondsToSelector:dcSel])
+        ? ((id (*)(id, SEL))objc_msgSend)(UIScreen.mainScreen, dcSel) : nil;
+    SEL idSel = NSSelectorFromString(@"identity");
+    id identity = (dc && [dc respondsToSelector:idSel])
+        ? ((id (*)(id, SEL))objc_msgSend)(dc, idSel) : nil;
+    SEL regSel = NSSelectorFromString(@"addGestureRecognizer:toDisplayWithIdentity:");
+    if (!mgr || !identity || ![mgr respondsToSelector:regSel]) {
+        SLLog(@"[window] 系统手势管理器不可用 ⇒ 仅走全局 sendEvent 兜底");
+        return;
+    }
+    sSlDockSystemGestureDelegate = [[SLDockSystemGestureDelegate alloc] init];
+    SLDockSystemGestureRecognizer *g = [[SLDockSystemGestureRecognizer alloc]
+        initWithTarget:sSlDockSystemGestureDelegate action:@selector(handleDockGesture:)];
+    g.delegate = sSlDockSystemGestureDelegate;
+    g.minimumPressDuration = 0.0;
+    g.allowableMovement = CGFLOAT_MAX;
+    g.cancelsTouchesInView = YES;
+    g.delaysTouchesBegan = NO;
+    g.delaysTouchesEnded = NO;
+    g.enabled = YES;
+    ((void (*)(id, SEL, id, id))objc_msgSend)(mgr, regSel, g, identity);
+    sSlDockSystemGesture = g;
+    SLLog(@"[window] 系统手势管理器已注册 manager=%@ identity=%@", NSStringFromClass([mgr class]), identity);
+}
+
 // v0.1.48：卡内触摸被托管 scene 的 remote view / 更高层窗口抢走，从未进过 SLWindow 的
 // hitTest / sendEvent: ⇒ 在 SpringBoard 的 UIApplication 事件总入口先于任何窗口分发拦截。
 // v0.1.49：吞掉点击串 Moved/Ended（位移 <15pt）。
@@ -108,13 +207,6 @@ static SLTriggerView *SLEnsureTriggerOnView(UIView *hostView) {
 //   ② 0.30s 时间窗短于恢复动画 0.30s + 抬手耗时，且 moved>=15pt 抖动会放行整串。
 //   现在：非下角触发区起手 ⇒ 整串（Began/Moved/Ended）无条件吞到抬手，1.00s 时间窗兜底；
 //   下角触发区起手仍保留位移 <15pt 才吞的规则，不破坏下角上滑开新窗。
-static __unsafe_unretained UITouch *sSlDockClaimedTouch = nil;
-static CGPoint sSlDockClaimedStart = CGPointZero;
-static CFAbsoluteTime sSlDockTailUntil = 0.0;
-static BOOL sSlDockClaimedInTrigger = NO;
-static NSUInteger sSlDockBlockSeq = 0;
-static NSUInteger sSlDockSwallowLogCount = 0;
-
 static void SLSlEndDockTapSuppression(void) {
     sSlDockClaimedTouch = nil;
     sSlDockTailUntil = 0.0;
@@ -186,6 +278,10 @@ static void SLSlEndDockTapSuppression(void) {
     @autoreleasepool {
         %init;
         SLLog(@"Slip %s ctor (%s) target=%@", SL_VERSION, __DATE__, SLTargetBundleId());
+        // v0.1.54：系统手势仲裁层注册必须在触摸分发给前台 App 之前完成。
+        dispatch_async(dispatch_get_main_queue(), ^{
+            SLSlRegisterSystemGesture();
+        });
 
         int openToken = -1, closeToken = -1, settingsToken = -1;
         notify_register_dispatch(SL_OPEN_NOTIFICATION, &openToken, dispatch_get_main_queue(), ^(int token) {
