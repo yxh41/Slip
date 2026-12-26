@@ -14,6 +14,10 @@
 + (void)triggerOpenWithBundleId:(NSString *)bundleId;
 /// 关闭所有已开窗口（外部 close 通知用）。
 + (void)closeAllWindows;
+/// v0.1.48：SpringBoard 全局触摸入口（UIApplication sendEvent:）分发前的悬挂卡点按兜底
++ (BOOL)handleGlobalDockedTouchAtPoint:(CGPoint)point;
+/// 悬挂态交互盾按下即回浮卡（全局入口与窗口事件共用）
+- (void)handleDockShieldTouchDown;
 - (void)openWithBundleId:(NSString *)bundleId;
 - (void)close;
 @end

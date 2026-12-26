@@ -97,6 +97,24 @@ static SLTriggerView *SLEnsureTriggerOnView(UIView *hostView) {
 
 %end
 
+// v0.1.48：卡内触摸被托管 scene 的 remote view / 更高层窗口抢走，从未进过 SLWindow 的
+// hitTest / sendEvent: ⇒ 在 SpringBoard 的 UIApplication 事件总入口先于任何窗口分发拦截。
+// 只触发悬挂窗回浮卡，不吞事件（避免破坏下角上滑等 SpringBoard 手势链）。
+%hook UIApplication
+
+- (void)sendEvent:(UIEvent *)event {
+    if (event.type == UIEventTypeTouches) {
+        for (UITouch *t in event.allTouches) {
+            if (t.phase != UITouchPhaseBegan) continue;
+            CGPoint p = [t locationInView:nil];
+            if ([SLWindow handleGlobalDockedTouchAtPoint:p]) break;
+        }
+    }
+    %orig;
+}
+
+%end
+
 %ctor {
     @autoreleasepool {
         %init;

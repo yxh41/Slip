@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.47）
+# 轻窗 Slip（PoC · v0.1.48）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -33,6 +33,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
   **v0.1.45：悬挂态盖透明交互盾（参考 flyme `floatingDockInteractionShield`），`UITapGestureRecognizer` 直接挂在盾上**（盾 = 卡片 + 四周 10pt 手指容差；UIKit 原生命中即回浮卡，10pt 外仍穿透）。
   **v0.1.46：交互盾自己接 touch-down（`SLDockShieldView -touchesBegan:`）**，悬挂态 `hitTest:` 无条件判给盾（不看 superHit），按下瞬间就回浮卡。
   **v0.1.47：悬挂态点按下沉到窗口 `sendEvent:`**——任何摸到本窗口的触摸按坐标直接认（卡片本体 + 12pt 手指容差），按下即回浮卡并吞掉整串触摸；附 `悬挂窗口事件` 日志看落点。
+  **v0.1.48：卡内触摸被托管 scene/更高层窗口抢走** ⇒ 在 SpringBoard `UIApplication sendEvent:` 总入口再加一道全局拦截，且悬挂态禁用托管 scene 栈交互。
 - **自由缩放（v0.1.34 D3 → v0.1.39）**：卡片**外侧左下角 + 右下角各一枚圆弧拉伸手柄**（**v0.1.38 半径 24pt、线粗 5pt 圆头**，
   距卡片角 3pt 悬在卡片外，不占卡片内容），**只在浮卡态显示**（挂靠四角、收纳细条时隐藏），
   **浮卡自由移动靠近屏幕左/右边缘 ≤44pt 时只显示远离边缘那一枚圆弧**（近左边缘只显右弧、近右边缘只显左弧），
@@ -65,6 +66,18 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.48**：修复「点卡片本体没反应」——根因是卡内触摸根本没进 Slip 窗口
+  - **真机日志（v0.1.47，14:00 那段）**：唯一一次成功恢复的落点 `(354,644)` 打的是 `卡内=否 容差内=是`；
+    此前所有「点卡片本体」的尝试**连一条 `悬挂窗口事件` 或 `hitTest 入口` 都没有**——说明卡内触摸被卡片里的 `_UIContextLayerHostView` 远程视图 / 更高层窗口直接拿走，
+    从没走到 `SLWindow` 的 `hitTest:` / `sendEvent:`，因此 v0.1.45~47 在窗口内部做的一切都够不着卡内。
+  - **修复两处**：
+    1. `Tweak.xm` 新增 `%hook UIApplication - (void)sendEvent:`：在 SpringBoard 事件总入口、任何窗口 hitTest 之前，
+       遍历 `UITouchPhaseBegan`，取 `[t locationInView:nil]` 调 `[SLWindow handleGlobalDockedTouchAtPoint:]`；
+       落在任一悬挂窗的 `dockedTapFrameForCardFrame:`（卡片本体 + 12pt 容差）内就**立即回浮卡**；不吞事件（避免破坏下角上滑等 SpringBoard 手势链）。
+       新日志 `[window] 全局触摸拦截 悬挂卡 于=(…) 卡=(…;…x…) 卡内=是/否 槽=…`（前 8 次，ivar `_dockGlobalLogCount` 开窗清零）。
+    2. `syncChromeFrame` 悬挂态禁用托管 scene 栈交互（`_card.sceneContainer`/`_mountedSceneStack`/`_mountedKeyboardStack` 的 `userInteractionEnabled=NO`），
+       对齐 flyme 挂靠态 `floatingHostView.userInteractionEnabled=NO`，从源头减少远程视图抢触摸；回到浮卡恢复 YES。
+  - 判据升至 v0.1.48。
 - **v0.1.47**：悬挂态点按下沉到窗口事件入口（`sendEvent:`），彻底不依赖 hitTest / 手势 / 层级
   - **真机日志（v0.1.46，13:34 那段）**：5 次恢复全部来自**卡片本体之外的落点**——`(350,647)` 卡顶 654 上方 7pt、`(345,652)` 4pt、`(300,718)` 卡左 308 外 8pt、`(344,645)` 9pt，
     全部命中 `悬挂点按容差命中` → `悬挂拦截 ⇒ 交交互盾` → `交互盾按下 ⇒ 恢复居中浮卡`；
@@ -640,7 +653,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
       点卡片期间不会点进 App（剪裁画面只是缩略图，不响应 App 内按钮/滚动）；在悬挂卡片上拖动不应移动卡片。
     - 浮卡拉右下角圆弧：拖动中只有右下那枚鼓起/投影加深；松手只有右下那枚回弹，左侧圆弧不应跟着弹一下（拉左下同理）；回到浮卡两枚刚出现时都弹入属正常。
 
-17. **悬挂态点按 = 窗口事件入口按下即回浮卡（卡身 + 12pt 手指容差）（v0.1.47）**：
+17. **悬挂态点按 = 全局事件入口 + 窗口入口双重拦截（卡身 + 12pt 手指容差）（v0.1.48）**：
     - 悬挂卡仍为 **72×156** 且不显示把手；点卡片内任意位置（按下即生效，不用等抬手）：立即回居中浮卡，
       日志先出 `[window] 悬挂窗口事件 于=(…) 卡内=是 容差内=是 槽=…`，再 `交互盾按下 ⇒ 恢复居中浮卡 槽=…`，随后 `形态 居中浮卡 …`
       （按压被 `sendEvent:` 整串吞掉，不会再出现 `hitTest 入口`/`悬挂拦截`）。

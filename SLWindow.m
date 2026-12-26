@@ -604,6 +604,29 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     // v0.1.47：窗口 sendEvent: 直接捕获悬挂态触摸（不依赖 hitTest/手势/层级）
     __unsafe_unretained UITouch *_dockSwallowTouch;
     NSUInteger _dockEventLogCount;
+    NSUInteger _dockGlobalLogCount;   // v0.1.48：全局触摸拦截日志（前 8 次）
+}
+
+/// v0.1.48：SpringBoard UIApplication sendEvent: 入口调用——在任何窗口 hitTest 之前，
+/// 只要触摸落在本窗悬挂卡的容差区（含卡片本体）就立即回浮卡；返回 YES 表示命中并已处理。
++ (BOOL)handleGlobalDockedTouchAtPoint:(CGPoint)point {
+    for (NSInteger slot = 0; slot < SLMaxWindows; slot++) {
+        SLWindow *w = [self windowForSlot:slot];
+        if (!w->_open || w->_closing || !SLWindowStateIsDocked(w->_state)) continue;
+        CGRect card = [w visualCardFrame];
+        CGRect tap = [w dockedTapFrameForCardFrame:card];
+        if (!CGRectContainsPoint(tap, point)) continue;
+        BOOL inBody = CGRectContainsPoint(card, point);
+        if (w->_dockGlobalLogCount < 8) {
+            w->_dockGlobalLogCount++;
+            SLLog(@"[window] 全局触摸拦截 悬挂卡 于=(%.0f,%.0f) 卡=(%.0f,%.0f;%.0fx%.0f) 卡内=%@ 槽=%ld",
+                  point.x, point.y, CGRectGetMinX(card), CGRectGetMinY(card), card.size.width, card.size.height,
+                  inBody ? @"是" : @"否", (long)slot);
+        }
+        [w handleDockShieldTouchDown];
+        return YES;
+    }
+    return NO;
 }
 
 + (instancetype)shared {
@@ -1015,6 +1038,12 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
             if (_open && !_closing) SLLog(@"[window] 角落手柄 隐藏（%@） 槽=%ld", SLWindowStateName(_state), (long)_slot);
         }
     }
+    // v0.1.48：悬挂态禁用托管 scene 栈交互（对齐 flyme 挂靠态 floatingHostView.userInteractionEnabled=NO），
+    // 防止 _UIContextLayerHostView 远程视图把卡内触摸直接抢走（卡内触摸从未进过本窗口 sendEvent:）
+    BOOL hostTouchAllowed = !SLWindowStateIsDocked(_state);
+    _card.sceneContainer.userInteractionEnabled = hostTouchAllowed;
+    _mountedSceneStack.userInteractionEnabled = hostTouchAllowed;
+    _mountedKeyboardStack.userInteractionEnabled = hostTouchAllowed;
     // v0.1.45：悬挂态交互盾——盖在卡片 + 10pt 容差区上；点按由盾上的 _dockTap 原生命中
     BOOL dockShieldOn = _open && !_closing && SLWindowStateIsDocked(_state);
     _dockShield.hidden = !dockShieldOn;
@@ -1301,6 +1330,7 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     _dockNearLogCount = 0;
     _dockHitLogCount = 0;
     _dockEventLogCount = 0;
+    _dockGlobalLogCount = 0;
     _dockSwallowTouch = nil;
     for (UIView *v in _card.sceneContainer.subviews) [v removeFromSuperview];
     _mountedSceneStack = nil;
