@@ -99,16 +99,39 @@ static SLTriggerView *SLEnsureTriggerOnView(UIView *hostView) {
 
 // v0.1.48：卡内触摸被托管 scene 的 remote view / 更高层窗口抢走，从未进过 SLWindow 的
 // hitTest / sendEvent: ⇒ 在 SpringBoard 的 UIApplication 事件总入口先于任何窗口分发拦截。
-// 只触发悬挂窗回浮卡，不吞事件（避免破坏下角上滑等 SpringBoard 手势链）。
+// v0.1.49：点击悬挂卡时吞掉该手指的 Moved/Ended（位移 <15pt 视为点击），
+// 避免触摸继续送进托管 App 触发 tap（如抖音暂停）；若位移 >=15pt（下角上滑/拖动）则放行，不破坏手势链。
+static __unsafe_unretained UITouch *sSlDockClaimedTouch = nil;
+static CGPoint sSlDockClaimedStart = CGPointZero;
+
 %hook UIApplication
 
 - (void)sendEvent:(UIEvent *)event {
     if (event.type == UIEventTypeTouches) {
+        BOOL swallow = NO;
         for (UITouch *t in event.allTouches) {
-            if (t.phase != UITouchPhaseBegan) continue;
-            CGPoint p = [t locationInView:nil];
-            if ([SLWindow handleGlobalDockedTouchAtPoint:p]) break;
+            if (sSlDockClaimedTouch && t == sSlDockClaimedTouch) {
+                CGPoint p = [t locationInView:nil];
+                CGFloat moved = fabs(p.x - sSlDockClaimedStart.x) + fabs(p.y - sSlDockClaimedStart.y);
+                if (moved >= 15.0) {
+                    sSlDockClaimedTouch = nil;          // 明显移动 ⇒ 放行给下角上滑等手势
+                } else if (t.phase == UITouchPhaseEnded || t.phase == UITouchPhaseCancelled) {
+                    sSlDockClaimedTouch = nil;
+                    swallow = YES;                       // 点击抬手 ⇒ 吞掉，App 的 tap 识别器收不到
+                } else if (t.phase == UITouchPhaseMoved) {
+                    swallow = YES;                       // 小位移移动一并吞掉
+                }
+                continue;
+            }
+            if (t.phase == UITouchPhaseBegan) {
+                CGPoint p = [t locationInView:nil];
+                if ([SLWindow handleGlobalDockedTouchAtPoint:p]) {
+                    sSlDockClaimedTouch = t;             // 只记指针，Began 照常放行让手势链正常起手
+                    sSlDockClaimedStart = p;
+                }
+            }
         }
+        if (swallow) return;
     }
     %orig;
 }
