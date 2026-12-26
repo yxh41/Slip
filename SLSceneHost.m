@@ -259,6 +259,53 @@ static UIView *SLBuildKeyboardStack(FBScene *scene) {
     return keyboardStack;
 }
 
+/// v0.1.53：对齐 flyme hostViewForSceneHandle —— 用系统 uiPresentationManager 的
+/// presentationView 作为宿主视图。远程触摸转发走系统 presenter 通道，遵守 userInteractionEnabled，
+/// 避免手拼 _UIContextLayerHostView initWithSceneLayer: 绕过 UIKit 命中/交互开关。
+static UIView *SLAcquirePresenterHost(id scene, id existingPresenter,
+                                      id *managerOut, id *presenterOut) {
+    id manager = nil, presenter = existingPresenter;
+    UIView *host = nil;
+    @try {
+        SEL uiSel = NSSelectorFromString(@"uiPresentationManager");
+        SEL pmSel = NSSelectorFromString(@"presentationManager");
+        if ([scene respondsToSelector:uiSel]) {
+            manager = ((id (*)(id, SEL))objc_msgSend)(scene, uiSel);
+        }
+        if (!manager && [scene respondsToSelector:pmSel]) {
+            manager = ((id (*)(id, SEL))objc_msgSend)(scene, pmSel);
+        }
+        if (!presenter && [manager respondsToSelector:@selector(createPresenterWithIdentifier:)]) {
+            presenter = ((id (*)(id, SEL, id))objc_msgSend)(
+                manager, @selector(createPresenterWithIdentifier:), @"com.yxh41.slip.centered");
+            if ([presenter respondsToSelector:@selector(activate)]) {
+                ((void (*)(id, SEL))objc_msgSend)(presenter, @selector(activate));
+            }
+        }
+        if ([presenter respondsToSelector:@selector(presentationView)]) {
+            host = ((id (*)(id, SEL))objc_msgSend)(presenter, @selector(presentationView));
+        }
+    } @catch (NSException *e) {
+        SLLog(@"[host] presenter 异常: %@", e.reason);
+        return nil;
+    }
+    if (managerOut) *managerOut = manager;
+    if (presenterOut) *presenterOut = presenter;
+    return [host isKindOfClass:[UIView class]] ? host : nil;
+}
+
+static void SLInvalidatePresenter(id presenter) {
+    if (!presenter) return;
+    @try {
+        if ([presenter respondsToSelector:@selector(deactivate)]) {
+            ((void (*)(id, SEL))objc_msgSend)(presenter, @selector(deactivate));
+        }
+        if ([presenter respondsToSelector:@selector(invalidate)]) {
+            ((void (*)(id, SEL))objc_msgSend)(presenter, @selector(invalidate));
+        }
+    } @catch (NSException *e) {}
+}
+
 static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager **hmOut) {
     @try {
         FBSceneHostManager *hm = nil;
@@ -305,6 +352,12 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
     NSString *_lastKeyboardSignature;
     UIView *_currentSceneStack;
     UIView *_currentKeyboardStack;
+    // v0.1.53：flyme presenter 宿主（系统 uiPresentationManager presenterView）
+    id _presentationManager;
+    id _presenter;
+    UIView *_presenterHostView;
+    NSUInteger _presenterWaitSeq;
+    BOOL _presenterResolved;
 }
 
 - (instancetype)init {
@@ -333,6 +386,7 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
     _lastKeyboardSignature = nil;
     _currentSceneStack = nil;
     _currentKeyboardStack = nil;
+    [self invalidatePresenter];
     SLLog(@"[host] open bundle=%@ gen=%lu", bundleId, (unsigned long)gen);
 
     BOOL launched = SLLaunchTarget(bundleId);
@@ -364,6 +418,7 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
     if (scene) SLClearProtectedScene(scene);
     else SLClearProtectedScene(nil);
     FBSceneHostManager *hm = _hostManager;
+    [self invalidatePresenter];
     _scene = nil;
     _hostManager = nil;
     _fallbackHostView = nil;
@@ -475,6 +530,7 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
     FBScene *deadScene = _scene;
     SLLog(@"[host] 受保护 scene 被销毁 gen=%lu bundle=%@", (unsigned long)gen, bundleId ?: @"nil");
     FBSceneHostManager *hm = _hostManager;
+    [self invalidatePresenter];
     _state = SLHostStateIdle;
     _scene = nil;
     _hostManager = nil;
@@ -565,6 +621,8 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
         if (_fallbackHostView) [ms appendString:@"|fb"];
         mainSig = ms;
         kbSig = ks;
+        // v0.1.53：presenter 宿主视图由系统 presenter 管理，不随 layer 组重建；主栈签名固定。
+        if (_presenterHostView) mainSig = @"presenter";
     } @catch (NSException *e) {}
     if (mainOut) *mainOut = mainSig;
     if (kbOut) *kbOut = kbSig;
@@ -588,10 +646,23 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
         _lastMainSignature = mainSig;
         _lastKeyboardSignature = kbSig;
         UIView *keyboardStack = nil;
-        UIView *stack = SLBuildSceneStack(_scene, &keyboardStack);
-        if (!stack && _fallbackHostView) {
-            stack = [[UIView alloc] initWithFrame:(CGRect){ CGPointZero, SLCanonicalSceneFrame().size }];
-            [stack addSubview:_fallbackHostView];
+        UIView *stack = nil;
+        if (_presenterHostView) {
+            // v0.1.53：presenter 宿主视图原地复用，主栈只做画布容器；键盘层仍按 layer 组构造。
+            if (_currentSceneStack && _currentSceneStack.subviews.count > 0) {
+                stack = _currentSceneStack;
+            } else {
+                stack = [[UIView alloc] initWithFrame:(CGRect){ CGPointZero, SLCanonicalSceneFrame().size }];
+                _presenterHostView.frame = stack.bounds;
+                [stack addSubview:_presenterHostView];
+            }
+            keyboardStack = SLBuildKeyboardStack(_scene);
+        } else {
+            stack = SLBuildSceneStack(_scene, &keyboardStack);
+            if (!stack && _fallbackHostView) {
+                stack = [[UIView alloc] initWithFrame:(CGRect){ CGPointZero, SLCanonicalSceneFrame().size }];
+                [stack addSubview:_fallbackHostView];
+            }
         }
         if (!stack || stack.subviews.count == 0) return NO;
         _currentSceneStack = stack;
@@ -627,6 +698,76 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
     });
 }
 
+/// v0.1.53：关窗/重开时彻底释放 presenter 与其 presentationView。
+- (void)invalidatePresenter {
+    UIView *host = _presenterHostView;
+    id pres = _presenter;
+    _presenterHostView = nil;
+    _presenter = nil;
+    _presentationManager = nil;
+    _presenterResolved = NO;
+    _presenterWaitSeq = 0;
+    if (host) [host removeFromSuperview];
+    SLInvalidatePresenter(pres);
+}
+
+/// v0.1.53：仅在 presenter 通道不可用（1s 超时）时退回旧 FBSceneHostManager 宿主。
+- (void)enableFallbackHosting {
+    if (_hostingEnabled) return;
+    FBSceneHostManager *hm = nil;
+    _fallbackHostView = SLEnableHostingAndGetFallback(_scene, &hm);
+    if (hm) _hostManager = hm;
+    _hostingEnabled = YES;
+    _layerWaitSeq = 0;
+    SLLog(@"[host] fallback hostView 启用 host=%@", _fallbackHostView ? NSStringFromClass([_fallbackHostView class]) : @"nil");
+}
+
+/// v0.1.53：对齐 flyme hostViewForSceneHandle：settings 提交后留 0.10s settle，
+/// 再从 uiPresentationManager 创建 presenter 并取 presentationView；最多重试 10 轮（1.0s）。
+- (void)acquirePresenterForGeneration:(NSUInteger)gen {
+    if (gen != _generation || !_scene || _presenterResolved) return;
+    if (_state == SLHostStateIdle || _state == SLHostStateReleasing || _state == SLHostStateLive) return;
+    if (_presenterWaitSeq == 0) {
+        _presenterWaitSeq = 1;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.10 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [self acquirePresenterForGeneration:gen];
+        });
+        return;
+    }
+    id mgr = nil, pres = nil;
+    UIView *host = SLAcquirePresenterHost(_scene, _presenter, &mgr, &pres);
+    if (host) {
+        _presentationManager = mgr;
+        _presenter = pres;
+        _presenterHostView = host;
+        _presenterResolved = YES;
+        _hostingEnabled = YES;
+        host.frame = (CGRect){ CGPointZero, SLCanonicalSceneFrame().size };
+        host.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        host.userInteractionEnabled = NO;
+        SLLog(@"[host] presenter 宿主就绪 host=%@ manager=%@ presenter=%@",
+              NSStringFromClass([host class]), NSStringFromClass([mgr class]), NSStringFromClass([pres class]));
+        [self pollLayersForGeneration:gen];
+        return;
+    }
+    _presenter = pres;               // 复用已建 presenter，下轮只重查 presentationView
+    _presentationManager = mgr;
+    _presenterWaitSeq++;
+    if (_presenterWaitSeq > 10) {
+        SLLog(@"[host] presenter 不可用 ⇒ 退回 FBSceneHostManager 宿主");
+        _presenterResolved = YES;
+        [self invalidatePresenter];
+        [self enableFallbackHosting];
+        [self pollLayersForGeneration:gen];
+        return;
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.10 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [self acquirePresenterForGeneration:gen];
+    });
+}
+
 - (void)activateScene:(FBScene *)scene generation:(NSUInteger)gen {
     if (gen != _generation || _state != SLHostStatePreparing) return;
     _state = SLHostStateActivating;
@@ -639,16 +780,15 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
         // v0.1.6：开窗即保护托管场景，避免打开其他 App 时被 SpringBoard 降级丢 layer 变黑。
         SLProtectScene(scene);
         SLUpdateSceneSettings(scene, YES);
+        // v0.1.53（对齐 flyme prepareFloatingScene）：presenter 创建前先让场景激活。
+        SEL actSel = NSSelectorFromString(@"activate");
+        if ([scene respondsToSelector:actSel]) {
+            @try { ((void (*)(id, SEL))objc_msgSend)(scene, actSel); } @catch (NSException *e) {}
+        }
         _settingsApplied = YES;
     }
-    if (!_hostingEnabled) {
-        FBSceneHostManager *hm = nil;
-        _fallbackHostView = SLEnableHostingAndGetFallback(scene, &hm);
-        if (hm) _hostManager = hm;
-        _hostingEnabled = YES;
-        _layerWaitSeq = 0;
-        [self startObservingLayers:scene];
-    }
+    if (!_observingLayers) [self startObservingLayers:scene];
+    [self acquirePresenterForGeneration:gen];
     [self pollLayersForGeneration:gen];
 }
 
