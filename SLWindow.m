@@ -607,6 +607,20 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     NSUInteger _dockGlobalLogCount;   // v0.1.48：全局触摸拦截日志（前 8 次）
 }
 
+/// v0.1.51：悬挂卡点按屏蔽期开关。animateCardToFrame: 会在 Began 当帧同步把 _state 切回 Float
+/// 并在 animations block 里立刻调 syncChromeFrame，若不加这道屏蔽，托管 scene 交互会在手指尚未抬起时
+/// 就被重新打开，抖音仍可识别这次点击。抬手（或兜底超时）后解除。
+static BOOL sSlDockedTapHostTouchBlocked = NO;
+
++ (void)setDockedTapHostTouchBlocked:(BOOL)blocked {
+    if (sSlDockedTapHostTouchBlocked == blocked) return;
+    sSlDockedTapHostTouchBlocked = blocked;
+    for (NSInteger slot = 0; slot < SLMaxWindows; slot++) {
+        SLWindow *w = [self windowForSlot:slot];
+        if (w->_open && !w->_closing) [w syncChromeFrame];
+    }
+}
+
 /// v0.1.48：SpringBoard UIApplication sendEvent: 入口调用——在任何窗口 hitTest 之前，
 /// 只要触摸落在本窗悬挂卡的容差区（含卡片本体）就立即回浮卡；返回 YES 表示命中并已处理。
 + (BOOL)handleGlobalDockedTouchAtPoint:(CGPoint)point {
@@ -1040,7 +1054,7 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     }
     // v0.1.48：悬挂态禁用托管 scene 栈交互（对齐 flyme 挂靠态 floatingHostView.userInteractionEnabled=NO），
     // 防止 _UIContextLayerHostView 远程视图把卡内触摸直接抢走（卡内触摸从未进过本窗口 sendEvent:）
-    BOOL hostTouchAllowed = !SLWindowStateIsDocked(_state);
+    BOOL hostTouchAllowed = !SLWindowStateIsDocked(_state) && !sSlDockedTapHostTouchBlocked;
     _card.sceneContainer.userInteractionEnabled = hostTouchAllowed;
     _mountedSceneStack.userInteractionEnabled = hostTouchAllowed;
     _mountedKeyboardStack.userInteractionEnabled = hostTouchAllowed;

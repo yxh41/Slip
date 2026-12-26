@@ -16,6 +16,9 @@
 + (void)closeAllWindows;
 /// v0.1.48：SpringBoard 全局触摸入口（UIApplication sendEvent:）分发前的悬挂卡点按兜底
 + (BOOL)handleGlobalDockedTouchAtPoint:(CGPoint)point;
+/// v0.1.51：悬挂卡点按屏蔽期——恢复浮卡动画会同步把 _state 切回 Float 并重新打开托管 scene 交互，
+/// 抬起手指前必须继续按住，否则剩余触摸事件会漏进抖音等托管 App。
++ (void)setDockedTapHostTouchBlocked:(BOOL)blocked;
 /// 悬挂态交互盾按下即回浮卡（全局入口与窗口事件共用）
 - (void)handleDockShieldTouchDown;
 - (void)openWithBundleId:(NSString *)bundleId;

@@ -101,13 +101,27 @@ static SLTriggerView *SLEnsureTriggerOnView(UIView *hostView) {
 // hitTest / sendEvent: ⇒ 在 SpringBoard 的 UIApplication 事件总入口先于任何窗口分发拦截。
 // v0.1.49：吞掉点击串 Moved/Ended（位移 <15pt）。
 // v0.1.50：v0.1.49 只吞 Moved/Ended，Began 仍进了托管 App 的远程 scene 视图 ⇒ 抖音仍能识别 tap 暂停/播放。
-// 现在命中悬挂卡时**连 Began 一起吞**（远程 scene 视图完全收不到该 finger 的任何触摸），
-// 并按「指针 + 0.30s 时间窗」兜底吞同一串的 Moved/Ended（不依赖 UITouch 指针跨事件稳定）；
-// 明显位移 >=15pt（下角上滑/拖动）或落点在下角触发区 ⇒ 放行，保住触发手势链。
+// 命中悬挂卡时连 Began 一起吞，并按「指针 + 时间窗」兜底吞同一串的 Moved/Ended。
+// v0.1.51：真机证明 v0.1.50 仍触发抖音暂停/播放——两处漏点：
+//   ① handleDockShieldTouchDown → animateCardToFrame: 在 Began 当帧同步把 _state 切回 Float 并
+//      syncChromeFrame，手指未抬就重新打开了托管 scene 交互（[SLWindow setDockedTapHostTouchBlocked:] 按住）；
+//   ② 0.30s 时间窗短于恢复动画 0.30s + 抬手耗时，且 moved>=15pt 抖动会放行整串。
+//   现在：非下角触发区起手 ⇒ 整串（Began/Moved/Ended）无条件吞到抬手，1.00s 时间窗兜底；
+//   下角触发区起手仍保留位移 <15pt 才吞的规则，不破坏下角上滑开新窗。
 static __unsafe_unretained UITouch *sSlDockClaimedTouch = nil;
 static CGPoint sSlDockClaimedStart = CGPointZero;
 static CFAbsoluteTime sSlDockTailUntil = 0.0;
+static BOOL sSlDockClaimedInTrigger = NO;
+static NSUInteger sSlDockBlockSeq = 0;
 static NSUInteger sSlDockSwallowLogCount = 0;
+
+static void SLSlEndDockTapSuppression(void) {
+    sSlDockClaimedTouch = nil;
+    sSlDockTailUntil = 0.0;
+    sSlDockClaimedInTrigger = NO;
+    sSlDockBlockSeq++;
+    [SLWindow setDockedTapHostTouchBlocked:NO];
+}
 
 %hook UIApplication
 
@@ -121,30 +135,38 @@ static NSUInteger sSlDockSwallowLogCount = 0;
             if (sameTouch || tailWindow) {
                 CGPoint p = [t locationInView:nil];
                 CGFloat moved = fabs(p.x - sSlDockClaimedStart.x) + fabs(p.y - sSlDockClaimedStart.y);
-                if (moved >= 15.0) {
-                    sSlDockClaimedTouch = nil;
-                    sSlDockTailUntil = 0.0;             // 明显上滑/拖动 ⇒ 整串放行
-                } else if (t.phase == UITouchPhaseEnded || t.phase == UITouchPhaseCancelled) {
-                    sSlDockClaimedTouch = nil;
-                    sSlDockTailUntil = 0.0;
-                    swallow = YES;                       // 点击抬手 ⇒ 吞掉
-                } else if (t.phase == UITouchPhaseMoved) {
-                    swallow = YES;
+                BOOL ended = (t.phase == UITouchPhaseEnded || t.phase == UITouchPhaseCancelled);
+                if (sSlDockClaimedInTrigger && moved >= 15.0 && !ended) {
+                    SLSlEndDockTapSuppression();         // 触发区明显上滑 ⇒ 放行整串
+                    continue;
                 }
+                swallow = YES;                           // 点击串一律吞到抬手，App 收不到任何触摸
+                if (ended) SLSlEndDockTapSuppression();
                 continue;
             }
             if (t.phase == UITouchPhaseBegan) {
                 CGPoint p = [t locationInView:nil];
-                if ([SLWindow handleGlobalDockedTouchAtPoint:p]) {
-                    CGSize scr = self.keyWindow ? self.keyWindow.bounds.size : [UIScreen mainScreen].bounds.size;
-                    CGFloat tw = SLTriggerZoneWidth(), th = SLTriggerZoneHeight();
-                    BOOL inTrigger = (p.y >= scr.height - th) &&
-                                     (p.x <= tw || p.x >= scr.width - tw);
+                CGSize scr = self.keyWindow ? self.keyWindow.bounds.size : [UIScreen mainScreen].bounds.size;
+                CGFloat tw = SLTriggerZoneWidth(), th = SLTriggerZoneHeight();
+                BOOL inTrigger = (p.y >= scr.height - th) &&
+                                 (p.x <= tw || p.x >= scr.width - tw);
+                BOOL blocked = !inTrigger;
+                if (blocked) [SLWindow setDockedTapHostTouchBlocked:YES];
+                BOOL hit = [SLWindow handleGlobalDockedTouchAtPoint:p];
+                if (!hit) {
+                    if (blocked) [SLWindow setDockedTapHostTouchBlocked:NO];
+                } else {
                     sSlDockClaimedTouch = t;
                     sSlDockClaimedStart = p;
-                    sSlDockTailUntil = now + 0.30;
-                    if (!inTrigger) {
+                    sSlDockTailUntil = now + 1.00;
+                    sSlDockClaimedInTrigger = inTrigger;
+                    NSUInteger seq = ++sSlDockBlockSeq;
+                    if (blocked) {
                         swallow = YES;                   // 连 Began 一起吞，App 收不到任何触摸
+                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                                       dispatch_get_main_queue(), ^{
+                            if (seq == sSlDockBlockSeq) SLSlEndDockTapSuppression();
+                        });
                         if (sSlDockSwallowLogCount < 8) {
                             sSlDockSwallowLogCount++;
                             SLLog(@"[window] 全局吞悬挂点击 Began 于=(%.0f,%.0f) 槽=悬挂", p.x, p.y);
