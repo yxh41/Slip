@@ -55,7 +55,7 @@ static const CGFloat SLDockTopInset = 52.0;
 static const CGFloat SLDockedScale = 0.46;
 // v0.1.44：实拍测量点按落点总在卡顶上方 5~10pt（卡顶 655pt、点按 645pt）⇒ 卡片四周 10pt 手指容差
 // （v0.1.41/42 的 20pt 外扩过大已撤；只留 10pt，卡外更远仍不响应）
-static const CGFloat SLDockedTapPad = 10.0;
+static const CGFloat SLDockedTapPad = 12.0;
 // D1 收纳条：贴右侧边缘的细长条，点按恢复，保留毛玻璃材质
 static const CGFloat SLStowBarWidth = 8.0;
 static const CGFloat SLStowBarHeight = 96.0;
@@ -601,6 +601,9 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     NSUInteger _entryLogCount;
     NSUInteger _dockNearLogCount;   // v0.1.44：悬挂卡 10pt 容差命中日志（前 8 次）
     NSUInteger _dockHitLogCount;    // v0.1.46：悬挂态 hitTest 判给交互盾日志（前 6 次）
+    // v0.1.47：窗口 sendEvent: 直接捕获悬挂态触摸（不依赖 hitTest/手势/层级）
+    __unsafe_unretained UITouch *_dockSwallowTouch;
+    NSUInteger _dockEventLogCount;
 }
 
 + (instancetype)shared {
@@ -1033,6 +1036,42 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
                       card.size.width + SLDockedTapPad * 2.0, bottom - padTop);
 }
 
+// v0.1.47：悬挂态点按在窗口事件入口直接接住——任何触摸（含卡片本体/托管画面子视图上的）
+// 只要进来先看坐标，容差区内按下即回浮卡并吞掉整串触摸；不再依赖 hitTest 返回值、手势识别器与层级。
+- (void)sendEvent:(UIEvent *)event {
+    if (event.type == UIEventTypeTouches && _open && !_closing) {
+        if (SLWindowStateIsDocked(_state)) {
+            for (UITouch *t in event.allTouches) {
+                if (t.phase != UITouchPhaseBegan) continue;
+                CGPoint p = [t locationInView:self.rootViewController.view];
+                CGRect card = [self visualCardFrame];
+                BOOL inBody = CGRectContainsPoint(card, p);
+                BOOL inPad = CGRectContainsPoint([self dockedTapFrameForCardFrame:card], p);
+                if (_dockEventLogCount < 10) {
+                    _dockEventLogCount++;
+                    SLLog(@"[window] 悬挂窗口事件 于=(%.0f,%.0f) 卡=(%.0f,%.0f;%.0fx%.0f) 卡内=%@ 容差内=%@ 槽=%ld",
+                          p.x, p.y, CGRectGetMinX(card), CGRectGetMinY(card), card.size.width, card.size.height,
+                          inBody ? @"是" : @"否", inPad ? @"是" : @"否", (long)_slot);
+                }
+                if (inPad) {
+                    _dockSwallowTouch = t;
+                    [self handleDockShieldTouchDown];
+                    return;
+                }
+            }
+        } else if (_dockSwallowTouch) {
+            for (UITouch *t in event.allTouches) {
+                if (t != _dockSwallowTouch) continue;
+                if (t.phase == UITouchPhaseEnded || t.phase == UITouchPhaseCancelled) {
+                    _dockSwallowTouch = nil;
+                }
+                return;   // 悬挂按下已回浮卡：这一串移动/抬起事件整个吞掉，不再派发
+            }
+        }
+    }
+    [super sendEvent:event];
+}
+
 // 窗口铺满整屏但只在卡片可视矩形内认领触摸，其余区域以及关闭动画期间一律穿透。
 // 🔴 v0.1.20：不再先用手工算出的 visualCardFrame 把触摸挡掉——先问 UIKit 真实命中（superHit），
 // 并用 _card.frame（含 transform 的权威矩形）兜底；顶部区返回 rootViewController.view（pan/tap 挂在这里）。
@@ -1261,6 +1300,8 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     _topHitLogCount = 0;
     _dockNearLogCount = 0;
     _dockHitLogCount = 0;
+    _dockEventLogCount = 0;
+    _dockSwallowTouch = nil;
     for (UIView *v in _card.sceneContainer.subviews) [v removeFromSuperview];
     _mountedSceneStack = nil;
     _mountedKeyboardStack = nil;
