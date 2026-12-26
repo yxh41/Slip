@@ -549,6 +549,10 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     BOOL _gripShownR;          // v0.1.38：上帧右侧圆弧是否显示（浮卡贴右边缘时只显左弧）
     BOOL _gripShownL;          // v0.1.38：上帧左侧圆弧是否显示
     UIPanGestureRecognizer *_cornerPan;
+    // v0.1.45：悬挂态透明交互盾（参考 flyme 的 floatingDockInteractionShield：点按识别器直接挂在盾上，
+    // UIKit 原生命中卡片/容差区，直接点悬挂卡即回浮卡，不依赖根视图手势坐标判定）
+    UIView *_dockShield;
+    UITapGestureRecognizer *_dockTap;
     BOOL _resizeActive;
     BOOL _resizeRightCorner;   // 本次拉伸抓的是右下角（NO=左下角）
     CGRect _resizeStartFrame;
@@ -785,6 +789,17 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
         _cornerPan.cancelsTouchesInView = YES;
         _cornerPan.delaysTouchesBegan = NO;
         [vc.view addGestureRecognizer:_cornerPan];
+
+        // v0.1.45：悬挂态交互盾（透明、盖在卡片上方；非悬挂态隐藏+不接收触摸）
+        _dockShield = [[UIView alloc] initWithFrame:CGRectZero];
+        _dockShield.backgroundColor = [UIColor clearColor];
+        _dockShield.hidden = YES;
+        _dockShield.userInteractionEnabled = NO;
+        [vc.view addSubview:_dockShield];
+        _dockTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleDockShieldTap:)];
+        _dockTap.cancelsTouchesInView = YES;
+        _dockTap.delaysTouchesBegan = NO;
+        [_dockShield addGestureRecognizer:_dockTap];
     }
     return self;
 }
@@ -976,6 +991,16 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
             if (_open && !_closing) SLLog(@"[window] 角落手柄 隐藏（%@） 槽=%ld", SLWindowStateName(_state), (long)_slot);
         }
     }
+    // v0.1.45：悬挂态交互盾——盖在卡片 + 10pt 容差区上；点按由盾上的 _dockTap 原生命中
+    BOOL dockShieldOn = _open && !_closing && SLWindowStateIsDocked(_state);
+    _dockShield.hidden = !dockShieldOn;
+    _dockShield.userInteractionEnabled = dockShieldOn;
+    if (dockShieldOn) {
+        _dockShield.frame = [self dockedTapFrameForCardFrame:[self visualCardFrame]];
+        [self.rootViewController.view bringSubviewToFront:_dockShield];
+    } else {
+        _dockShield.frame = CGRectZero;
+    }
 }
 
 /// v0.1.44：悬挂态点按认领区——卡片本体 + 四周 10pt 手指容差；底边最多到 屏高-34（不压 Home 条）。
@@ -1046,8 +1071,8 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
         _hitLogCount++;
         SLLog(@"[window] 触摸认领 于=卡片");
     }
-    // v0.1.40：悬挂态卡片只是缩略图，触摸一律交给根视图（不进 App，仅点按手势回浮卡）
-    if (dockedNow) return self.rootViewController.view;
+    // v0.1.45：悬挂态触摸命中卡片上方的交互盾（superHit = _dockShield，点按由盾上 _dockTap 原生处理）
+    if (dockedNow) return superHit ?: self.rootViewController.view;
     return superHit ?: _card;
 }
 
@@ -1271,6 +1296,10 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
 - (void)closeHandingBack:(BOOL)handBack {
     if (!_open || _closing) return;
     _closing = YES;
+    // v0.1.45：关窗立刻撤下悬挂交互盾
+    _dockShield.hidden = YES;
+    _dockShield.userInteractionEnabled = NO;
+    _dockShield.frame = CGRectZero;
     _singleTapSeq++;
     _autoDockPending = NO;
     _autoDockSeq++;
@@ -1536,11 +1565,8 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
                 CGRectContainsPoint([self cornerHitFrameForCardFrame:cf right:NO], p));
     }
     if (g != _topPan && g != _topTap) return YES;
-    // v0.1.40：悬挂态只响应点按（整卡）、不响应拖动；v0.1.44：卡身 + 10pt 容差
-    if (SLWindowStateIsDocked(_state)) {
-        if (g == _topPan) return NO;
-        return CGRectContainsPoint([self dockedTapFrameForCardFrame:[self visualCardFrame]], p);
-    }
+    // v0.1.45：悬挂态交互盾接管点按，根视图手势（pan/tap）都不接管
+    if (SLWindowStateIsDocked(_state)) return NO;
     return [self sl_pointInTopHandle:p];
 }
 
@@ -1556,12 +1582,21 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
                 CGRectContainsPoint([self cornerHitFrameForCardFrame:cf right:NO], p));
     }
     if (g != _topPan && g != _topTap) return YES;
-    if (SLWindowStateIsDocked(_state)) {
-        if (g == _topPan) return NO;
-        return CGRectContainsPoint([self dockedTapFrameForCardFrame:[self visualCardFrame]],
-                                   [g locationInView:self.rootViewController.view]);
-    }
+    // v0.1.45：悬挂态交互盾接管点按，根视图手势（pan/tap）都不接管
+    if (SLWindowStateIsDocked(_state)) return NO;
     return [self sl_pointInTopHandle:[g locationInView:self.rootViewController.view]];
+}
+
+/// v0.1.45：悬挂卡交互盾的原生点按（盾盖在卡片+10pt容差上）⇒ 立即回居中浮卡。
+- (void)handleDockShieldTap:(UITapGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateEnded) return;
+    if (!_open || _closing || !SLWindowStateIsDocked(_state)) return;
+    _lastTopTapTime = 0.0;
+    _singleTapSeq++;
+    _autoDockPending = NO;
+    _autoDockSeq++;
+    [self animateCardToFrame:[self floatFrame] state:SLWindowStateFloat];
+    SLLog(@"[window] 点按悬挂卡片 ⇒ 恢复居中浮卡 槽=%ld", (long)_slot);
 }
 
 /// v0.1.26：单击延迟 0.30s 执行，双击时取消待执行的单击并关闭。
