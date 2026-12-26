@@ -53,7 +53,8 @@ static const CGFloat SLCornerGripEdgeDist = 44.0; // v0.1.38：浮卡距屏幕�
 static const CGFloat SLDockTopInset = 52.0;
 // v0.1.40：挂靠（悬挂）更小的固定尺寸比例：156 × 0.46 ≈ 72 宽、72 × 844/390 ≈ 156 高（只作缩略图，不操作内容）
 static const CGFloat SLDockedScale = 0.46;
-// v0.1.41：悬挂卡只有 72×156，点按命中区向上/左/右外扩 20pt（视觉不变，近邻点按也算点卡回浮卡）
+// v0.1.41：悬挂卡只有 72×156，点按命中区四周外扩 20pt（视觉不变，近邻点按也算点卡回浮卡）
+// v0.1.42：补上底边外扩（顶角悬挂时卡底下方 1pt 也能命中）；底边无法越过 Home 条安全线（屏高-34）
 static const CGFloat SLDockedTapPad = 20.0;
 // D1 收纳条：贴右侧边缘的细长条，点按恢复，保留毛玻璃材质
 static const CGFloat SLStowBarWidth = 8.0;
@@ -977,13 +978,17 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     }
 }
 
-/// v0.1.41：悬挂态点按认领区——视觉卡片仍 72×156，命中区向上/左/右外扩 SLDockedTapPad，
-/// 底边不外扩（避让 Home 指示条与右下角触发区）。
+/// v0.1.41：悬挂态点按认领区——视觉卡片仍 72×156，命中区四周外扩 SLDockedTapPad。
+/// v0.1.42：底边也外扩；但底边最多到 屏高-34（Home 指示条上方），底角悬挂时底边不外溢，
+/// 顶角悬挂时底边可外扩 20pt（修「右上挂靠点卡底边缘下方 1pt 落空」）。
 - (CGRect)dockedTapFrameForCardFrame:(CGRect)card {
+    CGFloat padTop = card.origin.y - SLDockedTapPad;
+    CGFloat maxBottom = MAX(CGRectGetMaxY(card), self.bounds.size.height - 34.0);
+    CGFloat bottom = MIN(CGRectGetMaxY(card) + SLDockedTapPad, maxBottom);
     return CGRectMake(card.origin.x - SLDockedTapPad,
-                      card.origin.y - SLDockedTapPad,
+                      padTop,
                       card.size.width + SLDockedTapPad * 2.0,
-                      card.size.height + SLDockedTapPad);
+                      bottom - padTop);
 }
 
 // 窗口铺满整屏但只在卡片可视矩形内认领触摸，其余区域以及关闭动画期间一律穿透。
