@@ -10,7 +10,7 @@
 
 - 改代码 → `hqp/tools/_sl_check.py`（`bad=0`）→ 判据补针 → 正负样本对拍 → CI 出包 → 真机日志核对 → README 逐版记录 → 更新记忆。
 - 版本号三处同步：`SLConfig.h` 的 `SL_VERSION`、`control` 的 `Version:`、`README.md` 标题。
-- 判据基线：当前 **486 针**（`hqp/tools/sl_verify.py`）；日志文案/源码符号一变，必须同步针。
+- 判据基线：当前 **499 针**（`hqp/tools/sl_verify.py`）；日志文案/源码符号一变，必须同步针。
 - 真机日志：`/var/jb/var/mobile/Library/Preferences/Slip-Diagnostic.log`。
 - 不动边界：仍只注入 SpringBoard；不做卡片内 App 按小窗宽度重排；不做 QuickPanel 联动。
 - 每次交付出一版 deb 到 `hqp/slip/dist/`，旧版留作负样本。

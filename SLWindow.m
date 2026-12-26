@@ -51,6 +51,8 @@ static const CGFloat SLCornerGripHitOut = 28.0;  // 命中区向卡片外延伸 
 static const CGFloat SLCornerGripEdgeDist = 44.0; // v0.1.38：浮卡距屏幕左/右边缘 <=44pt 视为"接近边缘" ⇒ 只显另一侧圆弧
 // v0.1.39：挂靠顶部两角的纵向起点（状态栏/刘海下方）+ 贴底时两枚圆弧都隐藏
 static const CGFloat SLDockTopInset = 52.0;
+// v0.1.40：挂靠（悬挂）更小的固定尺寸比例：156 × 0.46 ≈ 72 宽、72 × 844/390 ≈ 156 高（只作缩略图，不操作内容）
+static const CGFloat SLDockedScale = 0.46;
 // D1 收纳条：贴右侧边缘的细长条，点按恢复，保留毛玻璃材质
 static const CGFloat SLStowBarWidth = 8.0;
 static const CGFloat SLStowBarHeight = 96.0;
@@ -343,6 +345,7 @@ static NSInteger sSLActiveSlot = -1;
 
 @implementation SLCornerGripView {
     CAShapeLayer *_arc;
+    BOOL _pressed;   // v0.1.40：按压/松手状态（重复调用不重播；没被按的那侧松手不播动画）
 }
 
 - (instancetype)initWithLeftCorner:(BOOL)left {
@@ -409,6 +412,9 @@ static NSInteger sSLActiveSlot = -1;
 /// v0.1.34：按住/拖动时鼓起；v0.1.37：更明显——1.0 → 1.30 保持 + 投影加深拉大，松手 1.30 → 1.0 带弹性过冲。
 - (void)setPressed:(BOOL)pressed {
     if (!_arc || _arc.hidden) return;
+    // v0.1.40：没按着的那一侧（或重复同状态）直接忽略，避免拉伸松手时两边一起播回弹动画
+    if (pressed == _pressed) return;
+    _pressed = pressed;
     if (pressed) {
         CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
         a.fromValue = @1.0;
@@ -461,6 +467,7 @@ static NSInteger sSLActiveSlot = -1;
 
 /// 隐藏时清掉残留弹性动画，避免下次出现时停在放大状态。
 - (void)resetAnimation {
+    _pressed = NO;
     [_arc removeAnimationForKey:@"slPop"];
     [_arc removeAnimationForKey:@"slPress"];
     [_arc removeAnimationForKey:@"slRelease"];
@@ -898,12 +905,20 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
 - (void)syncChromeFrame {
     if (_state == SLWindowStateStowed) {
         _chrome.frame = CGRectZero;
+        _chrome.hidden = YES;
         _stowBar.frame = [self stowBarFrame];
         _cornerGripR.frame = CGRectZero;
         _cornerGripL.frame = CGRectZero;
         _handleAtBottom = NO;
+    } else if (SLWindowStateIsDocked(_state)) {
+        // v0.1.40：悬挂（挂靠）态不操作卡片内 App，把手也不显示——卡片本身就是「点一下回居中浮卡」的按钮
+        _stowBar.frame = CGRectZero;
+        _chrome.frame = CGRectZero;
+        _chrome.hidden = YES;
+        _handleAtBottom = NO;
     } else {
         _stowBar.frame = CGRectZero;
+        _chrome.hidden = NO;
         CGRect cf = [self visualCardFrame];
         BOOL below = [self handleGoesBelowForCardFrame:cf];
         _chrome.frame = [self handleHostFrameForCardFrame:cf];
@@ -972,11 +987,13 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     BOOL geomInCard = CGRectContainsPoint(card, local);
     BOOL inCard = hitInCard || geomInCard;
     BOOL stowed = (_state == SLWindowStateStowed);
+    BOOL dockedNow = SLWindowStateIsDocked(_state);
     BOOL inCorner = ([self cornerGripRightVisibleForCardFrame:card] &&
                      CGRectContainsPoint([self cornerHitFrameForCardFrame:card right:YES], local)) ||
                     ([self cornerGripLeftVisibleForCardFrame:card] &&
                      CGRectContainsPoint([self cornerHitFrameForCardFrame:card right:NO], local));
-    BOOL inTop = CGRectContainsPoint([self topHandleHitFrameForCardFrame:card], local);
+    // v0.1.40：悬挂态没有把手（不显示），整张缩略卡都是「点按回浮卡」的认领区
+    BOOL inTop = !dockedNow && CGRectContainsPoint([self topHandleHitFrameForCardFrame:card], local);
     BOOL inStow = stowed && CGRectContainsPoint([self stowBarHitFrame], local);
     if (_entryLogCount < 20) {
         _entryLogCount++;
@@ -1007,6 +1024,8 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
         _hitLogCount++;
         SLLog(@"[window] 触摸认领 于=卡片");
     }
+    // v0.1.40：悬挂态卡片只是缩略图，触摸一律交给根视图（不进 App，仅点按手势回浮卡）
+    if (dockedNow) return self.rootViewController.view;
     return superHit ?: _card;
 }
 
@@ -1057,9 +1076,10 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
 - (CGRect)dockFrame:(SLWindowState)side {
     CGSize s = self.bounds.size;
     CGSize canvas = SLSceneCanvasSize();
-    // v0.1.38：挂靠（悬挂在角落）固定最小尺寸——恒定取最小档比例 SLCardScaleMin(60%)，不随 cardScale / 拉伸变化。
-    CGFloat w = round(SLDockedWidth() * SLCardScaleMin);
-    // 与场景画布同比例：94pt 宽 ⇒ 高 94 * 844/390 ≈ 203，整屏内容铺满不裁切。
+    // v0.1.38：挂靠（悬挂在角落）固定最小尺寸，不随 cardScale / 拉伸变化。
+    // v0.1.40：再缩小到 SLDockedScale=0.46 ⇒ 72×156（悬挂态只看不操作，点一下回浮卡）
+    CGFloat w = round(SLDockedWidth() * SLDockedScale);
+    // 与场景画布同比例：72pt 宽 ⇒ 高 72 * 844/390 ≈ 156，整屏内容铺满不裁切。
     CGFloat h = round(w * canvas.height / canvas.width);
     CGFloat margin = 10.0;
     // v0.1.39：四个角都能悬挂——右下 / 左下（Home 条上方）、右上 / 左上（状态栏/刘海下方 SLDockTopInset）
@@ -1234,8 +1254,10 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     // v0.1.36（P0-7）：被踢位/关闭时立刻复位瞬态手势，避免残留拉伸/按压动画带进新开窗口
     _resizeActive = NO;
     _scalePreview = 0.0;
-    [_cornerGripR setPressed:NO];
-    [_cornerGripL setPressed:NO];
+    // v0.1.40：关窗直接清动画（不再对两枚都播 setPressed:NO 回弹）
+    [_cornerGripR resetAnimation];
+    [_cornerGripL resetAnimation];
+    [_chrome setLifted:NO];
     NSString *closingBundle = [_bundleId copy];
     NSString *handBackBundle = handBack ? closingBundle : nil;
     SLLog(@"[window] close 槽=%ld 目标=%@", (long)_slot, closingBundle ?: @"nil");
@@ -1374,9 +1396,9 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
 /// 按比例算目标可视尺寸：浮卡与挂靠都按各自基准等比缩放。
 - (CGSize)visualSizeForCardScale:(CGFloat)cardScale state:(SLWindowState)state {
     if (SLWindowStateIsDocked(state)) {
-        // v0.1.38：挂靠固定最小尺寸，不受 cardScale 影响
+        // v0.1.38：挂靠固定最小尺寸，不受 cardScale 影响；v0.1.40：72×156
         CGSize canvas = SLSceneCanvasSize();
-        CGFloat w = round(SLDockedWidth() * SLCardScaleMin);
+        CGFloat w = round(SLDockedWidth() * SLDockedScale);
         CGFloat h = round(w * canvas.height / canvas.width);
         return CGSizeMake(w, h);
     }
@@ -1454,8 +1476,9 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     _scalePreview = 0.0;
     // v0.1.36（P0-5）：拉伸只改本窗独立比例（存 cardScale0/cardScale1），不再写全局默认档位
     if (!cancelled) SLSetCardScaleForSlot(_slot, finalScale);
-    [_cornerGripR setPressed:NO];
-    [_cornerGripL setPressed:NO];
+    // v0.1.40：只让实际拖动的那一侧播松手回弹（另一侧一直没鼓起，不跟着弹）
+    if (_resizeRightCorner) [_cornerGripR setPressed:NO];
+    else [_cornerGripL setPressed:NO];
     BOOL docked = SLWindowStateIsDocked(_state);
     if (docked) {
         [self animateCardToFrame:[self dockFrame:_state] state:_state];
@@ -1470,6 +1493,8 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
 - (BOOL)sl_pointInTopHandle:(CGPoint)p {
     if (!_open || _closing || self.hidden || !self.userInteractionEnabled) return NO;
     if (_state == SLWindowStateStowed) return CGRectContainsPoint([self stowBarHitFrame], p);
+    // v0.1.40：悬挂态无把手，整张卡片都可点（点按恢复居中浮卡）
+    if (SLWindowStateIsDocked(_state)) return CGRectContainsPoint([self visualCardFrame], p);
     return CGRectContainsPoint([self topHandleHitFrameForCardFrame:[self visualCardFrame]], p);
 }
 
@@ -1487,6 +1512,11 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
                 CGRectContainsPoint([self cornerHitFrameForCardFrame:cf right:NO], p));
     }
     if (g != _topPan && g != _topTap) return YES;
+    // v0.1.40：悬挂态只响应点按（整卡）、不响应拖动
+    if (SLWindowStateIsDocked(_state)) {
+        if (g == _topPan) return NO;
+        return CGRectContainsPoint([self visualCardFrame], p);
+    }
     return [self sl_pointInTopHandle:p];
 }
 
@@ -1502,6 +1532,10 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
                 CGRectContainsPoint([self cornerHitFrameForCardFrame:cf right:NO], p));
     }
     if (g != _topPan && g != _topTap) return YES;
+    if (SLWindowStateIsDocked(_state)) {
+        if (g == _topPan) return NO;
+        return CGRectContainsPoint([self visualCardFrame], [g locationInView:self.rootViewController.view]);
+    }
     return [self sl_pointInTopHandle:[g locationInView:self.rootViewController.view]];
 }
 
@@ -1509,6 +1543,16 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
 /// 旧版单击立刻切形态 ⇒ 卡片动画移位，第二下永远落不到把手上，双击失效。
 - (void)handleGrabberTap:(UITapGestureRecognizer *)g {
     if (g.state != UIGestureRecognizerStateEnded) return;
+    // v0.1.40：悬挂态点卡片 ⇒ 立即回到居中浮卡（可操作态）；不做延迟/双击关闭
+    if (SLWindowStateIsDocked(_state)) {
+        _lastTopTapTime = 0.0;
+        _singleTapSeq++;
+        _autoDockPending = NO;
+        _autoDockSeq++;
+        [self animateCardToFrame:[self floatFrame] state:SLWindowStateFloat];
+        SLLog(@"[window] 点按悬挂卡片 ⇒ 恢复居中浮卡 槽=%ld", (long)_slot);
+        return;
+    }
     if (_state == SLWindowStateStowed) {
         _lastTopTapTime = 0.0;
         _singleTapSeq++;
