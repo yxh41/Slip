@@ -534,6 +534,21 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
            fabs(a.size.width - b.size.width) < 1.5 && fabs(a.size.height - b.size.height) < 1.5;
 }
 
+/// v0.1.46：悬挂态交互盾视图——自己接管 touch-down（不靠 UITapGestureRecognizer，也不靠 superHit 层级）。
+/// 只要 hitTest 把悬挂态触摸判给这层盾，按下瞬间就回调窗口回浮卡。
+@interface SLDockShieldView : UIView
+@property (nonatomic, copy) void (^onTouchDown)(void);
+@end
+
+@implementation SLDockShieldView
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (self.onTouchDown) self.onTouchDown();
+}
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {}
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {}
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {}
+@end
+
 @implementation SLWindow {
     SLCardView *_card;
     SLGrabberView *_chrome;
@@ -551,7 +566,7 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     UIPanGestureRecognizer *_cornerPan;
     // v0.1.45：悬挂态透明交互盾（参考 flyme 的 floatingDockInteractionShield：点按识别器直接挂在盾上，
     // UIKit 原生命中卡片/容差区，直接点悬挂卡即回浮卡，不依赖根视图手势坐标判定）
-    UIView *_dockShield;
+    SLDockShieldView *_dockShield;
     UITapGestureRecognizer *_dockTap;
     BOOL _resizeActive;
     BOOL _resizeRightCorner;   // 本次拉伸抓的是右下角（NO=左下角）
@@ -585,6 +600,7 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     // v0.1.18：hitTest 入口诊断（每次开窗重置，前 4 次打日志，直接观测窗口是否收到触摸）
     NSUInteger _entryLogCount;
     NSUInteger _dockNearLogCount;   // v0.1.44：悬挂卡 10pt 容差命中日志（前 8 次）
+    NSUInteger _dockHitLogCount;    // v0.1.46：悬挂态 hitTest 判给交互盾日志（前 6 次）
 }
 
 + (instancetype)shared {
@@ -791,10 +807,15 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
         [vc.view addGestureRecognizer:_cornerPan];
 
         // v0.1.45：悬挂态交互盾（透明、盖在卡片上方；非悬挂态隐藏+不接收触摸）
-        _dockShield = [[UIView alloc] initWithFrame:CGRectZero];
+        _dockShield = [[SLDockShieldView alloc] initWithFrame:CGRectZero];
         _dockShield.backgroundColor = [UIColor clearColor];
         _dockShield.hidden = YES;
         _dockShield.userInteractionEnabled = NO;
+        __weak SLWindow *weakShieldOwner = self;
+        _dockShield.onTouchDown = ^{
+            SLWindow *strongOwner = weakShieldOwner;
+            if (strongOwner) [strongOwner handleDockShieldTouchDown];
+        };
         [vc.view addSubview:_dockShield];
         _dockTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleDockShieldTap:)];
         _dockTap.cancelsTouchesInView = YES;
@@ -1071,8 +1092,23 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
         _hitLogCount++;
         SLLog(@"[window] 触摸认领 于=卡片");
     }
-    // v0.1.45：悬挂态触摸命中卡片上方的交互盾（superHit = _dockShield，点按由盾上 _dockTap 原生处理）
-    if (dockedNow) return superHit ?: self.rootViewController.view;
+    // v0.1.46：悬挂态一律判给交互盾自己——不管 superHit 是什么（卡片内容 / 托管 scene 层 / 根视图），
+    // 由 SLDockShieldView 的 touchesBegan 在按下瞬间回浮卡，彻底摆脱层级与坐标判定
+    if (dockedNow) {
+        if (_dockHitLogCount < 6) {
+            _dockHitLogCount++;
+            SLLog(@"[window] 悬挂拦截 ⇒ 交交互盾 superHit=%@ 于=(%.0f,%.0f) 槽=%ld",
+                  superHit ? NSStringFromClass([superHit class]) : @"nil", local.x, local.y, (long)_slot);
+        }
+        if (_dockShield.hidden || !_dockShield.userInteractionEnabled) {
+            _dockShield.hidden = NO;
+            _dockShield.userInteractionEnabled = YES;
+        }
+        if (CGRectIsEmpty(_dockShield.frame)) {
+            _dockShield.frame = [self dockedTapFrameForCardFrame:card];
+        }
+        return _dockShield;
+    }
     return superHit ?: _card;
 }
 
@@ -1224,6 +1260,7 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     _hitLogCount = 0;
     _topHitLogCount = 0;
     _dockNearLogCount = 0;
+    _dockHitLogCount = 0;
     for (UIView *v in _card.sceneContainer.subviews) [v removeFromSuperview];
     _mountedSceneStack = nil;
     _mountedKeyboardStack = nil;
@@ -1585,6 +1622,17 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     // v0.1.45：悬挂态交互盾接管点按，根视图手势（pan/tap）都不接管
     if (SLWindowStateIsDocked(_state)) return NO;
     return [self sl_pointInTopHandle:[g locationInView:self.rootViewController.view]];
+}
+
+/// v0.1.46：交互盾按下即回浮卡（盾自己接 touch-down，不等抬手、不靠手势识别器）。
+- (void)handleDockShieldTouchDown {
+    if (!_open || _closing || !SLWindowStateIsDocked(_state)) return;
+    _lastTopTapTime = 0.0;
+    _singleTapSeq++;
+    _autoDockPending = NO;
+    _autoDockSeq++;
+    [self animateCardToFrame:[self floatFrame] state:SLWindowStateFloat];
+    SLLog(@"[window] 交互盾按下 ⇒ 恢复居中浮卡 槽=%ld", (long)_slot);
 }
 
 /// v0.1.45：悬挂卡交互盾的原生点按（盾盖在卡片+10pt容差上）⇒ 立即回居中浮卡。

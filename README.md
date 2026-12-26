@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.45）
+# 轻窗 Slip（PoC · v0.1.46）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -31,6 +31,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
   单击延迟 0.30s、双击窗口 0.40s。收纳态右侧细条 8×96，点按恢复、上滑交还全屏。
   **v0.1.40：悬挂（挂靠四角）态不显示把手、不操作卡片内 App**（触摸不进 App），整张缩略卡点一下即恢复居中浮卡（可操作态）；
   **v0.1.45：悬挂态盖透明交互盾（参考 flyme `floatingDockInteractionShield`），`UITapGestureRecognizer` 直接挂在盾上**（盾 = 卡片 + 四周 10pt 手指容差；UIKit 原生命中即回浮卡，10pt 外仍穿透）。
+  **v0.1.46：交互盾自己接 touch-down（`SLDockShieldView -touchesBegan:`）**，悬挂态 `hitTest:` 无条件判给盾（不看 superHit），按下瞬间就回浮卡。
 - **自由缩放（v0.1.34 D3 → v0.1.39）**：卡片**外侧左下角 + 右下角各一枚圆弧拉伸手柄**（**v0.1.38 半径 24pt、线粗 5pt 圆头**，
   距卡片角 3pt 悬在卡片外，不占卡片内容），**只在浮卡态显示**（挂靠四角、收纳细条时隐藏），
   **浮卡自由移动靠近屏幕左/右边缘 ≤44pt 时只显示远离边缘那一枚圆弧**（近左边缘只显右弧、近右边缘只显左弧），
@@ -63,6 +64,18 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.46**：悬挂态点按改由交互盾自己接 touch-down（按下即回浮卡，不再依赖点按识别器/层级/superHit）
+  - **真机日志（v0.1.45，13:21 那段）**：三次点按全落在卡片边缘外 2~5pt（`(346,652)` 卡顶 654、`(351,650)`、`(349,213)` 顶角卡底 208），
+    通过 10pt 容差命中并成功回浮卡（`点按悬挂卡片 ⇒ 恢复居中浮卡` + `形态 居中浮卡`）；
+    但用户直接点**卡片本体**时仍无任何日志——说明卡内触摸的 `superHit` 不是交互盾（被子树里的命中视图拿走），
+    `hitTest:` 的 `return superHit ?: rootViewController.view` 把触摸送给了它，盾上的点按识别器根本没参与。
+  - **修复**：交互盾改为 `SLDockShieldView`（`UIView` 子类）自己接管触摸——重写 `-touchesBegan:withEvent:`（按下即回调）、
+    `touchesMoved/Ended/Cancelled` 全吞（悬挂态拖动不动、不进 App）；`init` 里给盾挂 `onTouchDown` block（弱引用窗口，避免循环引用）。
+  - `hitTest:` 悬挂分支改为**无条件** `return _dockShield;`（先兜底把盾 `hidden=NO/userInteractionEnabled=YES`、frame 为空则现算 `dockedTapFrameForCardFrame:`），
+    不再返回 superHit，从根上排除「卡片子树抢走触摸」；命中时打 `[window] 悬挂拦截 ⇒ 交交互盾 superHit=… 于=(…) 槽=…`（前 6 次，ivar `_dockHitLogCount` 开窗清零）。
+  - 新 `-handleDockShieldTouchDown`：按下即 `animateCardToFrame:[self floatFrame] state:Float`，日志 `[window] 交互盾按下 ⇒ 恢复居中浮卡 槽=…`；
+    原 `-handleDockShieldTap:` 保留作兜底（松开时若还没回浮卡才触发，日志仍为 `点按悬挂卡片 ⇒ 恢复居中浮卡 槽=…`）。
+  - 判据升至 v0.1.46。
 - **v0.1.45**：悬挂态改「透明交互盾 + 盾上原生点按」（对齐参考项目做法）
   - **参考做法**：`flyme-multitasking-ios` 在挂靠态用 `floatingDockInteractionShield`（`userInteractionEnabled=YES`、盖在卡片上）
     并把 `floatingDockTap` 直接挂在盾视图上，挂靠态禁用 App host 手势，窗口 `hitTest:` 卡片外返回 nil；
@@ -613,9 +626,10 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
       点卡片期间不会点进 App（剪裁画面只是缩略图，不响应 App 内按钮/滚动）；在悬挂卡片上拖动不应移动卡片。
     - 浮卡拉右下角圆弧：拖动中只有右下那枚鼓起/投影加深；松手只有右下那枚回弹，左侧圆弧不应跟着弹一下（拉左下同理）；回到浮卡两枚刚出现时都弹入属正常。
 
-17. **悬挂态点按 = 交互盾（卡身 + 10pt 手指容差）（v0.1.45）**：
-    - 悬挂卡仍为 **72×156** 且不显示把手；轻点卡片内任意位置：立即回居中浮卡，
-      日志 `[window] 点按悬挂卡片 ⇒ 恢复居中浮卡 槽=…`，随后 `形态 居中浮卡 …`。
+17. **悬挂态点按 = 交互盾按下即回浮卡（卡身 + 10pt 手指容差）（v0.1.46）**：
+    - 悬挂卡仍为 **72×156** 且不显示把手；点卡片内任意位置（按下即生效，不用等抬手）：立即回居中浮卡，
+      日志 `[window] 交互盾按下 ⇒ 恢复居中浮卡 槽=…`（兜底路径为 `点按悬挂卡片 ⇒ 恢复居中浮卡 槽=…`），随后 `形态 居中浮卡 …`；
+      同时应能看到 `[window] 悬挂拦截 ⇒ 交交互盾 superHit=…`（说明 hitTest 把卡内触摸也判给了盾）。
     - 轻点卡片边缘外侧 10pt 内（例如卡顶 654 时点 `(351,645)`，差 9pt）：同样命中（命中的是悬挂态透明交互盾 `_dockShield`，其上的 `UITapGestureRecognizer` 原生触发），
       随后出现 `点按悬挂卡片 ⇒ 恢复居中浮卡`；`hitTest 入口` 显示 `hit=UIView`（盾）/`于=卡片`。
     - 点在容差外（如卡顶上方 12pt 以上 `(352,40)`、屏幕中间 `(170,367)`）：`hitTest 入口 … 于=外`，不返回浮卡、不认领触摸。
