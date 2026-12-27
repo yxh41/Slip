@@ -325,7 +325,8 @@ static NSString *SLHomeDockActiveSceneBundleId(void) {
     if (!mgr || ![mgr respondsToSelector:@selector(enumerateScenesWithBlock:)]) return nil;
     __block NSString *found = nil;
     @try {
-        [mgr enumerateScenesWithBlock:^(FBScene *scene, BOOL *stop) {
+        // 注解：Tweak.xm 不引 FrontBoard 头，block 形参用 id + objc_msgSend 调用，避免 FBScene 未声明。
+        void (^enumerate)(id, BOOL *) = ^(id scene, BOOL *stop) {
             if (!scene) return;
             BOOL active = [scene respondsToSelector:@selector(isActive)] ? [scene isActive] : NO;
             if (!active) return;
@@ -339,7 +340,8 @@ static NSString *SLHomeDockActiveSceneBundleId(void) {
             if (bundle.length == 0 || [bundle isEqualToString:@"com.apple.springboard"]) return;
             found = bundle;
             *stop = YES;
-        }];
+        };
+        ((void (*)(id, SEL, id))objc_msgSend)(mgr, @selector(enumerateScenesWithBlock:), enumerate);
     } @catch (NSException *e) {
         SLLog(@"[window] 上滑停驻 枚举活跃场景异常: %@", e.reason);
     }
