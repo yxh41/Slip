@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.58）
+# 轻窗 Slip（PoC · v0.1.59）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -44,6 +44,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
   **v0.1.56：修 v0.1.55 上滑停驻无效果**——手势窗层级 1000.5→**1001.5**（高于全屏 App 宿主与 Slip 卡片窗、低于选择器/控制中心），在 `SpringBoard.applicationDidFinishLaunching` +0.8s 与 scene bounds 有效后才建窗并持续校正中段条；hitTest/触摸加诊断日志。
   **v0.1.57：上滑停驻按真机日志放宽参数 + 前台识别加兜底**——判定区 56→**100pt** 高（对齐 flyme）、静止按压 0.25→**0.15s**、确认前容差 8→**26pt**（起手 8~24pt 位移不再被误判让给系统）；前台 App 取值加第③兜底「FBSceneManager 活跃 App 场景解析 bundleID」；按压确认后松手未达阈值也留痕。
   **v0.1.58：抢在系统主屏手势之前确认**——v0.1.57 真机日志两次 `触摸 Began` 后既无 `长按确认` 也无 `移动 ≥26pt`，说明 0.15s 内触摸已被系统取消/抬手；确认缩到 **0.06s**（60ms 内位移 <26pt 即 Began 压住系统手势），并给确认前松手/触摸被取消/确认未成立加日志。
+  **v0.1.59：只在桌面有效果 → 层级抬到 `Alert+90`(2090) + 撤掉误把桌面当有前台 App 的场景兜底**——对齐 flyme `homeDockWindow` 层级压过全屏 App 宿主窗口，并用 `SLHomeDockOverlayWindowVisible()` 排除选择器/设置页(1002)与控制中心(1080)。
 - **自由缩放（v0.1.34 D3 → v0.1.39）**：卡片**外侧左下角 + 右下角各一枚圆弧拉伸手柄**（**v0.1.38 半径 24pt、线粗 5pt 圆头**，
   距卡片角 3pt 悬在卡片外，不占卡片内容），**只在浮卡态显示**（挂靠四角、收纳细条时隐藏），
   **浮卡自由移动靠近屏幕左/右边缘 ≤44pt 时只显示远离边缘那一枚圆弧**（近左边缘只显右弧、近右边缘只显左弧），
@@ -76,6 +77,16 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.59**：修「只在桌面有效果」——手势窗抬到 `UIWindowLevelAlert+90`(2090) + 撤掉桌面误判兜底
+  - **真机（v0.1.58）**：`0.06s` 确认后成功触发 7 次（长按确认 → 上滑≥40pt → 收成小窗 → 右上角提示 → 拖入悬挂右上角），
+    但每次 `open bundle=… 前key=SBHomeScreenWindow`，全在**桌面**触发；全屏 App 里根本没有 `hitTest`/`触摸 Began`。
+    两个根因：① `StatusBar+1.5`(1001.5) 高于 `SBHomeScreenWindow`、低于全屏 App 宿主窗口，所以只在桌面收得到触摸；
+    ② v0.1.57 加的「FBSceneManager 活跃场景」兜底把桌面上最近打开的 App（`com.apple.Preferences`）误判为前台 App。
+  - **修复**：`Tweak.xm` 手势窗 `windowLevel` 改 `UIWindowLevelAlert + 90.0`(2090，与 flyme 参考一致)；
+    新增 `SLHomeDockOverlayWindowVisible()` 在守门里排除可见的 1002~2090 业务窗（选择器/设置页 1002、控制中心 1080）；
+    删掉 `SLHomeDockActiveSceneBundleId()`，前台只认 `SBMainWorkspace.frontmostApplication` 与
+    `_accessibilityFrontMostApplication`（桌面返回 nil / `com.apple.springboard` ⇒ 正确拒绝）；hitTest 拒日志加 `遮挡=%d`。
+  - 判据升至 v0.1.59。
 - **v0.1.58**：上滑停驻抢在系统主屏手势之前确认（0.15s → 0.06s）+ 取消原因留痕
   - **真机（v0.1.57）**：`上滑停驻窗口 就绪 level=1001.5 bounds=390x844 区=底100pt …（静止按压0.15s + 上滑40pt）`；
     `前台=<none>` 已消失（PassbookUIService / com.tencent.mqq 均正确识别）；但两次 `hitTest 命中` + `触摸 Began`
@@ -778,6 +789,11 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
     - 拖卡片进入右上角提示块：`[window] 悬挂提示 进入投放区 ⇒ 高亮（松手挂右上角） 槽=0`（提示改「松手悬挂」并放大），
       松手 `[window] 拖入悬挂提示 ⇒ 悬挂右上角 槽=0` + `形态 右上挂靠 可视=72x156 …`，提示消失（`右上角悬挂提示 隐藏（右上挂靠）`）。
     - 普通快速上滑（0.25s 内位移 ≥8pt）仍正常回主屏；已开着 Slip 小窗时底部中段不拦截；锁屏态不触发。
+
+22. **只在桌面有效果（v0.1.59）**：
+    - 桌面触发时 `open bundle=… 前key=SBHomeScreenWindow` 属误触发（v0.1.59 起桌面应直接 `hitTest 拒 … 前台=<none>` 不触发）；
+      全屏 App 里底部中段才会 `hitTest 命中 … 前台=<具体 App>` → `长按确认` → `上滑≥40pt`。
+    - 打开选择器/设置页或控制中心时 `hitTest 拒 … 遮挡=1`（2090 窗让位，不抢它们的触摸）。
 
 21. **上滑停驻确认被系统抢走（v0.1.58）**：
     - 启动后日志 `[window] 上滑停驻窗口 就绪 level=1001.5 bounds=390x844 区=底100pt …（静止按压0.06s + 上滑40pt）`。

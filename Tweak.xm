@@ -274,13 +274,16 @@ static void SLSlEndDockTapSuppression(void) {
 
 %end
 
-// ===== v0.1.55：对齐 flyme homeDockGesture + OPPO 小窗（v0.1.58 抢在系统手势前确认）=====
+// ===== v0.1.55：对齐 flyme homeDockGesture + OPPO 小窗（v0.1.59 抬层级进全屏 App）=====
 // 全屏 App 时在屏幕底部中段（Home 指示条区，100pt 高）上滑停驻 ⇒ 把当前全屏前台 App
 // 收成 Slip 居中浮卡小窗（不自动吸附）+ 右上角常驻悬挂提示，拖入提示块松手即悬挂右上角。
-// 关键机制（照 flyme 实测结论）：独立透明窗口只截底部中段；识别器 0.06s（v0.1.58，原 0.15s）
+// 关键机制（照 flyme 实测结论）：独立透明窗口只截底部中段；识别器 0.06s（v0.1.58）
 // 内位移 <26pt 即进入 Began，抢在系统主屏手势之前由 UIKit 手势闸门压住系统手势
 // （canPreventGestureRecognizer=YES、canBePreventedByGestureRecognizer=NO）；期间位移 ≥26pt 则立刻失败
 // ⇒ 快速上滑回主屏照常。
+// v0.1.59：真机日志证实 StatusBar+1.5(1001.5) 只在桌面（SBHomeScreenWindow）收得到触摸，
+// 全屏 App 的宿主窗口比它高 ⇒ 抬到 flyme 同款 UIWindowLevelAlert+90(2090)，并用守门排除
+// 选择器/设置页(1002)、控制中心(1080) 等可见业务窗；撤掉会把桌面误判成「有前台 App」的活跃场景兜底。
 
 static const CGFloat SLHomeDockZoneHeight = 100.0;
 
@@ -315,41 +318,10 @@ static NSString *SLHomeDockIdentifierFromApp(id app) {
     return nil;
 }
 
-/// v0.1.57 兜底③：FBSceneManager 的活跃 App 场景（非 SpringBoard）→ 从 sceneID:<bundle>-xxx 解析 bundleID。
-/// 真机日志里 SBMainWorkspace.frontmostApplication 与 _accessibilityFrontMostApplication 会阶段性返回 nil，
-/// 只要有一个 App 场景处于 active 就说明全屏 App 在前台。
-static NSString *SLHomeDockActiveSceneBundleId(void) {
-    Class mgrCls = NSClassFromString(@"FBSceneManager");
-    id mgr = (mgrCls && [mgrCls respondsToSelector:@selector(sharedInstance)])
-        ? ((id (*)(id, SEL))objc_msgSend)(mgrCls, @selector(sharedInstance)) : nil;
-    if (!mgr || ![mgr respondsToSelector:@selector(enumerateScenesWithBlock:)]) return nil;
-    __block NSString *found = nil;
-    @try {
-        // 注解：Tweak.xm 不引 FrontBoard 头，block 形参用 id + objc_msgSend 调用，避免 FBScene 未声明。
-        void (^enumerate)(id, BOOL *) = ^(id scene, BOOL *stop) {
-            if (!scene) return;
-            BOOL active = [scene respondsToSelector:@selector(isActive)] ? [scene isActive] : NO;
-            if (!active) return;
-            id identObj = [scene respondsToSelector:@selector(identifier)] ? [scene identifier] : nil;
-            if (![identObj isKindOfClass:[NSString class]]) return;
-            NSString *ident = (NSString *)identObj;
-            if (![ident hasPrefix:@"sceneID:"]) return;
-            NSString *rest = [ident substringFromIndex:[@"sceneID:" length]];
-            NSRange dash = [rest rangeOfString:@"-"];
-            NSString *bundle = dash.location == NSNotFound ? rest : [rest substringToIndex:dash.location];
-            if (bundle.length == 0 || [bundle isEqualToString:@"com.apple.springboard"]) return;
-            found = bundle;
-            *stop = YES;
-        };
-        ((void (*)(id, SEL, id))objc_msgSend)(mgr, @selector(enumerateScenesWithBlock:), enumerate);
-    } @catch (NSException *e) {
-        SLLog(@"[window] 上滑停驻 枚举活跃场景异常: %@", e.reason);
-    }
-    return found;
-}
-
 /// 当前全屏前台 App 的 bundleID：① SBMainWorkspace.frontmostApplication ② UIApplication
-/// _accessibilityFrontMostApplication ③ v0.1.57 活跃 App 场景兜底。
+/// _accessibilityFrontMostApplication。v0.1.59：撤掉 v0.1.57 的「活跃场景兜底」——
+/// isActive 只表示场景进程活跃，桌面上最近打开的 App 场景也是 active，导致桌面被误判成有前台 App、
+/// 出现「只在桌面有效果」；frontmostApplication 在桌面返回 nil、accessibility 返回 SpringBoard 自己，均正确拒绝。
 static NSString *SLHomeDockFrontmostBundleId(void) {
     Class wsCls = NSClassFromString(@"SBMainWorkspace");
     id ws = (wsCls && [wsCls respondsToSelector:@selector(sharedInstance)])
@@ -365,13 +337,27 @@ static NSString *SLHomeDockFrontmostBundleId(void) {
         bid = SLHomeDockIdentifierFromApp(((id (*)(id, SEL))objc_msgSend)(sb, accSel));
         if (bid.length > 0) return bid;
     }
-    return SLHomeDockActiveSceneBundleId();
+    return nil;
 }
 
-/// 守门：没开着小窗 + 未锁屏 + 前台是普通 App（不是 SpringBoard / 锁屏）。
+@class SLHomeDockWindow;
+
+/// v0.1.59：手势窗抬到 Alert+90(2090) 后高于选择器/设置页(1002)与控制中心(1080)，
+/// 有这类业务窗可见时必须让位，避免抢走它们的底部中段触摸。
+static BOOL SLHomeDockOverlayWindowVisible(void) {
+    for (UIWindow *w in [UIApplication sharedApplication].windows) {
+        if (w.hidden || [w isKindOfClass:[SLHomeDockWindow class]]) continue;
+        CGFloat lv = w.windowLevel;
+        if (lv >= UIWindowLevelStatusBar + 2.0 && lv < UIWindowLevelAlert + 90.0) return YES;
+    }
+    return NO;
+}
+
+/// 守门：没开着小窗 + 未锁屏 + 无更高业务窗 + 前台是普通 App（不是 SpringBoard / 桌面）。
 static BOOL SLHomeDockEligible(void) {
     if ([SLWindow hasOpenWindow]) return NO;
     if (SLHomeDockLocked()) return NO;
+    if (SLHomeDockOverlayWindowVisible()) return NO;
     NSString *front = SLHomeDockFrontmostBundleId();
     if (front.length == 0) return NO;
     if ([front isEqualToString:@"com.apple.springboard"]) return NO;
@@ -603,9 +589,10 @@ static NSUInteger sSlHomeDockHitLogCount = 0;
         // v0.1.56：落点已进入停驻区却被守门拒 ⇒ 留痕（前 12 次），区分「窗口没收到」与「守门拒」
         if (sSlHomeDockHitLogCount < 12) {
             sSlHomeDockHitLogCount++;
-            SLLog(@"[window] 上滑停驻 hitTest 拒 于=(%.0f,%.0f) 锁屏=%d 有窗=%d 前台=%@ bounds=%.0fx%.0f",
+            SLLog(@"[window] 上滑停驻 hitTest 拒 于=(%.0f,%.0f) 锁屏=%d 有窗=%d 前台=%@ 遮挡=%d bounds=%.0fx%.0f",
                   point.x, point.y, SLHomeDockLocked(), [SLWindow hasOpenWindow],
-                  SLHomeDockFrontmostBundleId() ?: @"<none>", self.bounds.size.width, self.bounds.size.height);
+                  SLHomeDockFrontmostBundleId() ?: @"<none>", SLHomeDockOverlayWindowVisible(),
+                  self.bounds.size.width, self.bounds.size.height);
         }
         return nil;
     }
@@ -674,10 +661,10 @@ static void SLSlSetupHomeDock(void) {
     }
     SLHomeDockWindow *w = [[SLHomeDockWindow alloc] initWithWindowScene:scene];
     w.frame = sb;
-    // v0.1.56：v0.1.55 的 StatusBar+0.5(1000.5) 低于全屏 App 宿主窗口 ⇒ hitTest 根本不落本窗。
-    // 提到 StatusBar+1.5(1001.5)：高于全屏 App 宿主与 Slip 卡片窗(1001~1001.2)、低于选择器/设置页(1002)
-    // 与控制中心(1080)。
-    w.windowLevel = UIWindowLevelStatusBar + 1.5;
+    // v0.1.59：真机证实 StatusBar+1.5(1001.5) 只在桌面(SBHomeScreenWindow)收得到触摸，
+    // 全屏 App 的宿主窗口层级更高 ⇒ 对齐 flyme homeDockWindow 用 UIWindowLevelAlert+90(2090)，
+    // 并靠 SLHomeDockOverlayWindowVisible() 排除选择器/设置页(1002)与控制中心(1080)。
+    w.windowLevel = UIWindowLevelAlert + 90.0;
     w.backgroundColor = [UIColor clearColor];
     w.userInteractionEnabled = YES;
     UIViewController *vc = [[UIViewController alloc] initWithNibName:nil bundle:nil];
