@@ -18,6 +18,8 @@
 + (BOOL)handleGlobalDockedTouchAtPoint:(CGPoint)point;
 /// v0.1.54：只判断不触发——供 _UISystemGestureManager 识别器决定是否接管本根手指
 + (BOOL)hasDockedTapAtPoint:(CGPoint)point;
+/// v0.1.64：浮卡把手/圆弧/收纳细条命中区——供系统手势仲裁层抢在主屏手势之前放行，不吞触摸
++ (BOOL)hasSlipControlAtPoint:(CGPoint)point;
 /// v0.1.55：当前全屏前台 App 上滑到一定高度 ⇒ 收成 Slip 小窗，关闭自动吸附并显示右上角悬挂提示
 + (void)openFullscreenAppAsSmallWindow:(NSString *)bundleId;
 /// v0.1.60：dockedTopRight=YES ⇒ 松手于右上角占位框时直接悬挂右上角（跳过浮卡 + 提示常驻）

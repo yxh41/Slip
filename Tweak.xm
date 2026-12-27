@@ -128,6 +128,7 @@ static CFAbsoluteTime sSlDockTailUntil = 0.0;
 static BOOL sSlDockClaimedInTrigger = NO;
 static NSUInteger sSlDockBlockSeq = 0;
 static NSUInteger sSlDockSwallowLogCount = 0;
+static NSUInteger sSlDockControlLogCount = 0;
 
 static SLDockSystemGestureRecognizer *sSlDockSystemGesture = nil;
 
@@ -138,16 +139,25 @@ static SLDockSystemGestureRecognizer *sSlDockSystemGesture = nil;
 @implementation SLDockSystemGestureDelegate
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch {
     if (g != sSlDockSystemGesture) return NO;
-    return [SLWindow hasDockedTapAtPoint:[touch locationInView:nil]];
+    CGPoint p = [touch locationInView:nil];
+    return [SLWindow hasDockedTapAtPoint:p] || [SLWindow hasSlipControlAtPoint:p];
 }
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
     if (g != sSlDockSystemGesture) return NO;
-    return [SLWindow hasDockedTapAtPoint:[g locationInView:nil]];
+    CGPoint p = [g locationInView:nil];
+    return [SLWindow hasDockedTapAtPoint:p] || [SLWindow hasSlipControlAtPoint:p];
 }
 - (void)handleDockGesture:(UILongPressGestureRecognizer *)g {
     if (g.state != UIGestureRecognizerStateBegan) return;
     CGPoint p = [g locationInView:nil];
-    if (![SLWindow hasDockedTapAtPoint:p]) return;
+    // v0.1.64：浮卡把手/圆弧只借系统手势仲裁压住主屏手势，不吞触摸、不改形态
+    if (![SLWindow hasDockedTapAtPoint:p]) {
+        if ([SLWindow hasSlipControlAtPoint:p] && sSlDockControlLogCount < 8) {
+            sSlDockControlLogCount++;
+            SLLog(@"[window] 系统手势保护浮卡控制区 于=(%.0f,%.0f)", p.x, p.y);
+        }
+        return;
+    }
     [SLWindow setDockedTapHostTouchBlocked:YES];
     // 同时让全局 sendEvent 兜底吞掉该手指后续 1.00s 事件（指针跨事件可能不稳，靠时间窗）
     sSlDockClaimedTouch = nil;
@@ -187,7 +197,7 @@ static void SLSlRegisterSystemGesture(void) {
     g.delegate = sSlDockSystemGestureDelegate;
     g.minimumPressDuration = 0.0;
     g.allowableMovement = CGFLOAT_MAX;
-    g.cancelsTouchesInView = YES;
+    g.cancelsTouchesInView = NO;   // v0.1.64：悬挂点按的吞串由 sendEvent 负责；这里取消会连带掐死自己的圆弧/把手 pan
     g.delaysTouchesBegan = NO;
     g.delaysTouchesEnded = NO;
     g.enabled = YES;

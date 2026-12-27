@@ -785,6 +785,30 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     return NO;
 }
 
+/// v0.1.64：浮卡把手/角落圆弧/细条命中区。前台 App 时系统主屏手势仲裁会把底部圆弧的触摸
+/// 抢走（桌面时主屏手势不生效，所以只有桌面圆弧好使）；让 _UISystemGestureManager 的
+/// 保护识别器先认领这一根手指，压住系统主屏手势，同时 cancelsTouchesInView=NO 不吞触摸，
+/// 把完整 Moved/Ended 交给我们自己的 _cornerPan / _topPan。
++ (BOOL)hasSlipControlAtPoint:(CGPoint)point {
+    for (NSInteger slot = 0; slot < SLMaxWindows; slot++) {
+        SLWindow *w = [self windowForSlot:slot];
+        if (!w->_open || w->_closing || !w.cornerGripsVisible) continue;
+        CGPoint p = [w convertPoint:point fromView:nil];
+        if (w->_state == SLWindowStateStowed) {
+            if (CGRectContainsPoint([w stowBarHitFrame], p)) return YES;
+            continue;
+        }
+        if (CGRectContainsPoint([w topHandleHitFrameForCardFrame:[w visualCardFrame]], p)) return YES;
+        if (!SLSettingBool(@"cornerResize", YES)) continue;
+        CGRect cf = [w visualCardFrame];
+        if (([w cornerGripRightVisibleForCardFrame:cf] &&
+             CGRectContainsPoint([w cornerHitFrameForCardFrame:cf right:YES], p)) ||
+            ([w cornerGripLeftVisibleForCardFrame:cf] &&
+             CGRectContainsPoint([w cornerHitFrameForCardFrame:cf right:NO], p))) return YES;
+    }
+    return NO;
+}
+
 /// v0.1.55：是否已有打开的 Slip 窗口（后台上滑停驻手势的门闩：有小窗时让系统主屏手势照常走）。
 + (BOOL)hasOpenWindow {
     for (NSInteger slot = 0; slot < SLMaxWindows; slot++) {
