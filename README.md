@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.65）
+# 轻窗 Slip（PoC · v0.1.66）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -51,6 +51,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
   **v0.1.63：合并双事件流的上滑轨迹 + 把手命中/拖动诊断**——真机日志出现 3ms 内同坐标重复 `观察起手`，说明 SpringBoard 的系统手势网关为同一根手指分发两份不同 `UITouch`；改按轨迹坐标认同一根手指（忽略重复 Began、Moved/Ended 跟随当前有上报的那根），不再因存活检查重置绑错触摸；把手容差 12→16pt，补 `把手单击` / `把手拖动开始` 诊断。
   **v0.1.64：前台 App 下圆弧/把手被系统主屏手势抢走**——用户确认「打开其他 App 时恢复浮窗后圆弧没反应，把手也能动但没桌面好操作，回桌面圆弧正常」；把浮卡把手/圆弧/细条命中区纳入 `_UISystemGestureManager` 保护识别器（只抢在系统主屏手势之前仲裁，`cancelsTouchesInView=NO` 不吞触摸），让完整 Moved/Ended 到达 `_cornerPan` / `_topPan`。
   **v0.1.65：停驻确认放宽到 0.06s + 速度门限**——真机日志里大量 `达阈值` 后 48~97ms 就松手，0.10s 窗口来不及确认；改为 0.02s 定频 × 3 样本（0.06s）、漂移 ≤10pt 且窗口内上移 ≤6pt，短停顿也能弹占位框，持续快速上滑仍不误弹。
+  **v0.1.66：上滑停驻改由 `_UISystemGestureManager` 仲裁层接管**——按 App 统计确认次数与 Moved 事件数完全对应（确认全 ≥16、未确认全 ≤14），瓶颈是系统手势提前取消触摸而非灵敏度；新识别器平时保持 Possible 只观察轨迹，确认停住那一刻才 `activateLock` 进 Began 压住系统主屏手势锁定后续 Moved/Ended，快速上滑仍照常回主屏。
 - **自由缩放（v0.1.34 D3 → v0.1.39）**：卡片**外侧左下角 + 右下角各一枚圆弧拉伸手柄**（**v0.1.38 半径 24pt、线粗 5pt 圆头**，
   距卡片角 3pt 悬在卡片外，不占卡片内容），**只在浮卡态显示**（挂靠四角、收纳细条时隐藏），
   **浮卡自由移动靠近屏幕左/右边缘 ≤44pt 时只显示远离边缘那一枚圆弧**（近左边缘只显右弧、近右边缘只显左弧），
@@ -83,6 +84,20 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.66**：上滑停驻改由 `_UISystemGestureManager` 仲裁层接管（跨 App 稳定）
+  - **真机（v0.1.65）**：按 App 统计——`TestFlight` 3/3 确认、`duti` 2/4 确认，`weather` / `Preferences` /
+    `MobileSMS` / `mihome` / `vvebo` 全部 0 确认；但 **5 次确认的 Moved 事件数全部 ≥16（16/24/113/135/205），
+    未确认全部 ≤14（1~14）**，与 App 无关。瓶颈是系统手势网关提前取消触摸（23 次 `被系统取消` 峰值多 <80pt），
+    纯 `sendEvent:` 观察路线拿不到后续轨迹，不是灵敏度问题。
+  - **实现**：`Tweak.xm` 撤掉 `sendEvent:` 里的 `SLSlObserveHomeSwipe(event)`，改为
+    `SLHomeSwipeSystemGestureRecognizer` 注册到 `_UISystemGestureManager`（identity=Main）统一驱动
+    `SLSlObserveHomeSwipeTouches(touches)`：
+    - `shouldReceiveTouch:` 只在底部中段 + `SLHomeDockEligible()` 通过时接这根手指，已跟踪则持续接收；
+    - `canBePreventedByGestureRecognizer=NO` ⇒ 系统主屏手势无法 fail 掉观察流；
+    - `canPreventGestureRecognizer` 返回 `_locked`，平时 NO（快速上滑回主屏完全不受影响），
+      采样器确认停住时由 `activateLock` 进入 Began 并压住系统主屏手势、锁定后续 Moved/Ended；
+    - `cancelsTouchesInView=NO`，不吞前台 App 触摸；结束/取消时识别器归位。
+  - 判据升至 v0.1.66。
 - **v0.1.65**：停驻确认放宽到 0.06s + 速度门限
   - **真机（v0.1.64）**：圆弧/黑卡问题均已修好（`系统手势保护浮卡控制区` → `拉伸开始 右下角` → `拉伸结束`；
     `LIVE` → `内容缩放` → `已装入 sceneStack`；`com.apple.mobilecal` 完整悬挂成功），重复起手也被正确合并。

@@ -225,12 +225,14 @@ static void SLSlEndDockTapSuppression(void) {
     [SLWindow setDockedTapHostTouchBlocked:NO];
 }
 
-static void SLSlObserveHomeSwipe(UIEvent *event);
+static void SLSlObserveHomeSwipeTouches(NSSet *touches);
+static void SLSlRegisterHomeSwipeSystemGesture(void);
 
 %hook UIApplication
 
 - (void)sendEvent:(UIEvent *)event {
-    SLSlObserveHomeSwipe(event);   // v0.1.60：只观察不吞事件，系统原生上滑悬停触发右上角占位框
+    // v0.1.66：上滑停驻改由 _UISystemGestureManager 的 SLHomeSwipeSystemGestureRecognizer 统一驱动，
+    // 不再在 sendEvent 重复观察（避免双事件流与系统提前取消触摸）。
     if (event.type == UIEventTypeTouches) {
         CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
         BOOL swallow = NO;
@@ -297,6 +299,10 @@ static void SLSlObserveHomeSwipe(UIEvent *event);
 // UIApplication sendEvent: 里观察触摸轨迹（不吞任何事件）：
 // v0.1.65：确认窗口 0.10s→0.06s（0.02s 定频 × 3 样本），漂移 14→10pt，并加「窗口内上移 <=6pt」
 // 速度门限：停住约 0.06s 即弹框，48~97ms 的短停顿也能触发，而持续快速上滑不会误弹。
+// v0.1.66：真机按 App 统计发现 5 次确认的事件数全 >=16、未确认全 <=14 —— 瓶颈是系统手势
+// 提前取消触摸，不是灵敏度。改由 _UISystemGestureManager 的 SLHomeSwipeSystemGestureRecognizer
+// 统一驱动（平时 Possible 只观察、快速上滑照常回主屏；确认停住才 activateLock 压住系统手势锁定
+// 后续 Moved/Ended），不再在 sendEvent: 重复观察。
 //   ① 全屏 App 底部中段(30%~70%、底 100pt)起手，系统原生上滑到 >=90pt 后手指停住不放手
 //      (0.06s 内漂移 <=10pt 且上移 <=6pt) ⇒ 右上角出现占位提示框「拖至此处小窗」；
 //   ② 同一根手指继续往右上角占位框靠近 ⇒ 提示高亮「松手悬挂」；
@@ -391,6 +397,12 @@ static BOOL SLHomeDockEligible(void) {
     return YES;
 }
 
+@interface SLHomeSwipeSystemGestureRecognizer : UIGestureRecognizer {
+    BOOL _locked;
+}
+- (void)activateLock;
+@end
+static __unsafe_unretained SLHomeSwipeSystemGestureRecognizer *sSlHomeSwipeSystemGesture = nil;
 static __unsafe_unretained UITouch *sSlHomeSwipeTouch = nil;
 static NSString *sSlHomeSwipeFront = nil;
 static CGPoint sSlHomeSwipeStart = CGPointZero;
@@ -456,6 +468,7 @@ static void SLSlStartHomeSwipeSampler(NSUInteger token) {
             ![SLWindow hasOpenWindow] && !SLHomeDockLocked() && sSlHomeSwipeFront.length > 0) {
             sSlHomeSwipePaused = YES;
             [SLWindow showTopRightDockHint:YES hot:NO];
+            [sSlHomeSwipeSystemGesture activateLock];   // v0.1.66：此刻才压住系统主屏手势并锁定后续 Moved
             SLLog(@"[window] 上滑停驻 悬停确认 上滑=%.0fpt 前台=%@ 漂移=%.1fpt 上移=%.1fpt ⇒ 右上角占位框已显示（移入松手即悬挂）",
                   up, sSlHomeSwipeFront, maxDrift, upDelta);
             SLSlStopHomeSwipeSampler();
@@ -491,9 +504,8 @@ static BOOL SLSlHomeSwipeTouchMatches(UITouch *t) {
     return hypot(p.x - sSlHomeSwipeLast.x, p.y - sSlHomeSwipeLast.y) <= 60.0;
 }
 
-static void SLSlObserveHomeSwipe(UIEvent *event) {
-    if (event.type != UIEventTypeTouches) return;
-    NSSet *touches = event.allTouches;
+static void SLSlObserveHomeSwipeTouches(NSSet *touches) {
+    if (!touches || touches.count == 0) return;
     CGRect bounds = [UIScreen mainScreen].bounds;
     for (UITouch *t in touches) {
         UITouchPhase ph = t.phase;
@@ -603,13 +615,102 @@ static void SLSlObserveHomeSwipe(UIEvent *event) {
 }
 
 
+// ===== v0.1.66：系统手势仲裁层接管底部中段上滑 =====
+// 识别器平时保持 Possible，只观察轨迹（canBePreventedByGestureRecognizer=NO ⇒ 系统主屏手势
+// 无法把我们 fail 掉，快速上滑回主屏照常）；只有采样器确认「停住 ≥0.06s」才 activateLock
+// 进入 Began，此刻 canPreventGestureRecognizer=YES 压住系统主屏手势并锁定后续 Moved/Ended，
+// 从而跨 App 不再被系统提前取消触摸。cancelsTouchesInView=NO 不吞前台 App 的触摸。
+@interface SLHomeSwipeSystemGestureDelegate : NSObject <UIGestureRecognizerDelegate>
+@end
+
+@implementation SLHomeSwipeSystemGestureDelegate
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch {
+    if (g != sSlHomeSwipeSystemGesture) return NO;
+    if (sSlHomeSwipeTouch) return YES;   // 已跟踪中的手指持续接收（滑出底部区也继续）
+    if (!SLHomeDockEligible()) return NO;
+    return SLHomeDockPointInZone([touch locationInView:nil], [UIScreen mainScreen].bounds);
+}
+@end
+
+@implementation SLHomeSwipeSystemGestureRecognizer
+- (BOOL)canBePreventedByGestureRecognizer:(UIGestureRecognizer *)preventingGestureRecognizer {
+    (void)preventingGestureRecognizer;
+    return NO;   // 系统主屏手势不能 fail 掉我们的观察流
+}
+- (BOOL)canPreventGestureRecognizer:(UIGestureRecognizer *)preventedGestureRecognizer {
+    (void)preventedGestureRecognizer;
+    return _locked;   // 未确认停住前不压系统手势，快速上滑回主屏完全不受影响
+}
+- (void)activateLock {
+    if (_locked || self.state != UIGestureRecognizerStatePossible) return;
+    _locked = YES;
+    self.state = UIGestureRecognizerStateBegan;
+    SLLog(@"[window] 上滑停驻 系统手势已接管（停住确认 ⇒ 锁定触摸流）");
+}
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event;
+    SLSlObserveHomeSwipeTouches(touches);
+    if (sSlHomeSwipePaused) [self activateLock];
+}
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event;
+    SLSlObserveHomeSwipeTouches(touches);
+    if (sSlHomeSwipePaused) [self activateLock];
+    if (_locked) self.state = UIGestureRecognizerStateChanged;
+}
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event;
+    SLSlObserveHomeSwipeTouches(touches);
+    if (_locked) { self.state = UIGestureRecognizerStateEnded; _locked = NO; }
+    else self.state = UIGestureRecognizerStateFailed;
+}
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event;
+    SLSlObserveHomeSwipeTouches(touches);
+    if (_locked) { self.state = UIGestureRecognizerStateCancelled; _locked = NO; }
+    else self.state = UIGestureRecognizerStateFailed;
+}
+@end
+
+static SLHomeSwipeSystemGestureDelegate *sSlHomeSwipeSystemGestureDelegate = nil;
+
+static void SLSlRegisterHomeSwipeSystemGesture(void) {
+    Class mgrCls = NSClassFromString(@"_UISystemGestureManager");
+    SEL sharedSel = NSSelectorFromString(@"sharedInstance");
+    id mgr = (mgrCls && [mgrCls respondsToSelector:sharedSel])
+        ? ((id (*)(id, SEL))objc_msgSend)(mgrCls, sharedSel) : nil;
+    SEL dcSel = NSSelectorFromString(@"displayConfiguration");
+    id dc = ([UIScreen.mainScreen respondsToSelector:dcSel])
+        ? ((id (*)(id, SEL))objc_msgSend)(UIScreen.mainScreen, dcSel) : nil;
+    SEL idSel = NSSelectorFromString(@"identity");
+    id identity = (dc && [dc respondsToSelector:idSel])
+        ? ((id (*)(id, SEL))objc_msgSend)(dc, idSel) : nil;
+    SEL regSel = NSSelectorFromString(@"addGestureRecognizer:toDisplayWithIdentity:");
+    if (!mgr || !identity || ![mgr respondsToSelector:regSel]) {
+        SLLog(@"[window] 上滑停驻 系统手势管理器不可用 ⇒ 停驻功能禁用");
+        return;
+    }
+    sSlHomeSwipeSystemGestureDelegate = [[SLHomeSwipeSystemGestureDelegate alloc] init];
+    SLHomeSwipeSystemGestureRecognizer *g = [[SLHomeSwipeSystemGestureRecognizer alloc]
+        initWithTarget:nil action:NULL];
+    g.delegate = sSlHomeSwipeSystemGestureDelegate;
+    g.cancelsTouchesInView = NO;
+    g.delaysTouchesBegan = NO;
+    g.delaysTouchesEnded = NO;
+    g.enabled = YES;
+    ((void (*)(id, SEL, id, id))objc_msgSend)(mgr, regSel, g, identity);
+    sSlHomeSwipeSystemGesture = g;
+    SLLog(@"[window] 上滑停驻 系统手势观察器已注册 manager=%@ identity=%@", NSStringFromClass([mgr class]), identity);
+}
+
 %ctor {
     @autoreleasepool {
         %init;
         SLLog(@"Slip %s ctor (%s) target=%@", SL_VERSION, __DATE__, SLTargetBundleId());
-        // v0.1.54：系统手势仲裁层注册必须在触摸分发给前台 App 之前完成。
+        // v0.1.54 / v0.1.66：系统手势仲裁层注册必须在触摸分发给前台 App 之前完成。
         dispatch_async(dispatch_get_main_queue(), ^{
             SLSlRegisterSystemGesture();
+            SLSlRegisterHomeSwipeSystemGesture();
         });
 
         int openToken = -1, closeToken = -1, settingsToken = -1;
