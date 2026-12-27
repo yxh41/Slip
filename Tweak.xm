@@ -295,8 +295,10 @@ static void SLSlObserveHomeSwipe(UIEvent *event);
 // SLHomeDockEligible()（系统转场后 frontmostApplication 可能变 nil，改用起手缓存的 front）。
 // 按用户要求不再自定义截触摸/长按确认，完全沿用系统原生上滑手势——只在 SpringBoard 的
 // UIApplication sendEvent: 里观察触摸轨迹（不吞任何事件）：
+// v0.1.65：确认窗口 0.10s→0.06s（0.02s 定频 × 3 样本），漂移 14→10pt，并加「窗口内上移 <=6pt」
+// 速度门限：停住约 0.06s 即弹框，48~97ms 的短停顿也能触发，而持续快速上滑不会误弹。
 //   ① 全屏 App 底部中段(30%~70%、底 100pt)起手，系统原生上滑到 >=90pt 后手指停住不放手
-//      (0.10s 内漂移 <=14pt) ⇒ 右上角出现占位提示框「拖至此处小窗」；
+//      (0.06s 内漂移 <=10pt 且上移 <=6pt) ⇒ 右上角出现占位提示框「拖至此处小窗」；
 //   ② 同一根手指继续往右上角占位框靠近 ⇒ 提示高亮「松手悬挂」；
 //   ③ 在占位框内松手 ⇒ [SLWindow openFullscreenAppAsSmallWindow:缓存前台 dockedTopRight:YES]
 //      直接把当前 App 收成右上角悬挂小窗；
@@ -305,10 +307,11 @@ static void SLSlObserveHomeSwipe(UIEvent *event);
 
 static const CGFloat SLHomeSwipeZoneHeight = 100.0;
 static const CGFloat SLHomeSwipeHoldUp = 90.0;
-static const NSTimeInterval SLHomeSwipeSampleInterval = 0.05;
-static const NSInteger SLHomeSwipeStillSamples = 3;    // 3 * 0.05s = 0.10s 采样窗口
-static const NSTimeInterval SLHomeSwipeStillInterval = 0.10;
-static const CGFloat SLHomeSwipeStillDelta = 14.0;
+static const NSTimeInterval SLHomeSwipeSampleInterval = 0.02;
+static const NSInteger SLHomeSwipeStillSamples = 3;    // 3 * 0.02s = 0.06s 采样窗口
+static const NSTimeInterval SLHomeSwipeStillInterval = 0.06;
+static const CGFloat SLHomeSwipeStillDelta = 10.0;
+static const CGFloat SLHomeSwipeStillUpDelta = 6.0;    // v0.1.65：窗口内继续上移 <=6pt 才算停住
 static const CGFloat SLHomeSwipeCancelUp = 40.0;
 
 static BOOL SLHomeDockPointInZone(CGPoint p, CGRect bounds) {
@@ -412,7 +415,7 @@ static void SLSlStopHomeSwipeSampler(void) {
     }
 }
 
-/// v0.1.61：0.05s 定频采样器，维护最近 3 个触摸点（跨 0.10s）。
+/// v0.1.61 / v0.1.65：0.02s 定频采样器，维护最近 3 个触摸点（跨 0.06s）。
 /// 与 v0.1.60 的 dispatch_after 不同，Moved 事件频率/微抖动不再重排或取消计时器。
 static void SLSlStartHomeSwipeSampler(NSUInteger token) {
     SLSlStopHomeSwipeSampler();
@@ -427,7 +430,7 @@ static void SLSlStartHomeSwipeSampler(NSUInteger token) {
             SLSlStopHomeSwipeSampler();
             return;
         }
-        // 环形窗口：samples[0] 最新，samples[2] 约 0.10s 前
+        // 环形窗口：samples[0] 最新，samples[2] 约 0.06s 前
         for (NSInteger i = SLHomeSwipeStillSamples - 1; i > 0; i--) {
             sSlHomeSwipeSamples[i] = sSlHomeSwipeSamples[i - 1];
         }
@@ -444,14 +447,17 @@ static void SLSlStartHomeSwipeSampler(NSUInteger token) {
                               sSlHomeSwipeSamples[0].y - sSlHomeSwipeSamples[i].y);
             if (d > maxDrift) maxDrift = d;
         }
+        // v0.1.65 速度门限：窗口内几乎不再向上移动（最老样本 y - 最新样本 y <=6pt），
+        // 避免手指仍在缓慢上滑时误弹占位框。
+        CGFloat upDelta = sSlHomeSwipeSamples[SLHomeSwipeStillSamples - 1].y - sSlHomeSwipeSamples[0].y;
         // 确认时不再调用 SLHomeDockEligible()：系统原生悬停可能已让 frontmostApplication 变 nil，
         // 起手已缓存前台 bundleID，这里只检查没有被别的小窗/锁屏占住。
-        if (maxDrift <= SLHomeSwipeStillDelta &&
+        if (maxDrift <= SLHomeSwipeStillDelta && upDelta <= SLHomeSwipeStillUpDelta &&
             ![SLWindow hasOpenWindow] && !SLHomeDockLocked() && sSlHomeSwipeFront.length > 0) {
             sSlHomeSwipePaused = YES;
             [SLWindow showTopRightDockHint:YES hot:NO];
-            SLLog(@"[window] 上滑停驻 悬停确认 上滑=%.0fpt 前台=%@ 漂移=%.1fpt ⇒ 右上角占位框已显示（移入松手即悬挂）",
-                  up, sSlHomeSwipeFront, maxDrift);
+            SLLog(@"[window] 上滑停驻 悬停确认 上滑=%.0fpt 前台=%@ 漂移=%.1fpt 上移=%.1fpt ⇒ 右上角占位框已显示（移入松手即悬挂）",
+                  up, sSlHomeSwipeFront, maxDrift, upDelta);
             SLSlStopHomeSwipeSampler();
         }
     });
@@ -548,9 +554,9 @@ static void SLSlObserveHomeSwipe(UIEvent *event) {
                         sSlHomeSwipeReachedHold = YES;
                         if (sSlHomeSwipeDiagLogCount < 60) {
                             sSlHomeSwipeDiagLogCount++;
-                            SLLog(@"[window] 上滑停驻 达阈值 上滑=%.0fpt 前台=%@（%.2fs 定频采样，%.2fs 内漂移 <=%.0fpt 确认悬停）",
+                            SLLog(@"[window] 上滑停驻 达阈值 上滑=%.0fpt 前台=%@（%.2fs 定频采样，%.2fs 内漂移 <=%.0fpt 且上移 <=%.0fpt 确认悬停）",
                                   up, sSlHomeSwipeFront, SLHomeSwipeSampleInterval,
-                                  SLHomeSwipeStillInterval, SLHomeSwipeStillDelta);
+                                  SLHomeSwipeStillInterval, SLHomeSwipeStillDelta, SLHomeSwipeStillUpDelta);
                         }
                     }
                 } else {
