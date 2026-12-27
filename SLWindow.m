@@ -829,7 +829,7 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
         if (!sSLTopRightHintShown) {
             sSLTopRightHintShown = YES;
             CGRect hf = sSLTopRightHintView.frame;
-            SLLog(@"[window] 上滑停驻 右上角占位框 显示 区=(%.0f,%.0f;%.0fx%.0f) 手指移入松手即悬挂右上角",
+            SLLog(@"[window] 上滑停驻 右上角占位框 显示 区=(%.0f,%.0f;%.0fx%.0f) 上滑卡片碰到即就绪，松手悬挂右上角",
                   hf.origin.x, hf.origin.y, hf.size.width, hf.size.height);
         }
     } else {
@@ -844,6 +844,22 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
 + (BOOL)pointInTopRightDockHint:(CGPoint)point {
     if (!sSLTopRightHintView || sSLTopRightHintView.hidden) return NO;
     return CGRectContainsPoint(CGRectInset(sSLTopRightHintView.frame, -24.0, -24.0), point);
+}
+
+/// v0.1.67：占位提示框的屏幕矩形（未显示返回零矩形）。
++ (CGRect)topRightDockHintFrameInScreen {
+    if (!sSLTopRightHintView || sSLTopRightHintView.hidden) return CGRectZero;
+    return sSLTopRightHintView.frame;
+}
+
+/// v0.1.67：上滑后缩小跟手的系统 App 卡片碰到右上角占位框 ⇒ 就绪（提示高亮「松手悬挂」）。
+/// 卡片（系统主屏手势缩小的当前 App 卡片）与占位框有重叠即算接触，外扩 8pt 作为手感容差；
+/// 卡片移开（与占位框不再重叠）就绪态立即解除，不松手即可取消。
++ (BOOL)cardRectTouchesTopRightDockHint:(CGRect)cardRect {
+    if (CGRectIsEmpty(cardRect) || CGRectIsNull(cardRect)) return NO;
+    CGRect hint = [self topRightDockHintFrameInScreen];
+    if (CGRectIsEmpty(hint) || CGRectIsNull(hint)) return NO;
+    return CGRectIntersectsRect(cardRect, CGRectInset(hint, -8.0, -8.0));
 }
 
 /// v0.1.55：底部中段停驻上滑触发 —— 把当前全屏前台 App 收成居中浮卡小窗：

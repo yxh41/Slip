@@ -28,6 +28,10 @@
 + (void)showTopRightDockHint:(BOOL)show hot:(BOOL)hot;
 /// v0.1.60：手指是否进入右上角占位提示框投放区（外扩 24pt）
 + (BOOL)pointInTopRightDockHint:(CGPoint)point;
+/// v0.1.67：右上角占位提示框在屏幕坐标系的 frame（未显示返回 CGRectZero）
++ (CGRect)topRightDockHintFrameInScreen;
+/// v0.1.67：系统上滑缩出来的当前 App 卡片（屏幕坐标矩形）是否接触到右上角占位框 ⇒ 就绪，松手才悬挂
++ (BOOL)cardRectTouchesTopRightDockHint:(CGRect)cardRect;
 /// v0.1.55：是否已有打开的 Slip 窗口（全屏上滑手势闸门）
 + (BOOL)hasOpenWindow;
 /// v0.1.51：悬挂卡点按屏蔽期——恢复浮卡动画会同步把 _state 切回 Float 并重新打开托管 scene 交互，
