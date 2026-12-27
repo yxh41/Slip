@@ -274,11 +274,11 @@ static void SLSlEndDockTapSuppression(void) {
 
 %end
 
-// ===== v0.1.55：对齐 flyme homeDockGesture + OPPO 小窗（v0.1.57 放宽阈值/加前台兜底）=====
-// 全屏 App 时在屏幕底部中段（Home 指示条区，v0.1.57 起 100pt 高）上滑停驻 ⇒ 把当前全屏前台 App
+// ===== v0.1.55：对齐 flyme homeDockGesture + OPPO 小窗（v0.1.58 抢在系统手势前确认）=====
+// 全屏 App 时在屏幕底部中段（Home 指示条区，100pt 高）上滑停驻 ⇒ 把当前全屏前台 App
 // 收成 Slip 居中浮卡小窗（不自动吸附）+ 右上角常驻悬挂提示，拖入提示块松手即悬挂右上角。
-// 关键机制（照 flyme 实测结论）：独立透明窗口只截底部中段；识别器静止按压 0.15s（v0.1.57，原 0.25s）
-// 内位移 <26pt（v0.1.57，原 8pt）即进入 Began，由 UIKit 手势闸门压住系统主屏上滑手势
+// 关键机制（照 flyme 实测结论）：独立透明窗口只截底部中段；识别器 0.06s（v0.1.58，原 0.15s）
+// 内位移 <26pt 即进入 Began，抢在系统主屏手势之前由 UIKit 手势闸门压住系统手势
 // （canPreventGestureRecognizer=YES、canBePreventedByGestureRecognizer=NO）；期间位移 ≥26pt 则立刻失败
 // ⇒ 快速上滑回主屏照常。
 
@@ -379,6 +379,7 @@ static BOOL SLHomeDockEligible(void) {
 }
 
 static NSUInteger sSlHomeDockTouchLogCount = 0;
+static NSUInteger sSlHomeDockCancelLogCount = 0;
 
 @interface SLHomeDockGestureRecognizer : UIGestureRecognizer
 @property (nonatomic, assign) NSTimeInterval pressDuration;
@@ -397,10 +398,11 @@ static NSUInteger sSlHomeDockTouchLogCount = 0;
 - (instancetype)initWithTarget:(id)target action:(SEL)action {
     self = [super initWithTarget:target action:action];
     if (self) {
-        // v0.1.57：真机日志里用户起手常带 8~24pt 的位移（0.08~0.14s 内），原 8pt/0.25s 几乎必被判「让给系统」。
-        // 放宽到 26pt/0.15s：轻轻顿一下（<0.15s 内位移 <26pt）即成立，随后上滑 ≥40pt 触发；
-        // 想回主屏的快滑（>170pt/s，0.15s 内远超 26pt）仍自行失败让给系统。
-        _pressDuration = 0.15;
+        // v0.1.58：v0.1.57 真机日志显示两次「触摸 Began」后既无「长按确认」也无「移动 ≥26pt 让给系统」
+        // —— 说明 0.15s 确认前手指已被系统主屏手势取消/抬手，还没来得及抢在 system gesture 之前进入 Began。
+        // 把确认压到 0.06s（60ms）：慢起手（60ms 内位移 <26pt）立刻 Began 压住系统手势，之后上滑 ≥40pt 触发；
+        // 快划回主屏（>430pt/s，60ms 内已远超 26pt）仍自行失败让给系统。
+        _pressDuration = 0.06;
         _movementTolerance = 26.0;
         _swipeThreshold = 40.0;
     }
@@ -419,8 +421,8 @@ static NSUInteger sSlHomeDockTouchLogCount = 0;
     _pressToken += 1;
     if (sSlHomeDockTouchLogCount < 12) {
         sSlHomeDockTouchLogCount++;
-        SLLog(@"[window] 上滑停驻 触摸 Began 于=(%.0f,%.0f) ⇒ 静止按压 %.2fs 后成立",
-              _pressStart.x, _pressStart.y, self.pressDuration);
+        SLLog(@"[window] 上滑停驻 触摸 Began 于=(%.0f,%.0f) ⇒ %.2fs 内位移 <%.0fpt 后成立",
+              _pressStart.x, _pressStart.y, self.pressDuration, self.movementTolerance);
     }
     NSUInteger token = _pressToken;
     __weak SLHomeDockGestureRecognizer *weakSelf = self;
@@ -428,7 +430,16 @@ static NSUInteger sSlHomeDockTouchLogCount = 0;
                    dispatch_get_main_queue(), ^{
         SLHomeDockGestureRecognizer *strong = weakSelf;
         if (!strong || strong->_pressToken != token ||
-            strong.state != UIGestureRecognizerStatePossible) return;
+            strong.state != UIGestureRecognizerStatePossible) {
+            // v0.1.58 诊断：确认前被取消/抬手/超容差 ⇒ 留痕（前 10 次），区分「手势没成立」与「没触发」
+            if (sSlHomeDockCancelLogCount < 10) {
+                sSlHomeDockCancelLogCount++;
+                SLLog(@"[window] 上滑停驻 按压确认未成立 token=%d state=%ld",
+                      (strong && strong->_pressToken == token) ? 1 : 0,
+                      (long)(strong ? strong.state : -1));
+            }
+            return;
+        }
         strong->_pressConfirmed = YES;
         strong.state = UIGestureRecognizerStateBegan;
     });
@@ -464,8 +475,16 @@ static NSUInteger sSlHomeDockTouchLogCount = 0;
 
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     [super touchesEnded:touches withEvent:event];
+    UITouch *first = [touches anyObject];
+    CGPoint loc = first ? [first locationInView:nil] : _pressStart;
+    CGFloat moved = hypot(loc.x - _pressStart.x, loc.y - _pressStart.y);
     if (self.state == UIGestureRecognizerStatePossible) {
         _pressToken += 1;
+        if (sSlHomeDockCancelLogCount < 10) {
+            sSlHomeDockCancelLogCount++;
+            SLLog(@"[window] 上滑停驻 确认前松手 位移=%.0fpt（需 <%.0fpt 且 %.2fs）",
+                  moved, self.movementTolerance, self.pressDuration);
+        }
         self.state = UIGestureRecognizerStateFailed;
     } else if (self.state == UIGestureRecognizerStateBegan ||
                self.state == UIGestureRecognizerStateChanged) {
@@ -480,8 +499,16 @@ static NSUInteger sSlHomeDockTouchLogCount = 0;
 
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     [super touchesCancelled:touches withEvent:event];
+    UITouch *first = [touches anyObject];
+    CGPoint loc = first ? [first locationInView:nil] : _pressStart;
+    CGFloat moved = hypot(loc.x - _pressStart.x, loc.y - _pressStart.y);
     if (self.state == UIGestureRecognizerStatePossible) {
         _pressToken += 1;
+        if (sSlHomeDockCancelLogCount < 10) {
+            sSlHomeDockCancelLogCount++;
+            SLLog(@"[window] 上滑停驻 触摸被取消（系统手势接管）状态=%ld 位移=%.0fpt",
+                  (long)self.state, moved);
+        }
         self.state = UIGestureRecognizerStateFailed;
     }
 }
