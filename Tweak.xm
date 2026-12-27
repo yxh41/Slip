@@ -758,7 +758,7 @@ static void SLSlObserveHomeSwipeTouches(NSSet *touches) {
                 // v0.1.67：松手时以「系统 App 卡片是否接触右上角占位框」为准（松手才触发悬挂）
                 CGRect endCard = CGRectZero;
                 BOOL endCardKnown = NO;
-                BOOL endHot = SLSlHomeSwipePaused && ph == UITouchPhaseEnded
+                BOOL endHot = sSlHomeSwipePaused && ph == UITouchPhaseEnded
                     ? SLSlHomeSwipeHotAtPoint(p, &endCard, &endCardKnown) : NO;
                 if (sSlHomeSwipePaused && ph == UITouchPhaseEnded && endHot) {
                     NSString *front = sSlHomeSwipeFront;
