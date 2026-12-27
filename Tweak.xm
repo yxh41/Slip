@@ -386,6 +386,7 @@ static BOOL sSlHomeSwipePaused = NO;
 static BOOL sSlHomeSwipeHot = NO;
 static BOOL sSlHomeSwipeReachedHold = NO;
 static CGFloat sSlHomeSwipeMaxUp = 0.0;
+static NSUInteger sSlHomeSwipeMoveCount = 0;
 static NSUInteger sSlHomeSwipeToken = 0;
 static NSUInteger sSlHomeSwipeBeginLogCount = 0;
 static NSUInteger sSlHomeSwipeDiagLogCount = 0;
@@ -458,6 +459,7 @@ static void SLSlResetHomeSwipe(void) {
     sSlHomeSwipeHot = NO;
     sSlHomeSwipeReachedHold = NO;
     sSlHomeSwipeMaxUp = 0.0;
+    sSlHomeSwipeMoveCount = 0;
     sSlHomeSwipeSampleCount = 0;
     for (NSInteger i = 0; i < SLHomeSwipeStillSamples; i++) sSlHomeSwipeSamples[i] = CGPointZero;
     [SLWindow showTopRightDockHint:NO hot:NO];
@@ -465,8 +467,18 @@ static void SLSlResetHomeSwipe(void) {
 
 static void SLSlObserveHomeSwipe(UIEvent *event) {
     if (event.type != UIEventTypeTouches) return;
+    NSSet *touches = event.allTouches;
+    // v0.1.62：若追踪中的触摸已从系统事件流消失（被手势管理器回收、没给 Ended/Cancelled），
+    // 必须重置，否则 __unsafe_unretained 悬垂指针会挡住之后所有起手。
+    if (sSlHomeSwipeTouch) {
+        BOOL alive = NO;
+        for (UITouch *t in touches) {
+            if (t == sSlHomeSwipeTouch) { alive = YES; break; }
+        }
+        if (!alive) SLSlResetHomeSwipe();
+    }
     CGRect bounds = [UIScreen mainScreen].bounds;
-    for (UITouch *t in event.allTouches) {
+    for (UITouch *t in touches) {
         UITouchPhase ph = t.phase;
         CGPoint p = [t locationInView:nil];
         if (ph == UITouchPhaseBegan) {
@@ -483,6 +495,7 @@ static void SLSlObserveHomeSwipe(UIEvent *event) {
             sSlHomeSwipeHot = NO;
             sSlHomeSwipeReachedHold = NO;
             sSlHomeSwipeMaxUp = 0.0;
+            sSlHomeSwipeMoveCount = 0;
             sSlHomeSwipeSampleCount = 0;
             for (NSInteger i = 0; i < SLHomeSwipeStillSamples; i++) sSlHomeSwipeSamples[i] = p;
             SLSlStartHomeSwipeSampler(sSlHomeSwipeToken);
@@ -494,11 +507,16 @@ static void SLSlObserveHomeSwipe(UIEvent *event) {
         } else if (sSlHomeSwipeTouch) {
             if (ph == UITouchPhaseMoved) {
                 CGFloat up = sSlHomeSwipeStart.y - p.y;
+                sSlHomeSwipeMoveCount++;
                 if (up > sSlHomeSwipeMaxUp) sSlHomeSwipeMaxUp = up;
+                if (up >= 40.0 && sSlHomeSwipeMoveCount == 1 && sSlHomeSwipeDiagLogCount < 60) {
+                    sSlHomeSwipeDiagLogCount++;
+                    SLLog(@"[window] 上滑停驻 首个明显上滑 上滑=%.0fpt 前台=%@", up, sSlHomeSwipeFront);
+                }
                 if (!sSlHomeSwipePaused) {
                     if (up >= SLHomeSwipeHoldUp && !sSlHomeSwipeReachedHold) {
                         sSlHomeSwipeReachedHold = YES;
-                        if (sSlHomeSwipeDiagLogCount < 24) {
+                        if (sSlHomeSwipeDiagLogCount < 60) {
                             sSlHomeSwipeDiagLogCount++;
                             SLLog(@"[window] 上滑停驻 达阈值 上滑=%.0fpt 前台=%@（%.2fs 定频采样，%.2fs 内漂移 <=%.0fpt 确认悬停）",
                                   up, sSlHomeSwipeFront, SLHomeSwipeSampleInterval,
@@ -533,10 +551,13 @@ static void SLSlObserveHomeSwipe(UIEvent *event) {
                     [fb impactOccurred];
                 } else if (sSlHomeSwipePaused) {
                     SLLog(@"[window] 上滑停驻 未在占位框松手 ⇒ 交还系统（正常回主屏）");
-                } else if (sSlHomeSwipeReachedHold && sSlHomeSwipeDiagLogCount < 24) {
+                }
+                // v0.1.62：所有候选起手都留痕，后续未触发时可直接看出 Moved 是否到达、峰值和相位
+                if (sSlHomeSwipeDiagLogCount < 60) {
                     sSlHomeSwipeDiagLogCount++;
-                    SLLog(@"[window] 上滑停驻 未确认悬停 峰值=%.0fpt 末次=%.0fpt 前台=%@ 相位=%@",
-                          sSlHomeSwipeMaxUp, sSlHomeSwipeStart.y - p.y, sSlHomeSwipeFront,
+                    SLLog(@"[window] 上滑停驻 观察结束 峰值=%.0fpt 末次=%.0fpt 事件=%lu 前台=%@ 相位=%@",
+                          sSlHomeSwipeMaxUp, sSlHomeSwipeStart.y - p.y,
+                          (unsigned long)sSlHomeSwipeMoveCount, sSlHomeSwipeFront,
                           ph == UITouchPhaseCancelled ? @"被系统取消" : @"松手");
                 }
                 SLSlResetHomeSwipe();

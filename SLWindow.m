@@ -2192,13 +2192,22 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
 
 #pragma mark - SLSceneHostDelegate
 
+/// v0.1.62：热启动（目标 App 已在后台、scene/layer 已就绪）时，[session openBundleId:]
+/// 会在 openSessionForBundleId: 返回前**同步**触发 delegate，此时 _session 尚未被赋值，
+/// 旧代码 `host != _session` 把这条回调直接丢弃 ⇒ sceneStack 永远不装入、_card 一直「正在打开…」。
+/// 若 _session 为空且 bundleId 与本窗匹配，直接认领这条正在打开的会话。
+- (BOOL)slAcceptSession:(id)host bundleId:(NSString *)bundleId {
+    if (!_open || ![_bundleId isEqualToString:bundleId]) return NO;
+    if (!_session) _session = host;
+    return (host == _session);
+}
+
 - (void)sceneHost:(id)host
  didPublishSceneStack:(UIView *)stack
       keyboardStack:(UIView *)keyboardStack
            bundleId:(NSString *)bundleId
          generation:(NSUInteger)generation {
-    if (host != _session) return;   // v0.1.35 D4：只认自己这条会话的回调
-    if (!_open || ![_bundleId isEqualToString:bundleId]) return;
+    if (![self slAcceptSession:host bundleId:bundleId]) return;   // v0.1.35 D4 / v0.1.62
     UIView *container = _card.sceneContainer;
     // v0.1.8：主机层发布同一个 stack 指针时（仅键盘层变化）不摘主画面，只换键盘层。
     BOOL mainChanged = (stack != _mountedSceneStack || stack.superview != container);
@@ -2250,8 +2259,7 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
      didFailBundleId:(NSString *)bundleId
               reason:(NSString *)reason
           generation:(NSUInteger)generation {
-    if (host != _session) return;   // v0.1.35 D4：只认自己这条会话的回调
-    if (!_open || ![_bundleId isEqualToString:bundleId]) return;
+    if (![self slAcceptSession:host bundleId:bundleId]) return;   // v0.1.35 D4 / v0.1.62
     SLLog(@"[window] 托管失败 %@ 槽=%ld", reason, (long)_slot);
     [self close];
 }
