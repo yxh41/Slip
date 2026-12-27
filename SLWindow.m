@@ -1686,7 +1686,7 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     _state = state;
     // v0.1.55：落到挂靠（含拖入右上角悬挂提示松手）即消费掉悬挂提示，之后不再显示
     if (SLWindowStateIsDocked(state)) {
-        if (_dockHintActive) SLLog(@"[window] 悬挂提示 已消费（%s） 槽=%ld", "挂靠落位", (long)_slot);
+        if (_dockHintActive) SLLog(@"[window] 悬挂提示 已消费（%@） 槽=%ld", @"挂靠落位", (long)_slot);
         _dockHintActive = NO;
         _dockHintHot = NO;
     }

@@ -274,14 +274,15 @@ static void SLSlEndDockTapSuppression(void) {
 
 %end
 
-// ===== v0.1.55：对齐 flyme homeDockGesture + OPPO 小窗 =====
-// 全屏 App 时在屏幕底部中段（Home 指示条区）静止按压 0.25s 再上滑 ≥40pt ⇒ 把当前全屏前台 App
+// ===== v0.1.55：对齐 flyme homeDockGesture + OPPO 小窗（v0.1.57 放宽阈值/加前台兜底）=====
+// 全屏 App 时在屏幕底部中段（Home 指示条区，v0.1.57 起 100pt 高）上滑停驻 ⇒ 把当前全屏前台 App
 // 收成 Slip 居中浮卡小窗（不自动吸附）+ 右上角常驻悬挂提示，拖入提示块松手即悬挂右上角。
-// 关键机制（照 flyme 实测结论）：独立透明窗口只截底部中段 56pt；识别器静止按压 0.25s 才进入 Began，
-// 一旦 Began 就由 UIKit 手势闸门压住系统主屏上滑手势（canPreventGestureRecognizer=YES、
-// canBePreventedByGestureRecognizer=NO）；0.25s 内位移 ≥8pt 则识别器立刻失败 ⇒ 快速上滑回主屏照常。
+// 关键机制（照 flyme 实测结论）：独立透明窗口只截底部中段；识别器静止按压 0.15s（v0.1.57，原 0.25s）
+// 内位移 <26pt（v0.1.57，原 8pt）即进入 Began，由 UIKit 手势闸门压住系统主屏上滑手势
+// （canPreventGestureRecognizer=YES、canBePreventedByGestureRecognizer=NO）；期间位移 ≥26pt 则立刻失败
+// ⇒ 快速上滑回主屏照常。
 
-static const CGFloat SLHomeDockZoneHeight = 56.0;
+static const CGFloat SLHomeDockZoneHeight = 100.0;
 
 static BOOL SLHomeDockPointInZone(CGPoint p, CGRect bounds) {
     CGFloat w = CGRectGetWidth(bounds);
@@ -302,19 +303,7 @@ static BOOL SLHomeDockLocked(void) {
     return NO;
 }
 
-/// 当前全屏前台 App 的 bundleID（SBMainWorkspace.frontmostApplication，退回 accessibilityFrontMostApplication）。
-static NSString *SLHomeDockFrontmostBundleId(void) {
-    Class wsCls = NSClassFromString(@"SBMainWorkspace");
-    id ws = (wsCls && [wsCls respondsToSelector:@selector(sharedInstance)])
-        ? ((id (*)(id, SEL))objc_msgSend)(wsCls, @selector(sharedInstance)) : nil;
-    SEL fmSel = NSSelectorFromString(@"frontmostApplication");
-    id app = (ws && [ws respondsToSelector:fmSel])
-        ? ((id (*)(id, SEL))objc_msgSend)(ws, fmSel) : nil;
-    if (!app) {
-        UIApplication *sb = [UIApplication sharedApplication];
-        SEL accSel = NSSelectorFromString(@"_accessibilityFrontMostApplication");
-        if ([sb respondsToSelector:accSel]) app = ((id (*)(id, SEL))objc_msgSend)(sb, accSel);
-    }
+static NSString *SLHomeDockIdentifierFromApp(id app) {
     if (!app) return nil;
     for (NSString *selName in @[ @"bundleIdentifier", @"displayIdentifier", @"applicationIdentifier" ]) {
         SEL s = NSSelectorFromString(selName);
@@ -324,6 +313,57 @@ static NSString *SLHomeDockFrontmostBundleId(void) {
         }
     }
     return nil;
+}
+
+/// v0.1.57 兜底③：FBSceneManager 的活跃 App 场景（非 SpringBoard）→ 从 sceneID:<bundle>-xxx 解析 bundleID。
+/// 真机日志里 SBMainWorkspace.frontmostApplication 与 _accessibilityFrontMostApplication 会阶段性返回 nil，
+/// 只要有一个 App 场景处于 active 就说明全屏 App 在前台。
+static NSString *SLHomeDockActiveSceneBundleId(void) {
+    Class mgrCls = NSClassFromString(@"FBSceneManager");
+    id mgr = (mgrCls && [mgrCls respondsToSelector:@selector(sharedInstance)])
+        ? ((id (*)(id, SEL))objc_msgSend)(mgrCls, @selector(sharedInstance)) : nil;
+    if (!mgr || ![mgr respondsToSelector:@selector(enumerateScenesWithBlock:)]) return nil;
+    __block NSString *found = nil;
+    @try {
+        [mgr enumerateScenesWithBlock:^(FBScene *scene, BOOL *stop) {
+            if (!scene) return;
+            BOOL active = [scene respondsToSelector:@selector(isActive)] ? [scene isActive] : NO;
+            if (!active) return;
+            id identObj = [scene respondsToSelector:@selector(identifier)] ? [scene identifier] : nil;
+            if (![identObj isKindOfClass:[NSString class]]) return;
+            NSString *ident = (NSString *)identObj;
+            if (![ident hasPrefix:@"sceneID:"]) return;
+            NSString *rest = [ident substringFromIndex:[@"sceneID:" length]];
+            NSRange dash = [rest rangeOfString:@"-"];
+            NSString *bundle = dash.location == NSNotFound ? rest : [rest substringToIndex:dash.location];
+            if (bundle.length == 0 || [bundle isEqualToString:@"com.apple.springboard"]) return;
+            found = bundle;
+            *stop = YES;
+        }];
+    } @catch (NSException *e) {
+        SLLog(@"[window] 上滑停驻 枚举活跃场景异常: %@", e.reason);
+    }
+    return found;
+}
+
+/// 当前全屏前台 App 的 bundleID：① SBMainWorkspace.frontmostApplication ② UIApplication
+/// _accessibilityFrontMostApplication ③ v0.1.57 活跃 App 场景兜底。
+static NSString *SLHomeDockFrontmostBundleId(void) {
+    Class wsCls = NSClassFromString(@"SBMainWorkspace");
+    id ws = (wsCls && [wsCls respondsToSelector:@selector(sharedInstance)])
+        ? ((id (*)(id, SEL))objc_msgSend)(wsCls, @selector(sharedInstance)) : nil;
+    SEL fmSel = NSSelectorFromString(@"frontmostApplication");
+    id app = (ws && [ws respondsToSelector:fmSel])
+        ? ((id (*)(id, SEL))objc_msgSend)(ws, fmSel) : nil;
+    NSString *bid = SLHomeDockIdentifierFromApp(app);
+    if (bid.length > 0) return bid;
+    UIApplication *sb = [UIApplication sharedApplication];
+    SEL accSel = NSSelectorFromString(@"_accessibilityFrontMostApplication");
+    if ([sb respondsToSelector:accSel]) {
+        bid = SLHomeDockIdentifierFromApp(((id (*)(id, SEL))objc_msgSend)(sb, accSel));
+        if (bid.length > 0) return bid;
+    }
+    return SLHomeDockActiveSceneBundleId();
 }
 
 /// 守门：没开着小窗 + 未锁屏 + 前台是普通 App（不是 SpringBoard / 锁屏）。
@@ -349,13 +389,17 @@ static NSUInteger sSlHomeDockTouchLogCount = 0;
 @implementation SLHomeDockGestureRecognizer {
     CGPoint _pressStart;
     NSUInteger _pressToken;
+    CGFloat _maxUpward;
 }
 
 - (instancetype)initWithTarget:(id)target action:(SEL)action {
     self = [super initWithTarget:target action:action];
     if (self) {
-        _pressDuration = 0.25;
-        _movementTolerance = 8.0;
+        // v0.1.57：真机日志里用户起手常带 8~24pt 的位移（0.08~0.14s 内），原 8pt/0.25s 几乎必被判「让给系统」。
+        // 放宽到 26pt/0.15s：轻轻顿一下（<0.15s 内位移 <26pt）即成立，随后上滑 ≥40pt 触发；
+        // 想回主屏的快滑（>170pt/s，0.15s 内远超 26pt）仍自行失败让给系统。
+        _pressDuration = 0.15;
+        _movementTolerance = 26.0;
         _swipeThreshold = 40.0;
     }
     return self;
@@ -369,6 +413,7 @@ static NSUInteger sSlHomeDockTouchLogCount = 0;
     _pressStart = [first locationInView:nil];
     _pressConfirmed = NO;
     _triggered = NO;
+    _maxUpward = 0.0;
     _pressToken += 1;
     if (sSlHomeDockTouchLogCount < 12) {
         sSlHomeDockTouchLogCount++;
@@ -393,12 +438,13 @@ static NSUInteger sSlHomeDockTouchLogCount = 0;
     if (!first) return;
     CGPoint loc = [first locationInView:nil];
     if (self.state == UIGestureRecognizerStatePossible) {
-        // 0.25s 静止确认前手指已移动 ≥8pt ⇒ 自行失败，把这次上滑让给系统主屏手势
+        // v0.1.57：确认前位移 ≥26pt ⇒ 自行失败，把这次上滑让给系统主屏手势
         if (hypot(loc.x - _pressStart.x, loc.y - _pressStart.y) >= self.movementTolerance) {
             _pressToken += 1;
             if (sSlHomeDockTouchLogCount < 12) {
                 sSlHomeDockTouchLogCount++;
-                SLLog(@"[window] 上滑停驻 0.25s 内移动 ≥8pt ⇒ 让给系统主屏手势 落点=(%.0f,%.0f)", loc.x, loc.y);
+                SLLog(@"[window] 上滑停驻 %.2fs 内移动 ≥%.0fpt ⇒ 让给系统主屏手势 落点=(%.0f,%.0f)",
+                      self.pressDuration, self.movementTolerance, loc.x, loc.y);
             }
             self.state = UIGestureRecognizerStateFailed;
         }
@@ -406,6 +452,7 @@ static NSUInteger sSlHomeDockTouchLogCount = 0;
     }
     if (self.state == UIGestureRecognizerStateBegan || self.state == UIGestureRecognizerStateChanged) {
         CGFloat upward = _pressStart.y - loc.y;
+        if (upward > _maxUpward) _maxUpward = upward;
         if (upward >= self.swipeThreshold) {
             if (!_triggered) _triggered = YES;
             self.state = UIGestureRecognizerStateChanged;
@@ -420,6 +467,11 @@ static NSUInteger sSlHomeDockTouchLogCount = 0;
         self.state = UIGestureRecognizerStateFailed;
     } else if (self.state == UIGestureRecognizerStateBegan ||
                self.state == UIGestureRecognizerStateChanged) {
+        // v0.1.57 诊断：已确认但松手时还没滑够阈值 ⇒ 留痕看是「按住了但没继续上滑」还是手势没收到
+        if (!_triggered) {
+            SLLog(@"[window] 上滑停驻 按压确认后松手 上滑=%.0fpt（需 %.0fpt）已确认=%d",
+                  _maxUpward, self.swipeThreshold, self.pressConfirmed ? 1 : 0);
+        }
         self.state = UIGestureRecognizerStateEnded;
     }
 }
@@ -436,6 +488,7 @@ static NSUInteger sSlHomeDockTouchLogCount = 0;
     [super reset];
     _pressToken += 1;
     _pressStart = CGPointZero;
+    _maxUpward = 0.0;
     _pressConfirmed = NO;
     _triggered = NO;
 }
