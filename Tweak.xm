@@ -340,13 +340,11 @@ static NSString *SLHomeDockFrontmostBundleId(void) {
     return nil;
 }
 
-@class SLHomeDockWindow;
-
 /// v0.1.59：手势窗抬到 Alert+90(2090) 后高于选择器/设置页(1002)与控制中心(1080)，
 /// 有这类业务窗可见时必须让位，避免抢走它们的底部中段触摸。
 static BOOL SLHomeDockOverlayWindowVisible(void) {
     for (UIWindow *w in [UIApplication sharedApplication].windows) {
-        if (w.hidden || [w isKindOfClass:[SLHomeDockWindow class]]) continue;
+        if (w.hidden || [NSStringFromClass([w class]) isEqualToString:@"SLHomeDockWindow"]) continue;
         CGFloat lv = w.windowLevel;
         if (lv >= UIWindowLevelStatusBar + 2.0 && lv < UIWindowLevelAlert + 90.0) return YES;
     }
