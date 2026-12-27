@@ -35,7 +35,7 @@ static BOOL SLWindowStateIsTopDocked(SLWindowState st) {
 static const CGFloat SLHandleWidth = 64.0;
 static const CGFloat SLHandleHeight = 24.0;
 static const CGFloat SLHandleGap = 6.0;
-static const CGFloat SLHandleHitPad = 12.0;
+static const CGFloat SLHandleHitPad = 16.0;   // v0.1.63：12→16，把手命中区 96x56，恢复浮窗后更好抓
 static const CGFloat SLHandleLineWidth = 32.0;
 static const CGFloat SLHandleLineHeight = 4.5;
 static const CGFloat SLHandleFlipMinY = 60.0;   // 卡片顶 <= 60pt（靠近刘海/状态栏）视为贴顶 ⇒ 把手翻到卡片底部
@@ -718,6 +718,7 @@ static void SLEnsureTopRightHintWindow(void) {
     NSUInteger _hitLogCount;
     // v0.1.17：顶部区触摸诊断（前 2 次打日志，确认透明区手势确实命中）
     NSUInteger _topHitLogCount;
+    NSUInteger _topGestureLogCount;
     // v0.1.18：hitTest 入口诊断（每次开窗重置，前 4 次打日志，直接观测窗口是否收到触摸）
     NSUInteger _entryLogCount;
     NSUInteger _dockNearLogCount;   // v0.1.44：悬挂卡 10pt 容差命中日志（前 8 次）
@@ -1394,7 +1395,7 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     // v0.1.40：悬挂态没有把手（不显示），整张缩略卡都是「点按回浮卡」的认领区
     BOOL inTop = !dockedNow && CGRectContainsPoint([self topHandleHitFrameForCardFrame:card], local);
     BOOL inStow = stowed && CGRectContainsPoint([self stowBarHitFrame], local);
-    if (_entryLogCount < 20) {
+    if (_entryLogCount < 60) {
         _entryLogCount++;
         SLLog(@"[window] hitTest 入口 于=%@ raw=(%.0f,%.0f) p=(%.0f,%.0f) card=(%.0f,%.0f;%.0fx%.0f) hit=%@ state=%ld 槽=%ld",
               inStow ? @"细条" : (inCorner ? @"角落" : (inTop ? @"顶部" : (inCard ? @"卡片" : @"外"))),
@@ -1413,7 +1414,7 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     if (!inCard && !inTop && !inCorner) return nil;
     if (inCorner) return self.rootViewController.view;
     if (inTop) {
-        if (_topHitLogCount < 2) {
+        if (_topHitLogCount < 8) {
             _topHitLogCount++;
             SLLog(@"[window] 顶部区触摸 hit=操作区");
         }
@@ -1609,6 +1610,7 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     _entryLogCount = 0;
     _hitLogCount = 0;
     _topHitLogCount = 0;
+    _topGestureLogCount = 0;
     _dockNearLogCount = 0;
     _dockHitLogCount = 0;
     _dockEventLogCount = 0;
@@ -2028,6 +2030,11 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
 /// 旧版单击立刻切形态 ⇒ 卡片动画移位，第二下永远落不到把手上，双击失效。
 - (void)handleGrabberTap:(UITapGestureRecognizer *)g {
     if (g.state != UIGestureRecognizerStateEnded) return;
+    if (_topGestureLogCount < 10) {
+        _topGestureLogCount++;
+        CGPoint gp = [g locationInView:self.rootViewController.view];
+        SLLog(@"[window] 把手单击 于=(%.0f,%.0f) 槽=%ld", gp.x, gp.y, (long)_slot);
+    }
     // v0.1.40：悬挂态点卡片 ⇒ 立即回到居中浮卡（可操作态）；不做延迟/双击关闭
     if (SLWindowStateIsDocked(_state)) {
         _lastTopTapTime = 0.0;
@@ -2090,6 +2097,11 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
             _dragVisualSize = [self visualCardFrame].size;
             // v0.1.37：抓取把手时轻微放大提亮
             [_chrome setLifted:YES];
+            if (_topGestureLogCount < 10) {
+                _topGestureLogCount++;
+                CGPoint gp = [pan locationInView:self.rootViewController.view];
+                SLLog(@"[window] 把手拖动开始 于=(%.0f,%.0f) 槽=%ld", gp.x, gp.y, (long)_slot);
+            }
         }
         return;
     }

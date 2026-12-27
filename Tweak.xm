@@ -389,6 +389,7 @@ static CGFloat sSlHomeSwipeMaxUp = 0.0;
 static NSUInteger sSlHomeSwipeMoveCount = 0;
 static NSUInteger sSlHomeSwipeToken = 0;
 static NSUInteger sSlHomeSwipeBeginLogCount = 0;
+static NSUInteger sSlHomeSwipeDupBeginLogCount = 0;
 static NSUInteger sSlHomeSwipeDiagLogCount = 0;
 static CGPoint sSlHomeSwipeSamples[SLHomeSwipeStillSamples];
 static NSInteger sSlHomeSwipeSampleCount = 0;
@@ -465,24 +466,41 @@ static void SLSlResetHomeSwipe(void) {
     [SLWindow showTopRightDockHint:NO hot:NO];
 }
 
+/// v0.1.63：SpringBoard 进程里系统手势网关会把同一根手指分发出两份 UITouch 对象
+/// （真机日志见 3ms 内同坐标重复「观察起手」）。按轨迹坐标认同一根手指，不绑死单一指针。
+static BOOL SLSlHomeSwipeTouchMatches(UITouch *t) {
+    if (!sSlHomeSwipeTouch) return NO;
+    if (t == sSlHomeSwipeTouch) return YES;
+    CGPoint p = [t locationInView:nil];
+    return hypot(p.x - sSlHomeSwipeLast.x, p.y - sSlHomeSwipeLast.y) <= 60.0;
+}
+
 static void SLSlObserveHomeSwipe(UIEvent *event) {
     if (event.type != UIEventTypeTouches) return;
     NSSet *touches = event.allTouches;
-    // v0.1.62：若追踪中的触摸已从系统事件流消失（被手势管理器回收、没给 Ended/Cancelled），
-    // 必须重置，否则 __unsafe_unretained 悬垂指针会挡住之后所有起手。
-    if (sSlHomeSwipeTouch) {
-        BOOL alive = NO;
-        for (UITouch *t in touches) {
-            if (t == sSlHomeSwipeTouch) { alive = YES; break; }
-        }
-        if (!alive) SLSlResetHomeSwipe();
-    }
     CGRect bounds = [UIScreen mainScreen].bounds;
     for (UITouch *t in touches) {
         UITouchPhase ph = t.phase;
         CGPoint p = [t locationInView:nil];
         if (ph == UITouchPhaseBegan) {
-            if (sSlHomeSwipeTouch || !SLHomeDockEligible()) continue;
+            if (sSlHomeSwipeTouch) {
+                // v0.1.63：同一次起手的第二份 Began ⇒ 不重置、不重复打日志；
+                // 若本事件里没有正在追踪的那根 touch，改绑到这一根，让它的 Moved/Ended 能接上。
+                if (hypot(p.x - sSlHomeSwipeStart.x, p.y - sSlHomeSwipeStart.y) <= 30.0) {
+                    BOOL trackedInEvent = NO;
+                    for (UITouch *x in touches) {
+                        if (x == sSlHomeSwipeTouch) { trackedInEvent = YES; break; }
+                    }
+                    if (!trackedInEvent) sSlHomeSwipeTouch = t;
+                    if (sSlHomeSwipeDupBeginLogCount < 3) {
+                        sSlHomeSwipeDupBeginLogCount++;
+                        SLLog(@"[window] 上滑停驻 忽略重复起手 于=(%.0f,%.0f) 前台=%@（双事件流合并）",
+                              p.x, p.y, sSlHomeSwipeFront);
+                    }
+                }
+                continue;
+            }
+            if (!SLHomeDockEligible()) continue;
             if (!SLHomeDockPointInZone(p, bounds)) continue;
             NSString *front = SLHomeDockFrontmostBundleId();
             if (front.length == 0 || [front isEqualToString:@"com.apple.springboard"]) continue;
@@ -505,6 +523,8 @@ static void SLSlObserveHomeSwipe(UIEvent *event) {
                       p.x, p.y, front, SLHomeSwipeHoldUp);
             }
         } else if (sSlHomeSwipeTouch) {
+            if (!SLSlHomeSwipeTouchMatches(t)) continue;
+            if (t != sSlHomeSwipeTouch) sSlHomeSwipeTouch = t;   // 跟随当前有事件上报的那根
             if (ph == UITouchPhaseMoved) {
                 CGFloat up = sSlHomeSwipeStart.y - p.y;
                 sSlHomeSwipeMoveCount++;
