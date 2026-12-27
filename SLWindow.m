@@ -620,6 +620,56 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
 }
 @end
 
+/// v0.1.60：系统原生上滑悬停时的独立提示窗——纯视觉、hitTest 恒 nil 全穿透，绝不抢系统手势。
+@interface SLDockHintWindow : UIWindow
+@end
+@implementation SLDockHintWindow
+- (BOOL)canBecomeKeyWindow { return NO; }
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    (void)point; (void)event;
+    return nil;
+}
+@end
+
+static SLDockHintWindow *sSLTopRightHintWindow = nil;
+static SLDockHintView *sSLTopRightHintView = nil;
+static BOOL sSLTopRightHintShown = NO;
+
+static CGRect SLTopRightHintFrameForBounds(CGRect bounds) {
+    CGFloat dw = round(SLDockedWidth() * SLDockedScale);
+    CGFloat dh = round(dw * (844.0 / 390.0));
+    CGRect d = CGRectMake(CGRectGetWidth(bounds) - 10.0 - dw, SLDockTopInset, dw, dh);
+    return CGRectInset(d, -6.0, -6.0);
+}
+
+static void SLEnsureTopRightHintWindow(void) {
+    if (sSLTopRightHintWindow) return;
+    UIWindowScene *scene = nil;
+    for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
+        if (![s isKindOfClass:[UIWindowScene class]]) continue;
+        UIWindowScene *ws = (UIWindowScene *)s;
+        if (!scene) scene = ws;
+        if (ws.activationState == UISceneActivationStateForegroundActive) { scene = ws; break; }
+    }
+    CGRect b = scene ? scene.coordinateSpace.bounds : [UIScreen mainScreen].bounds;
+    if (CGRectGetWidth(b) < 100.0 || CGRectGetHeight(b) < 100.0) b = [UIScreen mainScreen].bounds;
+    SLDockHintWindow *w = scene ? [[SLDockHintWindow alloc] initWithWindowScene:scene]
+                                : [[SLDockHintWindow alloc] initWithFrame:b];
+    w.frame = b;
+    w.windowLevel = UIWindowLevelAlert + 91.0;
+    w.backgroundColor = [UIColor clearColor];
+    w.userInteractionEnabled = NO;
+    UIViewController *vc = [[UIViewController alloc] initWithNibName:nil bundle:nil];
+    vc.view.backgroundColor = [UIColor clearColor];
+    vc.view.userInteractionEnabled = NO;
+    w.rootViewController = vc;
+    SLDockHintView *hint = [[SLDockHintView alloc] initWithFrame:SLTopRightHintFrameForBounds(b)];
+    [vc.view addSubview:hint];
+    w.hidden = YES;
+    sSLTopRightHintWindow = w;
+    sSLTopRightHintView = hint;
+}
+
 @implementation SLWindow {
     SLCardView *_card;
     SLGrabberView *_chrome;
@@ -682,6 +732,7 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     // v0.1.55：对齐 flyme homeDockGesture + OPPO 小窗 —「全屏 App 底部中段停驻上滑 ⇒ 收成小窗」
     BOOL _dockHintActive;    // 本窗由上滑停驻进入 ⇒ 浮卡态常驻右上角悬挂提示，拖入即挂右上角
     BOOL _dockHintWanted;    // 类方法开窗前一次性置位，openWithBundleId: 消费
+    BOOL _dockHintDockTopRight; // v0.1.60：松手于右上角占位框 ⇒ 直接右上挂靠（不先出浮卡）
     BOOL _dockHintHot;       // 拖动中卡片进入提示区 ⇒ 提示高亮「松手悬挂」
     BOOL _dockHintShown;     // 上一帧提示是否可见（只打变化日志）
     SLDockHintView *_dockHint;
@@ -742,10 +793,43 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     return NO;
 }
 
+/// v0.1.60：系统原生上滑悬停时的右上角占位提示框（纯视觉、全穿透，不截系统手势）。
++ (void)showTopRightDockHint:(BOOL)show hot:(BOOL)hot {
+    if (show) SLEnsureTopRightHintWindow();
+    if (!sSLTopRightHintWindow) return;
+    sSLTopRightHintWindow.hidden = !show;
+    sSLTopRightHintView.hidden = !show;
+    if (show) {
+        [sSLTopRightHintView setHot:hot];
+        if (!sSLTopRightHintShown) {
+            sSLTopRightHintShown = YES;
+            CGRect hf = sSLTopRightHintView.frame;
+            SLLog(@"[window] 上滑停驻 右上角占位框 显示 区=(%.0f,%.0f;%.0fx%.0f) 手指移入松手即悬挂右上角",
+                  hf.origin.x, hf.origin.y, hf.size.width, hf.size.height);
+        }
+    } else {
+        [sSLTopRightHintView setHot:NO];
+        if (sSLTopRightHintShown) {
+            sSLTopRightHintShown = NO;
+            SLLog(@"[window] 上滑停驻 右上角占位框 隐藏");
+        }
+    }
+}
+
++ (BOOL)pointInTopRightDockHint:(CGPoint)point {
+    if (!sSLTopRightHintView || sSLTopRightHintView.hidden) return NO;
+    return CGRectContainsPoint(CGRectInset(sSLTopRightHintView.frame, -24.0, -24.0), point);
+}
+
 /// v0.1.55：底部中段停驻上滑触发 —— 把当前全屏前台 App 收成居中浮卡小窗：
 /// ① 不受 openMode 设置影响，强制居中浮卡起步；② 不再 0.45s 自动吸附右下角；
 /// ③ 浮卡态常驻右上角悬挂提示（`_dockHintActive`），拖入提示区松手即挂靠右上角。
+/// v0.1.60：dockedTopRight=YES ⇒ 同一次上滑悬停手指移入右上角占位框松手，直接悬挂右上角。
 + (void)openFullscreenAppAsSmallWindow:(NSString *)bundleId {
+    [self openFullscreenAppAsSmallWindow:bundleId dockedTopRight:NO];
+}
+
++ (void)openFullscreenAppAsSmallWindow:(NSString *)bundleId dockedTopRight:(BOOL)dockTopRight {
     if (bundleId.length == 0) return;
     SLWindow *target = nil;
     NSInteger slot = 0;
@@ -764,8 +848,10 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
         SLLog(@"[window] 多窗口 双窗口已满 ⇒ 关闭最早窗口 槽=%ld 腾位开 %@", (long)slot, bundleId);
     }
     target->_dockHintWanted = YES;
-    SLLog(@"[window] 上滑停驻 收成小窗 槽=%ld 目标=%@（强制居中浮卡 + 右上角悬挂提示 + 关闭自动吸附）",
-          (long)slot, bundleId);
+    target->_dockHintDockTopRight = dockTopRight;
+    SLLog(@"[window] 上滑停驻 收成小窗 槽=%ld 目标=%@（%@）",
+          (long)slot, bundleId,
+          dockTopRight ? @"松手于右上角占位框 ⇒ 直接右上挂靠" : @"强制居中浮卡 + 右上角悬挂提示 + 关闭自动吸附");
     [target openWithBundleId:bundleId];
 }
 
@@ -1487,7 +1573,9 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     // 挂靠开局时不再等 0.45s 自动吸附，直接落到对应角落。
     // v0.1.55：上滑停驻进入（hintOpen）⇒ 强制居中浮卡起步 + 关闭自动吸附 + 常驻右上角悬挂提示。
     BOOL hintOpen = _dockHintWanted;
+    BOOL hintDockTopRight = _dockHintDockTopRight;
     _dockHintWanted = NO;
+    _dockHintDockTopRight = NO;
     NSString *openMode = SLSettingString(@"openMode", @"float");
     SLWindowState startState = SLWindowStateFloat;
     if ([openMode isEqualToString:@"dockedRight"]) startState = SLWindowStateDockedRight;
@@ -1495,9 +1583,11 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     else if ([openMode isEqualToString:@"dockedTopRight"]) startState = SLWindowStateDockedTopRight;
     else if ([openMode isEqualToString:@"dockedTopLeft"]) startState = SLWindowStateDockedTopLeft;
     if (hintOpen) startState = SLWindowStateFloat;
+    // v0.1.60：同一次系统原生上滑悬停、手指移入右上角占位框松手 ⇒ 直接右上挂靠
+    if (hintOpen && hintDockTopRight) startState = SLWindowStateDockedTopRight;
     _state = startState;
     _stowedPrevState = startState;
-    _dockHintActive = hintOpen;
+    _dockHintActive = hintOpen && !hintDockTopRight;
     _dockHintHot = NO;
     _dockHintShown = NO;
     _card.hidden = NO;
@@ -1562,7 +1652,9 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
           self.windowLevel, _previousKeyWindow ? NSStringFromClass([_previousKeyWindow class]) : @"无",
           (long)_slot, [self slotSpawnOffset].x, [self slotSpawnOffset].y);
     SLLog(@"[window] 开局形态 %@（设置 openMode=%@）", SLWindowStateName(startState),
-          hintOpen ? [openMode stringByAppendingString:@" → 上滑停驻强制浮卡+右上角悬挂提示"] : openMode);
+          hintOpen ? [openMode stringByAppendingString:(hintDockTopRight
+                        ? @" → 上滑停驻松手右上角占位框 ⇒ 直接右上挂靠"
+                        : @" → 上滑停驻强制浮卡+右上角悬挂提示")] : openMode);
     SLLog(@"[window] 卡片缩放 %.0f%%（设置 cardScale 槽=%ld）", [self effectiveCardScale] * 100.0, (long)_slot);
     SLLog(@"[window] 卡外把手 %.0fx%.0f 距卡片=%.0fpt 无胶囊底 智能选侧（贴顶/偏上翻到底部）", SLHandleLineWidth, SLHandleLineHeight, SLHandleGap);
     SLLog(@"[window] 卡外把手 拖动/点按/双击关闭/上滑收起/下扫收纳");

@@ -20,6 +20,12 @@
 + (BOOL)hasDockedTapAtPoint:(CGPoint)point;
 /// v0.1.55：当前全屏前台 App 上滑到一定高度 ⇒ 收成 Slip 小窗，关闭自动吸附并显示右上角悬挂提示
 + (void)openFullscreenAppAsSmallWindow:(NSString *)bundleId;
+/// v0.1.60：dockedTopRight=YES ⇒ 松手于右上角占位框时直接悬挂右上角（跳过浮卡 + 提示常驻）
++ (void)openFullscreenAppAsSmallWindow:(NSString *)bundleId dockedTopRight:(BOOL)dockTopRight;
+/// v0.1.60：系统原生上滑悬停时的右上角占位提示框（纯视觉、全穿透，不截系统手势）
++ (void)showTopRightDockHint:(BOOL)show hot:(BOOL)hot;
+/// v0.1.60：手指是否进入右上角占位提示框投放区（外扩 24pt）
++ (BOOL)pointInTopRightDockHint:(CGPoint)point;
 /// v0.1.55：是否已有打开的 Slip 窗口（全屏上滑手势闸门）
 + (BOOL)hasOpenWindow;
 /// v0.1.51：悬挂卡点按屏蔽期——恢复浮卡动画会同步把 _state 切回 Float 并重新打开托管 scene 交互，

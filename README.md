@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.59）
+# 轻窗 Slip（PoC · v0.1.60）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -45,6 +45,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
   **v0.1.57：上滑停驻按真机日志放宽参数 + 前台识别加兜底**——判定区 56→**100pt** 高（对齐 flyme）、静止按压 0.25→**0.15s**、确认前容差 8→**26pt**（起手 8~24pt 位移不再被误判让给系统）；前台 App 取值加第③兜底「FBSceneManager 活跃 App 场景解析 bundleID」；按压确认后松手未达阈值也留痕。
   **v0.1.58：抢在系统主屏手势之前确认**——v0.1.57 真机日志两次 `触摸 Began` 后既无 `长按确认` 也无 `移动 ≥26pt`，说明 0.15s 内触摸已被系统取消/抬手；确认缩到 **0.06s**（60ms 内位移 <26pt 即 Began 压住系统手势），并给确认前松手/触摸被取消/确认未成立加日志。
   **v0.1.59：只在桌面有效果 → 层级抬到 `Alert+90`(2090) + 撤掉误把桌面当有前台 App 的场景兜底**——对齐 flyme `homeDockWindow` 层级压过全屏 App 宿主窗口，并用 `SLHomeDockOverlayWindowVisible()` 排除选择器/设置页(1002)与控制中心(1080)。
+  **v0.1.60：改用系统原生上滑悬停（不自定义截触摸）**——全屏 App 底部中段原生上滑 ≥90pt 后手指停住不放手 ⇒ 右上角出现占位提示框，同一手指继续移入该框松手即直接悬挂右上角；其余情况交还系统正常回主屏。
 - **自由缩放（v0.1.34 D3 → v0.1.39）**：卡片**外侧左下角 + 右下角各一枚圆弧拉伸手柄**（**v0.1.38 半径 24pt、线粗 5pt 圆头**，
   距卡片角 3pt 悬在卡片外，不占卡片内容），**只在浮卡态显示**（挂靠四角、收纳细条时隐藏），
   **浮卡自由移动靠近屏幕左/右边缘 ≤44pt 时只显示远离边缘那一枚圆弧**（近左边缘只显右弧、近右边缘只显左弧），
@@ -77,6 +78,21 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.60**：改用系统原生上滑悬停 ⇒ 右上角占位框 ⇒ 移入松手直接悬挂右上角
+  - **用户拍板**：不要自定义手势窗/长按确认/两步拖动，要「直接沿用系统原本的上滑，滑到一定距离不放手，
+    右上角出现占位提示框，继续往那个框靠近放手就悬挂在右上角」。
+  - **真机（v0.1.59）**：`level=2090.0`，但所有 `hitTest 拒 … 前台=<none> 遮挡=1` —— `SLHomeDockOverlayWindowVisible()`
+    全量扫描 1002~2090 系统窗口把正常场景一律拒掉。
+  - **实现**：`Tweak.xm` 撤掉 `SLHomeDockWindow` / `SLHomeDockGestureRecognizer` / `SLHomeDockController` /
+    `SLSlSetupHomeDock`，改为在 `%hook UIApplication -sendEvent:` 里**只观察不吞事件**（`SLSlObserveHomeSwipe`）：
+    起手在底部中段(30%~70%、底 100pt)且守门通过时缓存当前前台 bundleID；上滑 ≥90pt 后 0.10s 内位移 ≤8pt
+    ⇒ 判「悬停」，显示右上角占位框；继续移入占位框（外扩 24pt）⇒ 高亮「松手悬挂」；松手调
+    `[SLWindow openFullscreenAppAsSmallWindow:front dockedTopRight:YES]` 直接右上挂靠；未悬停/未在框内松手/回落
+    ⇒ 完全不干预，系统回主屏照常。`SLHomeDockOverlayWindowVisible()` 收窄为只认我们自己的选择器/设置页窗口。
+  - `SLWindow.m/.h`：新增 `SLDockHintWindow`（`UIWindowLevelAlert+91`，`hitTest` 恒 nil 全穿透）与
+    `+showTopRightDockHint:hot:` / `+pointInTopRightDockHint:`、`+openFullscreenAppAsSmallWindow:dockedTopRight:`
+    （直接以 `SLWindowStateDockedTopRight` 开局，不常驻浮卡提示）。
+  - 判据升至 v0.1.60。
 - **v0.1.59**：修「只在桌面有效果」——手势窗抬到 `UIWindowLevelAlert+90`(2090) + 撤掉桌面误判兜底
   - **真机（v0.1.58）**：`0.06s` 确认后成功触发 7 次（长按确认 → 上滑≥40pt → 收成小窗 → 右上角提示 → 拖入悬挂右上角），
     但每次 `open bundle=… 前key=SBHomeScreenWindow`，全在**桌面**触发；全屏 App 里根本没有 `hitTest`/`触摸 Began`。
@@ -789,6 +805,13 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
     - 拖卡片进入右上角提示块：`[window] 悬挂提示 进入投放区 ⇒ 高亮（松手挂右上角） 槽=0`（提示改「松手悬挂」并放大），
       松手 `[window] 拖入悬挂提示 ⇒ 悬挂右上角 槽=0` + `形态 右上挂靠 可视=72x156 …`，提示消失（`右上角悬挂提示 隐藏（右上挂靠）`）。
     - 普通快速上滑（0.25s 内位移 ≥8pt）仍正常回主屏；已开着 Slip 小窗时底部中段不拦截；锁屏态不触发。
+
+23. **系统原生上滑悬停 ⇒ 右上角占位框（v0.1.60）**：
+    - 全屏 App 底部中段（x 117~273、底 100pt）按系统原本方式上滑到 ≥90pt **手指不要松开、停住约 0.10s**，
+      右上角出现「拖至此处小窗」占位框（`[window] 上滑停驻 悬停确认 上滑=…pt 前台=…`）；
+      同一手指继续移到占位框内（`手指进入右上角占位框`），松手 ⇒ `松手于右上角占位框 ⇒ 直接悬挂右上角` +
+      `开局形态 右上挂靠（… → 上滑停驻松手右上角占位框 ⇒ 直接右上挂靠）`。
+    - 若上滑后直接松手或没移进占位框 ⇒ 正常回主屏（`未在占位框松手 ⇒ 交还系统`）。
 
 22. **只在桌面有效果（v0.1.59）**：
     - 桌面触发时 `open bundle=… 前key=SBHomeScreenWindow` 属误触发（v0.1.59 起桌面应直接 `hitTest 拒 … 前台=<none>` 不触发）；

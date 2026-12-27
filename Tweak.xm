@@ -215,9 +215,12 @@ static void SLSlEndDockTapSuppression(void) {
     [SLWindow setDockedTapHostTouchBlocked:NO];
 }
 
+static void SLSlObserveHomeSwipe(UIEvent *event);
+
 %hook UIApplication
 
 - (void)sendEvent:(UIEvent *)event {
+    SLSlObserveHomeSwipe(event);   // v0.1.60：只观察不吞事件，系统原生上滑悬停触发右上角占位框
     if (event.type == UIEventTypeTouches) {
         CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
         BOOL swallow = NO;
@@ -274,24 +277,28 @@ static void SLSlEndDockTapSuppression(void) {
 
 %end
 
-// ===== v0.1.55：对齐 flyme homeDockGesture + OPPO 小窗（v0.1.59 抬层级进全屏 App）=====
-// 全屏 App 时在屏幕底部中段（Home 指示条区，100pt 高）上滑停驻 ⇒ 把当前全屏前台 App
-// 收成 Slip 居中浮卡小窗（不自动吸附）+ 右上角常驻悬挂提示，拖入提示块松手即悬挂右上角。
-// 关键机制（照 flyme 实测结论）：独立透明窗口只截底部中段；识别器 0.06s（v0.1.58）
-// 内位移 <26pt 即进入 Began，抢在系统主屏手势之前由 UIKit 手势闸门压住系统手势
-// （canPreventGestureRecognizer=YES、canBePreventedByGestureRecognizer=NO）；期间位移 ≥26pt 则立刻失败
-// ⇒ 快速上滑回主屏照常。
-// v0.1.59：真机日志证实 StatusBar+1.5(1001.5) 只在桌面（SBHomeScreenWindow）收得到触摸，
-// 全屏 App 的宿主窗口比它高 ⇒ 抬到 flyme 同款 UIWindowLevelAlert+90(2090)，并用守门排除
-// 选择器/设置页(1002)、控制中心(1080) 等可见业务窗；撤掉会把桌面误判成「有前台 App」的活跃场景兜底。
+// ===== v0.1.60：系统原生上滑「悬停」⇒ 右上角占位提示框 ⇒ 手指移入松手直接悬挂右上角 =====
+// 按用户要求不再自定义截触摸/长按确认，完全沿用系统原生上滑手势——只在 SpringBoard 的
+// UIApplication sendEvent: 里观察触摸轨迹（不吞任何事件）：
+//   ① 全屏 App 底部中段(30%~70%、底 100pt)起手，系统原生上滑到 >=90pt 后手指停住不放手
+//      (0.10s 内位移 <=8pt) ⇒ 右上角出现占位提示框「拖至此处小窗」；
+//   ② 同一根手指继续往右上角占位框靠近 ⇒ 提示高亮「松手悬挂」；
+//   ③ 在占位框内松手 ⇒ [SLWindow openFullscreenAppAsSmallWindow:缓存前台 dockedTopRight:YES]
+//      直接把当前 App 收成右上角悬挂小窗；
+//   ④ 停驻前松手、未在占位框松手、手指回落 ⇒ 不做任何干预，系统正常回主屏。
+// 起手时缓存前台 bundleID，避免系统转场后 frontmostApplication 变 nil。
 
-static const CGFloat SLHomeDockZoneHeight = 100.0;
+static const CGFloat SLHomeSwipeZoneHeight = 100.0;
+static const CGFloat SLHomeSwipeHoldUp = 90.0;
+static const NSTimeInterval SLHomeSwipeStillInterval = 0.10;
+static const CGFloat SLHomeSwipeStillDelta = 8.0;
+static const CGFloat SLHomeSwipeCancelUp = 40.0;
 
 static BOOL SLHomeDockPointInZone(CGPoint p, CGRect bounds) {
     CGFloat w = CGRectGetWidth(bounds);
     if (p.x < CGRectGetMinX(bounds) + w * 0.30) return NO;
     if (p.x > CGRectGetMinX(bounds) + w * 0.70) return NO;
-    if (p.y < CGRectGetMaxY(bounds) - SLHomeDockZoneHeight) return NO;
+    if (p.y < CGRectGetMaxY(bounds) - SLHomeSwipeZoneHeight) return NO;
     return YES;
 }
 
@@ -319,9 +326,7 @@ static NSString *SLHomeDockIdentifierFromApp(id app) {
 }
 
 /// 当前全屏前台 App 的 bundleID：① SBMainWorkspace.frontmostApplication ② UIApplication
-/// _accessibilityFrontMostApplication。v0.1.59：撤掉 v0.1.57 的「活跃场景兜底」——
-/// isActive 只表示场景进程活跃，桌面上最近打开的 App 场景也是 active，导致桌面被误判成有前台 App、
-/// 出现「只在桌面有效果」；frontmostApplication 在桌面返回 nil、accessibility 返回 SpringBoard 自己，均正确拒绝。
+/// _accessibilityFrontMostApplication（桌面返回 nil / com.apple.springboard，正确拒绝）。
 static NSString *SLHomeDockFrontmostBundleId(void) {
     Class wsCls = NSClassFromString(@"SBMainWorkspace");
     id ws = (wsCls && [wsCls respondsToSelector:@selector(sharedInstance)])
@@ -340,18 +345,22 @@ static NSString *SLHomeDockFrontmostBundleId(void) {
     return nil;
 }
 
-/// v0.1.59：手势窗抬到 Alert+90(2090) 后高于选择器/设置页(1002)与控制中心(1080)，
-/// 有这类业务窗可见时必须让位，避免抢走它们的底部中段触摸。
+/// v0.1.60：只认我们自己的选择器/设置页窗口(1002)，不再全量扫描系统窗口
+/// （v0.1.59 的 1002~2090 全量扫描把正常场景全拒成 遮挡=1）。
 static BOOL SLHomeDockOverlayWindowVisible(void) {
     for (UIWindow *w in [UIApplication sharedApplication].windows) {
-        if (w.hidden || [NSStringFromClass([w class]) isEqualToString:@"SLHomeDockWindow"]) continue;
-        CGFloat lv = w.windowLevel;
-        if (lv >= UIWindowLevelStatusBar + 2.0 && lv < UIWindowLevelAlert + 90.0) return YES;
+        if (w.hidden || w.windowLevel < UIWindowLevelStatusBar + 2.0) continue;
+        UIViewController *root = w.rootViewController;
+        UINavigationController *nav = [root isKindOfClass:[UINavigationController class]]
+            ? (UINavigationController *)root : nil;
+        NSString *top = NSStringFromClass([nav.topViewController class]);
+        if ([top isEqualToString:@"SLAppPickerController"] ||
+            [top isEqualToString:@"SLAppSettingsController"]) return YES;
     }
     return NO;
 }
 
-/// 守门：没开着小窗 + 未锁屏 + 无更高业务窗 + 前台是普通 App（不是 SpringBoard / 桌面）。
+/// 守门：没开着小窗 + 未锁屏 + 无选择器/设置页 + 前台是普通 App（不是 SpringBoard / 桌面）。
 static BOOL SLHomeDockEligible(void) {
     if ([SLWindow hasOpenWindow]) return NO;
     if (SLHomeDockLocked()) return NO;
@@ -362,350 +371,115 @@ static BOOL SLHomeDockEligible(void) {
     return YES;
 }
 
-static NSUInteger sSlHomeDockTouchLogCount = 0;
-static NSUInteger sSlHomeDockCancelLogCount = 0;
+static __unsafe_unretained UITouch *sSlHomeSwipeTouch = nil;
+static NSString *sSlHomeSwipeFront = nil;
+static CGPoint sSlHomeSwipeStart = CGPointZero;
+static CGPoint sSlHomeSwipeLast = CGPointZero;
+static BOOL sSlHomeSwipePaused = NO;
+static BOOL sSlHomeSwipeHot = NO;
+static CGFloat sSlHomeSwipeMaxUp = 0.0;
+static NSUInteger sSlHomeSwipeToken = 0;
+static NSUInteger sSlHomeSwipeHoldSeq = 0;
+static NSUInteger sSlHomeSwipeLogCount = 0;
 
-@interface SLHomeDockGestureRecognizer : UIGestureRecognizer
-@property (nonatomic, assign) NSTimeInterval pressDuration;
-@property (nonatomic, assign) CGFloat movementTolerance;
-@property (nonatomic, assign) CGFloat swipeThreshold;
-@property (nonatomic, assign, readonly) BOOL pressConfirmed;
-@property (nonatomic, assign, readonly) BOOL triggered;
-@end
-
-@implementation SLHomeDockGestureRecognizer {
-    CGPoint _pressStart;
-    NSUInteger _pressToken;
-    CGFloat _maxUpward;
-}
-
-- (instancetype)initWithTarget:(id)target action:(SEL)action {
-    self = [super initWithTarget:target action:action];
-    if (self) {
-        // v0.1.58：v0.1.57 真机日志显示两次「触摸 Began」后既无「长按确认」也无「移动 ≥26pt 让给系统」
-        // —— 说明 0.15s 确认前手指已被系统主屏手势取消/抬手，还没来得及抢在 system gesture 之前进入 Began。
-        // 把确认压到 0.06s（60ms）：慢起手（60ms 内位移 <26pt）立刻 Began 压住系统手势，之后上滑 ≥40pt 触发；
-        // 快划回主屏（>430pt/s，60ms 内已远超 26pt）仍自行失败让给系统。
-        _pressDuration = 0.06;
-        _movementTolerance = 26.0;
-        _swipeThreshold = 40.0;
-    }
-    return self;
+static void SLSlResetHomeSwipe(void) {
+    sSlHomeSwipeToken++;
+    sSlHomeSwipeHoldSeq++;
+    sSlHomeSwipeTouch = nil;
+    sSlHomeSwipeFront = nil;
+    sSlHomeSwipeStart = CGPointZero;
+    sSlHomeSwipeLast = CGPointZero;
+    sSlHomeSwipePaused = NO;
+    sSlHomeSwipeHot = NO;
+    sSlHomeSwipeMaxUp = 0.0;
+    [SLWindow showTopRightDockHint:NO hot:NO];
 }
 
-- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    [super touchesBegan:touches withEvent:event];
-    if (self.state != UIGestureRecognizerStatePossible) return;
-    UITouch *first = [touches anyObject];
-    if (!first) return;
-    _pressStart = [first locationInView:nil];
-    _pressConfirmed = NO;
-    _triggered = NO;
-    _maxUpward = 0.0;
-    _pressToken += 1;
-    if (sSlHomeDockTouchLogCount < 12) {
-        sSlHomeDockTouchLogCount++;
-        SLLog(@"[window] 上滑停驻 触摸 Began 于=(%.0f,%.0f) ⇒ %.2fs 内位移 <%.0fpt 后成立",
-              _pressStart.x, _pressStart.y, self.pressDuration, self.movementTolerance);
-    }
-    NSUInteger token = _pressToken;
-    __weak SLHomeDockGestureRecognizer *weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(self.pressDuration * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        SLHomeDockGestureRecognizer *strong = weakSelf;
-        if (!strong || strong->_pressToken != token ||
-            strong.state != UIGestureRecognizerStatePossible) {
-            // v0.1.58 诊断：确认前被取消/抬手/超容差 ⇒ 留痕（前 10 次），区分「手势没成立」与「没触发」
-            if (sSlHomeDockCancelLogCount < 10) {
-                sSlHomeDockCancelLogCount++;
-                SLLog(@"[window] 上滑停驻 按压确认未成立 token=%d state=%ld",
-                      (strong && strong->_pressToken == token) ? 1 : 0,
-                      (long)(strong ? strong.state : -1));
-            }
-            return;
-        }
-        strong->_pressConfirmed = YES;
-        strong.state = UIGestureRecognizerStateBegan;
-    });
-}
-
-- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    [super touchesMoved:touches withEvent:event];
-    UITouch *first = [touches anyObject];
-    if (!first) return;
-    CGPoint loc = [first locationInView:nil];
-    if (self.state == UIGestureRecognizerStatePossible) {
-        // v0.1.57：确认前位移 ≥26pt ⇒ 自行失败，把这次上滑让给系统主屏手势
-        if (hypot(loc.x - _pressStart.x, loc.y - _pressStart.y) >= self.movementTolerance) {
-            _pressToken += 1;
-            if (sSlHomeDockTouchLogCount < 12) {
-                sSlHomeDockTouchLogCount++;
-                SLLog(@"[window] 上滑停驻 %.2fs 内移动 ≥%.0fpt ⇒ 让给系统主屏手势 落点=(%.0f,%.0f)",
-                      self.pressDuration, self.movementTolerance, loc.x, loc.y);
-            }
-            self.state = UIGestureRecognizerStateFailed;
-        }
-        return;
-    }
-    if (self.state == UIGestureRecognizerStateBegan || self.state == UIGestureRecognizerStateChanged) {
-        CGFloat upward = _pressStart.y - loc.y;
-        if (upward > _maxUpward) _maxUpward = upward;
-        if (upward >= self.swipeThreshold) {
-            if (!_triggered) _triggered = YES;
-            self.state = UIGestureRecognizerStateChanged;
-        }
-    }
-}
-
-- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    [super touchesEnded:touches withEvent:event];
-    UITouch *first = [touches anyObject];
-    CGPoint loc = first ? [first locationInView:nil] : _pressStart;
-    CGFloat moved = hypot(loc.x - _pressStart.x, loc.y - _pressStart.y);
-    if (self.state == UIGestureRecognizerStatePossible) {
-        _pressToken += 1;
-        if (sSlHomeDockCancelLogCount < 10) {
-            sSlHomeDockCancelLogCount++;
-            SLLog(@"[window] 上滑停驻 确认前松手 位移=%.0fpt（需 <%.0fpt 且 %.2fs）",
-                  moved, self.movementTolerance, self.pressDuration);
-        }
-        self.state = UIGestureRecognizerStateFailed;
-    } else if (self.state == UIGestureRecognizerStateBegan ||
-               self.state == UIGestureRecognizerStateChanged) {
-        // v0.1.57 诊断：已确认但松手时还没滑够阈值 ⇒ 留痕看是「按住了但没继续上滑」还是手势没收到
-        if (!_triggered) {
-            SLLog(@"[window] 上滑停驻 按压确认后松手 上滑=%.0fpt（需 %.0fpt）已确认=%d",
-                  _maxUpward, self.swipeThreshold, self.pressConfirmed ? 1 : 0);
-        }
-        self.state = UIGestureRecognizerStateEnded;
-    }
-}
-
-- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    [super touchesCancelled:touches withEvent:event];
-    UITouch *first = [touches anyObject];
-    CGPoint loc = first ? [first locationInView:nil] : _pressStart;
-    CGFloat moved = hypot(loc.x - _pressStart.x, loc.y - _pressStart.y);
-    if (self.state == UIGestureRecognizerStatePossible) {
-        _pressToken += 1;
-        if (sSlHomeDockCancelLogCount < 10) {
-            sSlHomeDockCancelLogCount++;
-            SLLog(@"[window] 上滑停驻 触摸被取消（系统手势接管）状态=%ld 位移=%.0fpt",
-                  (long)self.state, moved);
-        }
-        self.state = UIGestureRecognizerStateFailed;
-    }
-}
-
-- (void)reset {
-    [super reset];
-    _pressToken += 1;
-    _pressStart = CGPointZero;
-    _maxUpward = 0.0;
-    _pressConfirmed = NO;
-    _triggered = NO;
-}
-
-- (BOOL)canBePreventedByGestureRecognizer:(UIGestureRecognizer *)preventingGestureRecognizer {
-    (void)preventingGestureRecognizer;
-    return NO;
-}
-- (BOOL)canPreventGestureRecognizer:(UIGestureRecognizer *)preventedGestureRecognizer {
-    (void)preventedGestureRecognizer;
-    return YES;
-}
-- (BOOL)shouldRequireFailureOfGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
-    (void)otherGestureRecognizer;
-    return NO;
-}
-- (BOOL)shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
-    (void)otherGestureRecognizer;
-    return NO;
-}
-@end
-
-@interface SLHomeDockController : NSObject <UIGestureRecognizerDelegate>
-@property (nonatomic, assign) BOOL handled;
-- (void)handleHomeDockGesture:(SLHomeDockGestureRecognizer *)g;
-@end
-
-@implementation SLHomeDockController
-- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch {
-    (void)touch;
-    if (![g isKindOfClass:[SLHomeDockGestureRecognizer class]]) return NO;
-    return SLHomeDockEligible();
-}
-- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
-    if (![g isKindOfClass:[SLHomeDockGestureRecognizer class]]) return NO;
-    return SLHomeDockEligible();
-}
-- (void)handleHomeDockGesture:(SLHomeDockGestureRecognizer *)g {
-    switch (g.state) {
-        case UIGestureRecognizerStateBegan:
-            self.handled = NO;
-            SLLog(@"[window] 上滑停驻 长按确认 前台=%@", SLHomeDockFrontmostBundleId() ?: @"<none>");
-            break;
-        case UIGestureRecognizerStateChanged: {
-            if (!g.triggered || self.handled) break;
-            self.handled = YES;
+static void SLSlObserveHomeSwipe(UIEvent *event) {
+    if (event.type != UIEventTypeTouches) return;
+    CGRect bounds = [UIScreen mainScreen].bounds;
+    for (UITouch *t in event.allTouches) {
+        UITouchPhase ph = t.phase;
+        CGPoint p = [t locationInView:nil];
+        if (ph == UITouchPhaseBegan) {
+            if (sSlHomeSwipeTouch || !SLHomeDockEligible()) continue;
+            if (!SLHomeDockPointInZone(p, bounds)) continue;
             NSString *front = SLHomeDockFrontmostBundleId();
-            if (front.length == 0 || [front isEqualToString:@"com.apple.springboard"] ||
-                [SLWindow hasOpenWindow]) {
-                SLLog(@"[window] 上滑停驻 放弃 前台=%@", front ?: @"<none>");
-                break;
+            if (front.length == 0 || [front isEqualToString:@"com.apple.springboard"]) continue;
+            sSlHomeSwipeToken++;
+            sSlHomeSwipeHoldSeq++;
+            sSlHomeSwipeTouch = t;
+            sSlHomeSwipeFront = front;
+            sSlHomeSwipeStart = p;
+            sSlHomeSwipeLast = p;
+            sSlHomeSwipePaused = NO;
+            sSlHomeSwipeHot = NO;
+            sSlHomeSwipeMaxUp = 0.0;
+            if (sSlHomeSwipeLogCount < 10) {
+                sSlHomeSwipeLogCount++;
+                SLLog(@"[window] 上滑停驻 观察起手 于=(%.0f,%.0f) 前台=%@（系统原生上滑 ≥%.0fpt 后停住不放手 ⇒ 右上角出占位框）",
+                      p.x, p.y, front, SLHomeSwipeHoldUp);
             }
-            SLLog(@"[window] 上滑停驻 上滑≥40pt ⇒ 收成 Slip 小窗 + 右上角悬挂提示 前台=%@", front);
-            [SLWindow openFullscreenAppAsSmallWindow:front];
-            UIImpactFeedbackGenerator *fb = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
-            [fb impactOccurred];
-            break;
+        } else if (sSlHomeSwipeTouch) {
+            if (ph == UITouchPhaseMoved) {
+                CGFloat up = sSlHomeSwipeStart.y - p.y;
+                if (up > sSlHomeSwipeMaxUp) sSlHomeSwipeMaxUp = up;
+                if (!sSlHomeSwipePaused) {
+                    if (up >= SLHomeSwipeHoldUp) {
+                        // 每次继续明显上滑都重排停驻计时器；手指停住 >=0.10s 即确认悬停
+                        NSUInteger seq = ++sSlHomeSwipeHoldSeq;
+                        CGPoint ref = p;
+                        NSUInteger token = sSlHomeSwipeToken;
+                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(SLHomeSwipeStillInterval * NSEC_PER_SEC)),
+                                       dispatch_get_main_queue(), ^{
+                            if (sSlHomeSwipeToken != token || sSlHomeSwipeHoldSeq != seq ||
+                                sSlHomeSwipePaused || !sSlHomeSwipeTouch) return;
+                            CGPoint cur = sSlHomeSwipeLast;
+                            if (hypot(cur.x - ref.x, cur.y - ref.y) <= SLHomeSwipeStillDelta &&
+                                (sSlHomeSwipeStart.y - cur.y) >= SLHomeSwipeHoldUp &&
+                                SLHomeDockEligible()) {
+                                sSlHomeSwipePaused = YES;
+                                [SLWindow showTopRightDockHint:YES hot:NO];
+                                SLLog(@"[window] 上滑停驻 悬停确认 上滑=%.0fpt 前台=%@ ⇒ 右上角占位框已显示（移入松手即悬挂）",
+                                      sSlHomeSwipeStart.y - cur.y, sSlHomeSwipeFront);
+                            }
+                        });
+                    }
+                } else {
+                    if (up < SLHomeSwipeCancelUp) {
+                        sSlHomeSwipePaused = NO;
+                        sSlHomeSwipeHot = NO;
+                        [SLWindow showTopRightDockHint:NO hot:NO];
+                        SLLog(@"[window] 上滑停驻 手指回落取消悬停 上滑=%.0fpt", up);
+                    } else {
+                        BOOL hot = [SLWindow pointInTopRightDockHint:p];
+                        if (hot != sSlHomeSwipeHot) {
+                            sSlHomeSwipeHot = hot;
+                            [SLWindow showTopRightDockHint:YES hot:hot];
+                            SLLog(@"[window] 上滑停驻 手指%@右上角占位框 于=(%.0f,%.0f)",
+                                  hot ? @"进入" : @"离开", p.x, p.y);
+                        }
+                    }
+                }
+                sSlHomeSwipeLast = p;
+            } else if (ph == UITouchPhaseEnded || ph == UITouchPhaseCancelled) {
+                if (sSlHomeSwipePaused && ph == UITouchPhaseEnded &&
+                    (sSlHomeSwipeHot || [SLWindow pointInTopRightDockHint:p])) {
+                    NSString *front = sSlHomeSwipeFront;
+                    SLLog(@"[window] 上滑停驻 松手于右上角占位框 ⇒ 直接悬挂右上角 前台=%@", front);
+                    [SLWindow showTopRightDockHint:NO hot:NO];
+                    [SLWindow openFullscreenAppAsSmallWindow:front dockedTopRight:YES];
+                    UIImpactFeedbackGenerator *fb = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+                    [fb impactOccurred];
+                } else if (sSlHomeSwipePaused) {
+                    SLLog(@"[window] 上滑停驻 未在占位框松手 ⇒ 交还系统（正常回主屏）");
+                }
+                SLSlResetHomeSwipe();
+            }
         }
-        case UIGestureRecognizerStateEnded:
-        case UIGestureRecognizerStateCancelled:
-        case UIGestureRecognizerStateFailed:
-            self.handled = NO;
-            break;
-        default:
-            break;
-    }
-}
-@end
-
-static NSUInteger sSlHomeDockHitLogCount = 0;
-
-/// 独立透明窗口：只在「底部中段 56pt + 守门通过」时接管触摸，其它位置 hitTest 返回 nil 全穿透。
-@interface SLHomeDockWindow : UIWindow
-@end
-
-@implementation SLHomeDockWindow
-- (BOOL)canBecomeKeyWindow {
-    return NO;
-}
-- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    if (!SLHomeDockPointInZone(point, self.bounds)) return nil;
-    if (!SLHomeDockEligible()) {
-        // v0.1.56：落点已进入停驻区却被守门拒 ⇒ 留痕（前 12 次），区分「窗口没收到」与「守门拒」
-        if (sSlHomeDockHitLogCount < 12) {
-            sSlHomeDockHitLogCount++;
-            SLLog(@"[window] 上滑停驻 hitTest 拒 于=(%.0f,%.0f) 锁屏=%d 有窗=%d 前台=%@ 遮挡=%d bounds=%.0fx%.0f",
-                  point.x, point.y, SLHomeDockLocked(), [SLWindow hasOpenWindow],
-                  SLHomeDockFrontmostBundleId() ?: @"<none>", SLHomeDockOverlayWindowVisible(),
-                  self.bounds.size.width, self.bounds.size.height);
-        }
-        return nil;
-    }
-    if (sSlHomeDockHitLogCount < 12) {
-        sSlHomeDockHitLogCount++;
-        SLLog(@"[window] 上滑停驻 hitTest 命中 于=(%.0f,%.0f) 前台=%@", point.x, point.y,
-              SLHomeDockFrontmostBundleId() ?: @"<none>");
-    }
-    return [super hitTest:point withEvent:event];
-}
-@end
-
-static SLHomeDockWindow *sSlHomeDockWindow = nil;
-static SLHomeDockController *sSlHomeDockController = nil;
-static SLHomeDockGestureRecognizer *sSlHomeDockGesture = nil;
-static UIView *sSlHomeDockZone = nil;
-static NSUInteger sSlHomeDockSetupTries = 0;
-
-/// v0.1.56：按当前屏幕 bounds 校正手势窗口与底部中段条（启动早期 bounds 可能为 0，建窗后也会变）。
-static void SLSlLayoutHomeDockWindow(void) {
-    if (!sSlHomeDockWindow) return;
-    UIWindowScene *scene = sSlHomeDockWindow.windowScene;
-    CGRect b = scene ? scene.coordinateSpace.bounds : [UIScreen mainScreen].bounds;
-    if (CGRectGetWidth(b) < 100.0 || CGRectGetHeight(b) < 100.0) return;
-    if (!CGRectEqualToRect(sSlHomeDockWindow.frame, b)) sSlHomeDockWindow.frame = b;
-    if (sSlHomeDockZone) {
-        CGRect zf = CGRectMake(CGRectGetWidth(b) * 0.30, CGRectGetHeight(b) - SLHomeDockZoneHeight,
-                               CGRectGetWidth(b) * 0.40, SLHomeDockZoneHeight);
-        if (!CGRectEqualToRect(sSlHomeDockZone.frame, zf)) sSlHomeDockZone.frame = zf;
     }
 }
 
-static void SLSlSetupHomeDock(void) {
-    UIWindowScene *scene = nil;
-    for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
-        if (![s isKindOfClass:[UIWindowScene class]]) continue;
-        UIWindowScene *ws = (UIWindowScene *)s;
-        if (!scene) scene = ws;
-        if (ws.activationState == UISceneActivationStateForegroundActive) { scene = ws; break; }
-    }
-    if (sSlHomeDockWindow) {
-        SLSlLayoutHomeDockWindow();
-        return;
-    }
-    if (!scene) {
-        if (sSlHomeDockSetupTries++ < 30) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
-                           dispatch_get_main_queue(), ^{ SLSlSetupHomeDock(); });
-        } else {
-            SLLog(@"[window] 上滑停驻窗口 无可用 UIWindowScene ⇒ 未创建（手势不可用）");
-        }
-        return;
-    }
-    CGRect sb = scene.coordinateSpace.bounds;
-    if (CGRectGetWidth(sb) < 100.0 || CGRectGetHeight(sb) < 100.0) {
-        // v0.1.56：scene 已连上但 bounds 还是 0（SpringBoard 启动早期）⇒ 等布局完成再建，
-        // 否则会建出 0×0 窗口 + 空手势条，之后永远收不到触摸。
-        if (sSlHomeDockSetupTries++ < 30) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
-                           dispatch_get_main_queue(), ^{ SLSlSetupHomeDock(); });
-        } else {
-            SLLog(@"[window] 上滑停驻窗口 scene bounds 无效 %.0fx%.0f ⇒ 未创建",
-                  CGRectGetWidth(sb), CGRectGetHeight(sb));
-        }
-        return;
-    }
-    SLHomeDockWindow *w = [[SLHomeDockWindow alloc] initWithWindowScene:scene];
-    w.frame = sb;
-    // v0.1.59：真机证实 StatusBar+1.5(1001.5) 只在桌面(SBHomeScreenWindow)收得到触摸，
-    // 全屏 App 的宿主窗口层级更高 ⇒ 对齐 flyme homeDockWindow 用 UIWindowLevelAlert+90(2090)，
-    // 并靠 SLHomeDockOverlayWindowVisible() 排除选择器/设置页(1002)与控制中心(1080)。
-    w.windowLevel = UIWindowLevelAlert + 90.0;
-    w.backgroundColor = [UIColor clearColor];
-    w.userInteractionEnabled = YES;
-    UIViewController *vc = [[UIViewController alloc] initWithNibName:nil bundle:nil];
-    vc.view.backgroundColor = [UIColor clearColor];
-    vc.view.userInteractionEnabled = YES;
-    w.rootViewController = vc;
-    UIView *zone = [[UIView alloc] initWithFrame:CGRectZero];
-    zone.backgroundColor = [UIColor clearColor];
-    zone.userInteractionEnabled = YES;
-    [vc.view addSubview:zone];
-    sSlHomeDockZone = zone;
-    sSlHomeDockController = [[SLHomeDockController alloc] init];
-    sSlHomeDockGesture = [[SLHomeDockGestureRecognizer alloc] initWithTarget:sSlHomeDockController
-                                                                     action:@selector(handleHomeDockGesture:)];
-    sSlHomeDockGesture.delegate = sSlHomeDockController;
-    sSlHomeDockGesture.cancelsTouchesInView = YES;
-    sSlHomeDockGesture.delaysTouchesBegan = NO;
-    sSlHomeDockGesture.delaysTouchesEnded = NO;
-    [zone addGestureRecognizer:sSlHomeDockGesture];
-    w.hidden = NO;
-    sSlHomeDockWindow = w;
-    SLSlLayoutHomeDockWindow();
-    (void)[SLWindow hasOpenWindow];   // 预热 Slip 卡片窗口槽，避免首次 hitTest 里 alloc UIWindow
-    SLLog(@"[window] 上滑停驻窗口 就绪 level=%.1f bounds=%.0fx%.0f 区=底%.0fpt 中段30%%~70%%（静止按压%.2fs + 上滑%.0fpt ⇒ 收成小窗并显示右上角提示）",
-          w.windowLevel, w.bounds.size.width, w.bounds.size.height, SLHomeDockZoneHeight,
-          sSlHomeDockGesture.pressDuration, sSlHomeDockGesture.swipeThreshold);
-}
-
-/// v0.1.56：对齐 flyme 在 SpringBoard.applicationDidFinishLaunching 后再起控制器 ——
-/// 等启动完成、窗口场景与屏幕 bounds 就绪再建手势窗口。
-%hook SpringBoard
-
-- (void)applicationDidFinishLaunching:(id)application {
-    %orig;
-    (void)application;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        sSlHomeDockSetupTries = 0;
-        SLSlSetupHomeDock();
-    });
-}
-
-%end
 
 %ctor {
     @autoreleasepool {
@@ -714,10 +488,6 @@ static void SLSlSetupHomeDock(void) {
         // v0.1.54：系统手势仲裁层注册必须在触摸分发给前台 App 之前完成。
         dispatch_async(dispatch_get_main_queue(), ^{
             SLSlRegisterSystemGesture();
-        });
-        // v0.1.55：全屏 App 底部中段停驻上滑 ⇒ 收成小窗所需的手势窗口（等首个 UIWindowScene 就绪）
-        dispatch_async(dispatch_get_main_queue(), ^{
-            SLSlSetupHomeDock();
         });
 
         int openToken = -1, closeToken = -1, settingsToken = -1;
