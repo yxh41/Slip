@@ -48,7 +48,15 @@ static const CGFloat SLHandleGap = -4.0;
 static const CGFloat SLHandleHitPad = 16.0;   // v0.1.63：12→16，把手命中区 108x56
 static const CGFloat SLHandleLineWidth = 60.0;
 static const CGFloat SLHandleLineHeight = 4.5;
-static const CGFloat SLHandleFlipBottomMargin = 96.0;   // v0.1.73：卡片底边距屏底 <96pt（靠下不好操作）⇒ 翻到卡片上方
+static const CGFloat SLHandleFlipBottomMargin = 36.0;   // v0.1.74：96→36，只有卡片底边距屏底 <36pt（几乎贴底）才翻到卡片上方
+// v0.1.74：把手快滑变形门槛（v0.1.73 太灵敏，移动窗口常误触关闭/全屏）
+static const CGFloat SLSwipeMorphMinTranslation = 60.0;
+static const CGFloat SLSwipeMorphMaxEntryTranslation = 140.0;
+static const CGFloat SLSwipeMorphMinVelocity = 850.0;
+static const CGFloat SLSwipeMorphMinRatio = 2.5;
+static const CGFloat SLSwipeMorphUpDistance = 140.0;
+static const NSTimeInterval SLSwipeMorphEntryWindow = 0.22;
+static const NSTimeInterval SLSwipeMorphMaxDuration = 0.65;
 // v0.1.37：角落拉伸手柄 ⇒ 移到卡片外侧、左右两个底角都有、L 形改圆弧（90° 圆弧包住卡片角）
 // v0.1.34：弧线加粗更圆润（粗 2.5→3.5、半径 18→20），挂靠态不显示手柄，出现/按压缩放弹性（Q 弹）
 // v0.1.38：再粗再圆润（粗 3.5→5.0、半径 20→24）；浮卡自由移动接近屏幕左右边缘一定距离时只显示远离边缘那一枚。
@@ -104,6 +112,7 @@ static NSInteger sSLActiveSlot = -1;
 - (void)sl_swipeMorphUpdate:(CGPoint)t;
 - (void)sl_swipeMorphApplyProgress:(CGFloat)p;
 - (void)sl_swipeMorphFinish:(CGPoint)t velocity:(CGPoint)v cancelled:(BOOL)cancelled;
+- (void)sl_bounceBackSwipeMorphWithReason:(NSString *)reason progress:(CGFloat)p;
 - (void)sl_waitFullscreenHandoffBundle:(NSString *)bundle ghost:(UIView *)ghost
                                 finish:(void (^)(BOOL finished))finish attempts:(NSInteger)attempts;
 @end
@@ -792,6 +801,11 @@ static void SLEnsureTopRightHintWindow(void) {
     NSInteger _swipeMorphMode;
     CGFloat _swipeMorphProgress;
     CGFloat _swipeTriggerY;
+    // v0.1.74：快滑识别窗口 / 方向一致性 / 横向漂移中断
+    CFAbsoluteTime _grabPanBeganAt;
+    CFAbsoluteTime _swipeMorphBeganAt;
+    CGFloat _swipeMorphTriggerX;
+    CGFloat _swipeMorphDir;   // -1 上滑、+1 下滑（translation 坐标）
     CGRect _swipeMorphBaseFrame;
     CGFloat _swipeMorphBaseRadius;
     UIView *_morphBackdrop;
@@ -1286,14 +1300,16 @@ static NSTimer *sSLDedupeTimer = nil;
     return CGRectMake(c.x - v.width / 2.0, c.y - v.height / 2.0, v.width, v.height);
 }
 
-/// v0.1.73：把手默认放卡片下方（不再上下比较选空间大的一侧）。
-/// 只有卡片靠屏幕底部、下方空间不足 SLHandleFlipBottomMargin(96pt) 不好操作时才翻到卡片上方；
+/// v0.1.74：把手默认放卡片下方。只有卡片几乎贴底（底缝 <36pt）不好操作才翻到上方；
+/// 加 16pt 滞回，避免贴底边缘来回抖动反复翻面。
 /// 上方也放不下（卡片顶贴刘海/状态栏）时仍保底放下方（handleHostFrame 会夹回屏内）。
 - (BOOL)handleGoesBelowForCardFrame:(CGRect)cf {
     CGFloat top = CGRectGetMinY(cf);
     CGFloat bottom = self.bounds.size.height - CGRectGetMaxY(cf);
     CGFloat need = SLHandleHeight + SLHandleGap;
-    if (bottom >= SLHandleFlipBottomMargin) return YES;
+    // 当前在下方 ⇒ 底缝 <36pt 才翻上；当前在上方 ⇒ 底缝 >=52pt 才回到下方
+    CGFloat margin = _handleAtBottom ? SLHandleFlipBottomMargin : (SLHandleFlipBottomMargin + 16.0);
+    if (bottom >= margin) return YES;
     return top < need;
 }
 
@@ -2052,7 +2068,7 @@ static NSTimer *sSLDedupeTimer = nil;
                         : @" → 上滑停驻强制浮卡+右上角悬挂提示")] : openMode);
     SLLog(@"[window] 卡片缩放 %.0f%%（设置 cardScale 槽=%ld）", [self effectiveCardScale] * 100.0, (long)_slot);
     SLLog(@"[window] 卡片圆角 %.0f°（设置 cornerRadius，0~60 最大 60） 槽=%ld", SLCardCornerRadius(), (long)_slot);
-    SLLog(@"[window] 卡外把手 %.0fx%.0f 距卡片=%.0fpt 无胶囊底 默认在卡片下方（仅靠底不好操作时翻到上方）", SLHandleLineWidth, SLHandleLineHeight, SLHandleGap);
+    SLLog(@"[window] 卡外把手 %.0fx%.0f 距卡片=%.0fpt 无胶囊底 默认在卡片下方（仅贴底不好操作时翻到上方）", SLHandleLineWidth, SLHandleLineHeight, SLHandleGap);
     SLLog(@"[window] 卡外把手 拖动/点按/双击关闭/快速上滑关闭/快速下滑全屏");
     SLLog(@"[window] 角落拉伸手柄 左右下角各一 卡外圆弧 r=%.0f 线粗%.1f 间隙%.0f 命中%.0fx%.0f（仅浮卡显示，挂靠/收纳隐藏，拖角等比缩放 60%%~135%%，圆弧随浮窗缩放变小）",
           SLCornerGripRadius, SLCornerGripThick, SLCornerGripGap,
@@ -2328,16 +2344,25 @@ static NSTimer *sSLDedupeTimer = nil;
     return wrapper;
 }
 
-/// 竖向快速拖动把手超过阈值 ⇒ 进入跟手变形：上滑=收拢关闭（1），下滑=展开全屏（2）。
+/// v0.1.74：只在「起手 0.22s 内 + 明显竖直快甩（>=60pt、|v.y|>=850、同向、横向小）」才进入跟手变形；
+/// 普通移动窗口不会被误判成关闭/全屏。
 - (void)sl_swipeMorphBeginIfNeeded:(CGPoint)t velocity:(CGPoint)v {
     if (_swipeMorphMode != 0) return;
     if (!_open || _closing || _dockHintActive) return;
     if (!SLSettingBool(@"stowSwipe", YES)) return;
-    if (fabs(t.y) < 30.0) return;
-    if (fabs(t.y) <= fabs(t.x) * 1.5) return;
-    if (fabs(v.y) < 260.0) return;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (now - _grabPanBeganAt > SLSwipeMorphEntryWindow) return;
+    CGFloat ay = fabs(t.y), ax = fabs(t.x), vy = fabs(v.y);
+    if (ay < SLSwipeMorphMinTranslation || ay > SLSwipeMorphMaxEntryTranslation) return;
+    if (ay <= ax * SLSwipeMorphMinRatio) return;
+    if (vy < SLSwipeMorphMinVelocity) return;
+    if (t.y * v.y <= 0.0) return;                 // 速度与位移必须同向
+    if (fabs(v.x) > vy * 0.45) return;            // 横向甩动不算快滑
     _swipeMorphMode = (t.y < 0.0) ? 1 : 2;
+    _swipeMorphDir = (t.y < 0.0) ? -1.0 : 1.0;
     _swipeTriggerY = t.y;
+    _swipeMorphTriggerX = t.x;
+    _swipeMorphBeganAt = now;
     _swipeMorphProgress = 0.0;
     _swipeMorphBaseFrame = [self visualCardFrame];
     _swipeMorphBaseRadius = _card.layer.cornerRadius;
@@ -2360,12 +2385,26 @@ static NSTimer *sSLDedupeTimer = nil;
 
 - (void)sl_swipeMorphUpdate:(CGPoint)t {
     if (_swipeMorphMode == 0) return;
-    CGFloat delta = fabs(t.y - _swipeTriggerY);
-    CGFloat dist = (_swipeMorphMode == 1) ? 120.0
-                  : MAX(120.0, self.bounds.size.height - CGRectGetMaxY(_swipeMorphBaseFrame));
-    CGFloat p = delta / dist;
+    CGFloat dist = (_swipeMorphMode == 1) ? SLSwipeMorphUpDistance
+                  : MAX(180.0, self.bounds.size.height - CGRectGetMaxY(_swipeMorphBaseFrame));
+    // v0.1.74：按快滑方向算有符号进度——反向移动会回退，不再累计绝对值导致误完成
+    CGFloat signedDelta = (t.y - _swipeTriggerY) * _swipeMorphDir;
+    CGFloat driftX = fabs(t.x - _swipeMorphTriggerX);
+    CGFloat p = signedDelta / dist;
+    if (driftX > 70.0) {
+        [self sl_bounceBackSwipeMorphWithReason:@"横向移动" progress:_swipeMorphProgress];
+        return;
+    }
+    if (signedDelta < -24.0) {
+        [self sl_bounceBackSwipeMorphWithReason:@"方向反转" progress:_swipeMorphProgress];
+        return;
+    }
     if (p < 0.0) p = 0.0;
     if (p > 1.0) p = 1.0;
+    if (CFAbsoluteTimeGetCurrent() - _swipeMorphBeganAt > SLSwipeMorphMaxDuration && p < 0.75) {
+        [self sl_bounceBackSwipeMorphWithReason:@"非快滑超时" progress:p];
+        return;
+    }
     _swipeMorphProgress = p;
     [self sl_swipeMorphApplyProgress:p];
 }
@@ -2414,7 +2453,11 @@ static NSTimer *sSLDedupeTimer = nil;
     NSInteger mode = _swipeMorphMode;
     CGFloat p = _swipeMorphProgress;
     BOOL up = (mode == 1);
-    BOOL complete = !cancelled && (p >= 0.30 || (up ? v.y <= -300.0 : v.y >= 300.0));
+    CGFloat dirVel = up ? -v.y : v.y;
+    BOOL dirVelOk = dirVel >= SLSwipeMorphMinVelocity;
+    BOOL tooLong = (CFAbsoluteTimeGetCurrent() - _swipeMorphBeganAt) > SLSwipeMorphMaxDuration;
+    // v0.1.74：必须「大幅跟手 + 同向快甩」或「拖到 >=92% 且同向快甩」才算完成，移动窗口误触大幅降低
+    BOOL complete = !cancelled && dirVelOk && (tooLong ? (p >= 0.92) : (p >= 0.70));
     if (complete && up) {
         SLLog(@"[window] 把手跟手上滑 ⇒ 松手关闭小窗 %@ 进度=%.0f%% 槽=%ld",
               _bundleId ?: @"nil", p * 100.0, (long)_slot);
@@ -2427,9 +2470,16 @@ static NSTimer *sSLDedupeTimer = nil;
         [self closeHandingBack:YES keepApplicationForeground:NO style:SLCloseStyleExpand];
         return;
     }
-    // 未达阈值或手势取消 ⇒ 弹簧弹回浮卡起始位置
+    [self sl_bounceBackSwipeMorphWithReason:(cancelled ? @"手势取消" : @"未达快滑阈值") progress:p];
+}
+
+/// 跟手变形中断/未达阈值 ⇒ 0.30s 弹簧弹回起始 frame/圆角/alpha
+- (void)sl_bounceBackSwipeMorphWithReason:(NSString *)reason progress:(CGFloat)p {
+    if (_swipeMorphMode == 0) return;
+    BOOL up = (_swipeMorphMode == 1);
     _swipeMorphMode = 0;
     _swipeMorphProgress = 0.0;
+    _swipeMorphDir = 0.0;
     CGRect back = _swipeMorphBaseFrame;
     CGSize b = _card.bounds.size;
     CGFloat scale = b.width > 0.0 ? back.size.width / b.width : 1.0;
@@ -2454,8 +2504,8 @@ static NSTimer *sSLDedupeTimer = nil;
         }
         [self syncChromeFrame];
     }];
-    SLLog(@"[window] 把手跟手未达阈值 ⇒ 弹回浮卡 %@ 进度=%.0f%% 槽=%ld",
-          up ? @"上滑" : @"下滑", p * 100.0, (long)_slot);
+    SLLog(@"[window] 把手跟手%@ ⇒ 弹回浮卡 %@ 进度=%.0f%% 槽=%ld",
+          up ? @"上滑" : @"下滑", reason, p * 100.0, (long)_slot);
 }
 
 /// 展开动画完成后轮询真实全屏 App 是否已接管（最多 10×0.03s），接管后把快照/黑垫淡出 0.12s 再清窗。
@@ -2813,6 +2863,10 @@ static NSTimer *sSLDedupeTimer = nil;
         _swipeMorphMode = 0;
         _swipeMorphProgress = 0.0;
         _swipeTriggerY = 0.0;
+        _swipeMorphTriggerX = 0.0;
+        _swipeMorphDir = 0.0;
+        _swipeMorphBeganAt = 0.0;
+        _grabPanBeganAt = CFAbsoluteTimeGetCurrent();
         if (!stowed) {
             _dragStartCenter = _card.center;
             _dragVisualSize = [self visualCardFrame].size;
@@ -2890,14 +2944,14 @@ static NSTimer *sSLDedupeTimer = nil;
     // v0.1.71：把手上/下滑快滑（受「把手上/下滑快滑」开关 stowSwipe 控制，兼容旧键名）：
     //   快速上滑离手 ⇒ 纯关闭小窗（不交还全屏）；快速下滑离手 ⇒ 交还该 App 全屏。
     if (SLSettingBool(@"stowSwipe", YES) && pan.state == UIGestureRecognizerStateEnded &&
-        fabs(t.x) < fabs(t.y) * 0.9) {
-        if (t.y < -40 && v.y < -300) {
+        fabs(t.x) < fabs(t.y) / SLSwipeMorphMinRatio && fabs(v.x) < fabs(v.y) * 0.45) {
+        if (t.y < -70 && v.y < -SLSwipeMorphMinVelocity) {
             SLLog(@"[window] 把手快速上滑 ⇒ 收拢淡出关闭小窗 %@ 槽=%ld（卡片上移缩小+淡出 0.26s）",
                   _bundleId ?: @"nil", (long)_slot);
             [self closeHandingBack:NO keepApplicationForeground:NO style:SLCloseStyleFlyUp];
             return;
         }
-        if (t.y > 40 && v.y > 300) {
+        if (t.y > 70 && v.y > SLSwipeMorphMinVelocity) {
             SLLog(@"[window] 把手快速下滑 ⇒ 展开全屏动画 %@ 槽=%ld（卡片等比放大至全屏+圆角归零 0.32s）",
                   _bundleId ?: @"nil", (long)_slot);
             [self closeHandingBack:YES keepApplicationForeground:NO style:SLCloseStyleExpand];
