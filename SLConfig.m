@@ -1,4 +1,5 @@
 #import "SLConfig.h"
+#import <math.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <pthread.h>
@@ -238,6 +239,27 @@ void SLSetDefaultTarget(NSString *bundleId) {
     if (err) SLLog(@"[config] 默认目标写入失败 %@: %@", bundleId, err.localizedDescription);
     SLRememberTarget(bundleId);
     SLLog(@"[config] 默认目标 ⇒ %@", bundleId);
+}
+
+// v0.1.73：卡片圆角。0~60（默认 24），最大 60；0 是合法直角。
+const CGFloat SLCardCornerRadiusMin = 0.0;
+const CGFloat SLCardCornerRadiusMax = 60.0;
+
+CGFloat SLCardCornerRadius(void) {
+    NSString *raw = SLSettingString(@"cornerRadius", @"24");
+    if (raw.length == 0) return 24.0;
+    double r = [raw doubleValue];
+    if (isnan(r) || r < 0.0) r = 24.0;
+    if (r < SLCardCornerRadiusMin) r = SLCardCornerRadiusMin;
+    if (r > SLCardCornerRadiusMax) r = SLCardCornerRadiusMax;
+    return (CGFloat)r;
+}
+
+void SLSetCardCornerRadius(CGFloat radius) {
+    if (isnan(radius) || radius < 0.0) radius = 24.0;
+    if (radius < SLCardCornerRadiusMin) radius = SLCardCornerRadiusMin;
+    if (radius > SLCardCornerRadiusMax) radius = SLCardCornerRadiusMax;
+    SLSetSettingString(@"cornerRadius", [NSString stringWithFormat:@"%.1f", radius]);
 }
 
 // v0.1.31（D3）：卡片自由缩放。0.60~1.35，非法/缺失值回退 1.0。
@@ -662,6 +684,10 @@ static NSArray<NSString *> *SLDisplayLayoutElementIdentifiers(void) {
         @try { elements = [st valueForKey:@"elements"]; } @catch (NSException *e) { elements = nil; }
     }
     if ([elements isKindOfClass:[NSSet class]]) elements = [(NSSet *)elements allObjects];
+    SEL allSel = @selector(allObjects);
+    if (![elements isKindOfClass:[NSArray class]] && elements && [elements respondsToSelector:allSel]) {
+        elements = ((id (*)(id, SEL))objc_msgSend)(elements, allSel);
+    }
     if (![elements isKindOfClass:[NSArray class]]) {
         // 兜底：某些版本 elements 不是集合，直接拿布局对象 description 做文本匹配
         NSString *desc = nil;
@@ -698,6 +724,32 @@ BOOL SLFrontLayoutHasBundleId(NSString *bundleId) {
     return NO;
 }
 
+/// v0.1.73：日志摘要只留单行可读文本（布局对象 description 常带多行 ivar dump，直接截 48 字会把换行带进日志）。
+static NSString *SLDisplayLayoutShortText(NSString *s) {
+    if (![s isKindOfClass:[NSString class]] || s.length == 0) return @"";
+    NSRange nl = [s rangeOfCharacterFromSet:[NSCharacterSet newlineCharacterSet]];
+    NSString *t = (nl.location != NSNotFound) ? [s substringToIndex:nl.location] : s;
+    t = [t stringByReplacingOccurrencesOfString:@"\t" withString:@" "];
+    NSRange dbl = [t rangeOfString:@"  "];
+    NSInteger guard = 0;
+    while (dbl.location != NSNotFound && guard++ < 16) {
+        t = [t stringByReplacingOccurrencesOfString:@"  " withString:@" "];
+        dbl = [t rangeOfString:@"  "];
+    }
+    t = [t stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    // description 形如 "<SBDisplayLayoutState: 0x…; elements: …> { … }" ⇒ 去掉类名与地址前的噪声
+    if ([t hasPrefix:@"<"]) {
+        NSRange c = [t rangeOfString:@": "];
+        if (c.location != NSNotFound && c.location + 2 < t.length) t = [t substringFromIndex:c.location + 2];
+    }
+    NSRange brace = [t rangeOfString:@"{"];
+    if (brace.location != NSNotFound && brace.location > 0) t = [t substringToIndex:brace.location];
+    if ([t hasSuffix:@">"]) t = [t substringToIndex:t.length - 1];
+    t = [t stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (t.length > 48) t = [t substringToIndex:48];
+    return t;
+}
+
 NSString *SLFrontLayoutSummary(void) {
     NSArray<NSString *> *ids = SLDisplayLayoutElementIdentifiers();
     if (!ids) return nil;
@@ -706,9 +758,14 @@ NSString *SLFrontLayoutSummary(void) {
     if (ids.count == 0) return [src stringByAppendingString:@":<空>"];
     NSMutableArray<NSString *> *brief = [NSMutableArray array];
     for (NSString *ident in ids) {
-        NSString *s = ident;
-        NSRange colon = [s rangeOfString:@":"];
-        if (colon.location != NSNotFound && colon.location + 1 < s.length) s = [s substringFromIndex:colon.location + 1];
+        BOOL descLike = ([ident rangeOfCharacterFromSet:[NSCharacterSet newlineCharacterSet]].location != NSNotFound ||
+                         [ident hasPrefix:@"<"] || ident.length > 80);
+        NSString *s = descLike ? SLDisplayLayoutShortText(ident) : ident;
+        if (!descLike) {
+            NSRange colon = [s rangeOfString:@":"];
+            if (colon.location != NSNotFound && colon.location + 1 < s.length) s = [s substringFromIndex:colon.location + 1];
+            s = [s stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+        }
         if (s.length > 48) s = [s substringToIndex:48];
         [brief addObject:s];
     }

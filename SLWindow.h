@@ -24,6 +24,10 @@
 + (void)openFullscreenAppAsSmallWindow:(NSString *)bundleId;
 /// v0.1.60：dockedTopRight=YES ⇒ 松手于右上角占位框时直接悬挂右上角（跳过浮卡 + 提示常驻）
 + (void)openFullscreenAppAsSmallWindow:(NSString *)bundleId dockedTopRight:(BOOL)dockTopRight;
+/// v0.1.73：从系统卡片矩形 startRect 开始弹簧缩小到右上角悬挂（零矩形 ⇒ 直接落位，原行为）
++ (void)openFullscreenAppAsSmallWindow:(NSString *)bundleId dockedTopRight:(BOOL)dockTopRight fromCardRect:(CGRect)startRect;
+/// v0.1.73：设置页改「卡片圆角」后立即刷新已打开窗口
++ (void)refreshCardCornerRadius;
 /// v0.1.60：系统原生上滑悬停时的右上角占位提示框（纯视觉、全穿透，不截系统手势）
 + (void)showTopRightDockHint:(BOOL)show hot:(BOOL)hot;
 /// v0.1.60：手指是否进入右上角占位提示框投放区（外扩 24pt）

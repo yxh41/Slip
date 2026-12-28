@@ -1,5 +1,6 @@
 #import "SLAppSettings.h"
 #import "SLConfig.h"
+#import "SLWindow.h"
 
 #pragma mark - 公共
 
@@ -250,7 +251,7 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
         return @"默认形态为居中浮卡时，首帧就绪 0.45s 后自动吸右下角（自动吸附关闭则停留浮卡）。";
     }
     if (section == SLSettingsSectionScale) {
-        return @"拖卡片右下角的把手可等比缩放（60%~135%），松手记住；浮卡与挂靠尺寸按同一比例变化。";
+        return @"卡片圆角 0°~60°（默认 24°，最大 60°），改动立即作用到已打开的小窗；卡片大小也可拖右下角圆弧等比缩放（60%~135%），松手记住。";
     }
     if (section == SLSettingsSectionGestures) {
         return @"改动立即生效；「把手上/下滑快滑」控制把手上滑关闭小窗、下滑交还全屏；双击把手关闭不受影响。";
@@ -262,7 +263,7 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
     switch (section) {
         case SLSettingsSectionTarget: return 1;
         case SLSettingsSectionOpenMode: return 1;
-        case SLSettingsSectionScale: return 2;
+        case SLSettingsSectionScale: return 3;
         case SLSettingsSectionGestures: return 3;
         case SLSettingsSectionFavorites: return 1;
         case SLSettingsSectionReset: return 1;
@@ -272,6 +273,20 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     if (indexPath.section == SLSettingsSectionScale && indexPath.row == 1) {
+        static NSString *radiusId = @"SLRadiusCell";
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:radiusId];
+        if (!cell) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:radiusId];
+        }
+        cell.textLabel.text = @"卡片圆角";
+        cell.detailTextLabel.text = [NSString stringWithFormat:@"%.0f°（0°~60°，最大 60°）", SLCardCornerRadius()];
+        cell.detailTextLabel.font = [UIFont systemFontOfSize:11.0];
+        cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
+
+    if (indexPath.section == SLSettingsSectionScale && indexPath.row == 2) {
         static NSString *cornerId = @"SLCornerResizeCell";
         UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cornerId];
         if (!cell) {
@@ -407,6 +422,42 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
     [self presentViewController:ac animated:YES completion:nil];
 }
 
+- (void)pickCardCornerRadius {
+    CGFloat cur = SLCardCornerRadius();
+    NSArray<NSArray *> *opts = @[
+        @[ @0, @"0°（直角）" ],
+        @[ @8, @"8°" ],
+        @[ @16, @"16°" ],
+        @[ @24, @"24°（默认）" ],
+        @[ @32, @"32°" ],
+        @[ @40, @"40°" ],
+        @[ @50, @"50°" ],
+        @[ @60, @"60°（最大）" ],
+    ];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"卡片圆角"
+                                                               message:@"0°~60°（最大 60°），立即作用到已打开的小窗"
+                                                        preferredStyle:UIAlertControllerStyleActionSheet];
+    for (NSArray *o in opts) {
+        CGFloat v = [o[0] doubleValue];
+        NSString *title = (fabs(v - cur) < 0.5) ? [@"✓ " stringByAppendingString:o[1]] : o[1];
+        UIAlertAction *act = [UIAlertAction actionWithTitle:title
+                                                      style:UIAlertActionStyleDefault
+                                                    handler:^(UIAlertAction *a) {
+            SLSetCardCornerRadius(v);
+            [SLWindow refreshCardCornerRadius];
+            SLLog(@"[settings] 卡片圆角 ⇒ %.0f°", v);
+            [self.tableView reloadData];
+        }];
+        [ac addAction:act];
+    }
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    if (ac.popoverPresentationController) {
+        ac.popoverPresentationController.sourceView = self.view;
+        ac.popoverPresentationController.sourceRect = self.view.bounds;
+    }
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
 - (void)pickOpenMode {
     NSString *cur = SLSettingString(@"openMode", @"float");
     NSArray<NSArray<NSString *> *> *opts = @[
@@ -441,7 +492,7 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
 
 - (void)confirmReset {
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"恢复默认设置？"
-                                                               message:@"将重置默认形态、卡片大小与手势开关；收藏与默认目标保留。"
+                                                               message:@"将重置默认形态、卡片大小、卡片圆角与手势开关；收藏与默认目标保留。"
                                                         preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:@"恢复" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
         SLResetSettings();
@@ -466,6 +517,7 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
             break;
         case SLSettingsSectionScale:
             if (indexPath.row == 0) [self pickCardScale];
+            else if (indexPath.row == 1) [self pickCardCornerRadius];
             break;
         case SLSettingsSectionFavorites: {
             SLFavController *vc = [[SLFavController alloc] initWithStyle:UITableViewStylePlain];
@@ -520,11 +572,11 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
     UIWindow *prev = _window.isKeyWindow ? nil : (scene.keyWindow ?: [UIApplication sharedApplication].keyWindow);
     _previousKeyWindow = (prev && prev != _window) ? prev : nil;
     [_window makeKeyAndVisible];
-    SLLog(@"[settings] 显示 目标=%@ openMode=%@ scale=%.0f%% corner=%d autoDock=%d stow=%d tap=%d 收藏=%lu",
+    SLLog(@"[settings] 显示 目标=%@ openMode=%@ scale=%.0f%% corner=%d autoDock=%d stow=%d tap=%d radius=%.0f° 收藏=%lu",
           SLTargetBundleId(), SLSettingString(@"openMode", @"float"), SLCardScale() * 100.0,
           SLSettingBool(@"cornerResize", YES), SLSettingBool(@"autoDock", YES),
           SLSettingBool(@"stowSwipe", YES), SLSettingBool(@"tapToggle", YES),
-          (unsigned long)SLFavorites().count);
+          SLCardCornerRadius(), (unsigned long)SLFavorites().count);
 }
 
 - (void)hide {

@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.72）
+# 轻窗 Slip（PoC · v0.1.73）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -27,7 +27,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
   每个窗口一条独立会话（scene / layer stack / generation 全隔离），两条 scene 同时在多场景保护名单里；
   同目标再触发 ⇒ 聚焦已有窗口（细条恢复 / 挂靠拉回浮卡），新目标 ⇒ 占空闲槽，两槽都占 ⇒ 关最早开的再开；
   各窗口独立拖动/挂靠/收纳/缩放/关闭；外部 `com.yxh41.slip.close` 关闭全部窗口。
-- 无 × 按钮：卡外把手（**v0.1.37 加粗加长 32×4.5 白线；v0.1.71 加长到 44×4.5；v0.1.72 间距 2→-4pt 几乎贴卡片**，无胶囊底；**智能选侧**：按卡片在屏幕里的位置决定放卡片顶部还是底部——卡片贴顶/偏上（下方空间更大）翻到底部，挂靠贴底/居中浮卡在顶部；拖动抓住时放大提亮、翻面时从卡片边缘探出）可拖动/点按切形态/双击关闭/**快速上滑关闭/快速下滑全屏**（v0.1.71）；
+- 无 × 按钮：卡外把手（**v0.1.37 加粗加长 32×4.5 白线；v0.1.71 加长到 44×4.5；v0.1.72 间距 2→-4pt 几乎贴卡片；v0.1.73 加长到 60×4.5、默认放卡片下方，只有卡片靠屏幕底部（底缝 <96pt）不好操作时才翻到卡片上方**，无胶囊底；拖动抓住时放大提亮、翻面时从卡片边缘探出）可拖动/点按切形态/双击关闭/**快速上滑关闭/快速下滑全屏**（v0.1.71）；
   单击延迟 0.30s、双击窗口 0.40s。收纳态右侧细条 8×96，点按恢复、上滑交还全屏。
   **v0.1.40：悬挂（挂靠四角）态不显示把手、不操作卡片内 App**（触摸不进 App），整张缩略卡点一下即恢复居中浮卡（可操作态）；
   **v0.1.45：悬挂态盖透明交互盾（参考 flyme `floatingDockInteractionShield`），`UITapGestureRecognizer` 直接挂在盾上**（盾 = 卡片 + 四周 10pt 手指容差；UIKit 原生命中即回浮卡，10pt 外仍穿透）。
@@ -88,6 +88,22 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.73**：把手上滑关闭/下滑全屏改 OPPO 小窗式跟手变形 + 把手加长默认在卡片下方 + 卡片圆角 0°~60° 可调 + 上滑悬挂过渡动画 + 修 v0.1.72 真机日志暴露的问题
+  - **用户反馈（v0.1.72 真机日志）**：① 再看看还有什么问题；② 上滑关闭跟下滑全屏改成跟 OPPO 小窗一样的动画；③ 把手横条再长一点、默认在浮窗下面，只有比较靠下不好操作的时候才在上面；④ 浮窗加可调圆角，最大 60°；⑤ 全屏 App 上滑触发悬挂时，悬挂过程加个动画。
+  - **日志分析（v0.1.72 真机日志 1690 行）与修复**：
+    - **去重日志脏 summary**：`去重 tick … 布局=coord: 0x…; elements: 0> {` 换行紧跟 `interfaceOrient 前台=<nil>` —— 布局元素 `description` 多行 ivar dump 被硬截 48 字带换行进日志；`SLConfig.m` 新增 `SLDisplayLayoutShortText()`（截首个换行、合并空白、去 `<类名: 地址; …>` 与 `{…}` 噪声再截 48 字），`SLFrontLayoutSummary()` 对 description 形态（含换行 / 以 `<` 开头 / 长度 >80）走它，`SLDisplayLayoutElementIdentifiers()` 兼收有 `allObjects` 的非 NSArray 集合。去重本身已生效（`布局=coord:com.apple.Preferences-default … 命中布局=1 armed=1` ⇒ `去重 同名 App 全屏重开 ⇒ 关闭小窗（保留全屏）`）。
+    - **悬挂门槛过松**：悬停确认时卡片 `{{49,33},{339,734}}`（宽 87% 整屏）/`{{55,55},{305,660}}`（78%）就 `接触=是` ⇒ 占位框在右上角、近整屏卡片天然相交，没拖到右上角也能松手悬挂（真松手悬挂时卡片宽 0.35~0.44 屏）。`SLWindow +cardRectTouchesTopRightDockHint:` 加门槛：卡片宽 > 整屏 60% 直接不判接触。
+    - **拖到右上角读不到卡片（高亮闪烁）**：`卡片未识别（读不到跟手卡片矩形 ⇒ 不判就绪）` 23 次、`占位框恢复普通提示` 14 次 —— `SLSlHomeSwipeCardView` 缓存校验要求手指在卡片 40pt 内（拖到右上角时手指在卡片下方）⇒ 缓存失效重扫；且 `SLSlCardRectOnScreen` 要求交集 ≥35% 整屏、卡片缩到 0.35~0.37 擦边。改：缓存校验只留 `SLSlCardRectOnScreen`（去掉手指 40pt 条件）、`SLSlCardRectOnScreen` 交集门槛 35%→28%、`SLSlCardShrunk` 收缩比 `SLHomeSwipeCardShrinkRatio` 0.96→0.92；高亮时读不到卡片改 0.30s 防抖（`sSlHomeSwipeHotLostAt`），超时才 `卡片持续未识别 ⇒ 占位框恢复普通提示（不高亮）`，读回即清零；`SLSlHomeSwipeCardDiagCount` 3→1。
+    - **关窗后把手脏日志**：`close … 动画=淡出` 后 0.25s 出现 `把手位置 ⇒ 卡片底部（贴顶/偏上自动翻转） 槽=0 上=-174 下=410` —— close `finish` 复位 `_card.transform` 后 center 仍在右上角，`syncChromeFrame` 当成一次翻面打印/播动画；改为只在窗口开着且未关闭、未隐藏时才打日志与播探出动画。
+  - **把手（SLWindow.m）**：`SLHandleLineWidth` 44→**60pt**；删 `SLHandleFlipMinY` / `SLHandleSideBias`，改 `SLHandleFlipBottomMargin = 96pt`：`handleGoesBelowForCardFrame:` 默认 `YES`（卡片下方），只有卡片底边距屏底 <96pt 且上方放得下才翻到卡片上方；日志 `把手位置 ⇒ 卡片下方（默认）` / `卡片上方（靠底自动翻转）`，开窗日志 `卡外把手 60x4.5 距卡片=-4pt 无胶囊底 默认在卡片下方（仅靠底不好操作时翻到上方）`。
+  - **卡片圆角 0°~60°（SLConfig.h / SLConfig.m / SLWindow.m / SLAppSettings.m）**：新增 `SLCardCornerRadius()` / `SLSetCardCornerRadius()`（设置键 `cornerRadius`，默认 24°，`SLCardCornerRadiusMin=0` / `SLCardCornerRadiusMax=60`，`"0"` 合法）；`SLCardView` 建卡与关窗复位都用它；`+[SLWindow refreshCardCornerRadius]` 改设置后立即刷新已开窗口；设置页「窗口大小」区新增第 2 行「卡片圆角」（ActionSheet：0°/8°/16°/24°（默认）/32°/40°/50°/60°（最大）），角落拉伸手柄开关移到第 3 行；开窗日志 `卡片圆角 24°（设置 cornerRadius，0~60 最大 60） 槽=…`，设置日志 `[settings] 卡片圆角 ⇒ 24°`。
+  - **OPPO 小窗式动画（SLWindow.m，参考 flyme `updateFloatingFullscreenSnapshotForProgress:` / `transitionFloatingWindowToFullscreen` / `closeFloatingWindowKeepingApplication:`）**：
+    - 新增私有辅助 `-sl_makeCardGhostAtFrame:cornerRadius:`（`sceneContainer` 快照包进可调圆角 wrapper、黑底裁切）、`-sl_swipeMorphBeginIfNeeded:velocity:` / `-sl_swipeMorphUpdate:` / `-sl_swipeMorphApplyProgress:` / `-sl_swipeMorphFinish:velocity:cancelled:`、`-sl_waitFullscreenHandoffBundle:ghost:finish:attempts:`；`SLCloseStyle` 语义更新（`FlyUp` = 上滑收拢、`Expand` = 展开全屏）。
+    - 跟手变形：抓把手竖滑（|t.y|≥30、以竖直为主、|v.y|≥260）进入 morph：上滑 = 卡片跟手上移 58pt·p + 缩到 1-0.18p + 淡出 88%，把手/圆弧同步隐去；下滑 = 卡片四边线性插值到整屏、圆角 `base×(1-p)` 归零、黑垫（`_morphBackdrop`）同步淡入；日志 `把手跟手上滑缩小（松手关闭） 起始卡片=…` / `把手跟手下滑展开（松手全屏） 起始卡片=…`。
+    - 松手判定（`p≥30%` 或同向 |v.y|≥300）：上滑 ⇒ `把手跟手上滑 ⇒ 松手关闭小窗 …` + `SLCloseStyleFlyUp`（ghost 0.26s ease-out 上移 46pt、缩 0.84、淡出，不交还全屏）；下滑 ⇒ `把手跟手下滑 ⇒ 松手展开全屏 …` + `SLCloseStyleExpand`（先交还全屏 `交还全屏 …（展开动画前置）`，ghost 0.32s ease-out 展开到整屏 + `cornerRadius` CA 动画归零 + 黑垫到 1，完成后 `sl_waitFullscreenHandoffBundle:` 轮询真实全屏 App 接管（最多 10×0.03s），接管后 0.12s 淡出 ghost/黑垫再清窗）；未达阈值/取消 ⇒ 0.30s spring 弹回起始 frame/圆角/alpha（日志 `把手跟手未达阈值 ⇒ 弹回浮卡 …`）；未触发 morph 时仍走原快速阈值分支兜底（`把手快速上滑 ⇒ 收拢淡出关闭小窗 …（卡片上移缩小+淡出 0.26s）` / `把手快速下滑 ⇒ 展开全屏动画 …（卡片等比放大至全屏+圆角归零 0.32s）`）。
+    - `close` 日志 `动画=%@`：`上滑收拢` / `展开全屏` / `淡出`。
+  - **悬挂过渡动画（SLWindow / Tweak.xm）**：新增 `+openFullscreenAppAsSmallWindow:dockedTopRight:fromCardRect:`（原两参重载转调 `CGRectZero`）；Tweak 松手时把当前系统卡片矩形 `endCard` 传入；`openWithBundleId:` 在该矩形（≥60×60）起手摆卡（同尺寸 + 圆角近似），0.42s spring（damping 0.82 / velocity 0.15）缩到右上角悬挂位，日志 `悬挂过渡动画 起始卡片(…) ⇒ 右上角(…) 弹簧缩小 0.42s 槽=…` / `悬挂过渡动画 完成 …`；`收成小窗` 日志改 `… ⇒ 直接右上挂靠（带悬挂过渡动画）`；其它开窗路径保留原 0.88→1.0 入场。
+  - 判据升至 v0.1.73（新增第 28 项）。
 - **v0.1.72**：上滑停驻改「系统卡片出现才出占位框、卡片触及才高亮」+ 去重改 SBSceneManagerCoordinator 布局判据 + 圆弧随浮窗缩放 + 把手再贴近 + 把手快滑上飞/展开动画
   - **用户反馈（v0.1.71 真机日志 17:50~17:51，目标 `com.tulip.bold`）**：① 上滑悬挂还是太容易触发——要系统真把当前 App 缩成卡片并停留才出占位框，卡片触及占位框才提示「松手悬挂」；② 浮窗跟全屏同名 App 仍并存（日志 `去重 tick … 布局=<nil> 前台=com.tulip.bold 命中布局=0 armed=0`，布局取不到一直没 arm）；③ 圆弧在缩小浮窗时要相应变小；④ 把手横条再近一些；⑤ 把手上滑关闭 / 下滑全屏加流行过渡动画。
   - **上滑停驻改卡片判据（Tweak.xm）**：v0.1.71「停稳 0.26s 即出占位框并直接高亮、松手即悬挂」撤销，恢复 v0.1.68 卡片识别（`SLSlNameContainsAny` / `SLSlLayerPointToRoot` / `SLSlPresentationRectInWindow` / `SLSlCardRectOnScreen` / `SLSlCardScore` / `SLSlScanForSwipeCard` / `SLSlHomeSwipeCardView` / `SLSlHomeSwipeCardRect` / `SLSlHomeSwipeHotAtPoint` 及缓存变量），并收紧：
@@ -958,6 +974,15 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
       松手 `[window] 拖入悬挂提示 ⇒ 悬挂右上角 槽=0` + `形态 右上挂靠 可视=72x156 …`，提示消失（`右上角悬挂提示 隐藏（右上挂靠）`）。
     - 普通快速上滑（0.25s 内位移 ≥8pt）仍正常回主屏；已开着 Slip 小窗时底部中段不拦截；锁屏态不触发。
 
+28. **v0.1.73 逐项验收**：
+    - **日志干净**：`去重 tick 槽=… 目标=… 布局=… 前台=…` 整条为单行，`布局=coord:com.apple.…-default`（不再出现 `elements: 0> {` 这种多行 ivar dump 换行）。
+    - **悬挂门槛**：全屏 App 上滑悬停但卡片还很大（宽 > 整屏 60%）时，即便悬停确认也不会 `接触=是`；要等卡片缩到 60% 以内并拖到右上角占位框才 `接触=是` + `高亮提示「松手悬挂」`；拖到右上角全程不再反复 `卡片未识别 … ⇒ 不判就绪` / 占位框高亮闪烁；松手 ⇒ `上滑停驻 收成小窗 …（松手于右上角占位框 ⇒ 直接右上挂靠（带悬挂过渡动画））`。
+    - **悬挂过渡动画**：上滑停驻松手悬挂 ⇒ 日志 `[window] 悬挂过渡动画 起始卡片(…) ⇒ 右上角(…) 弹簧缩小 0.42s 槽=…` → `[window] 悬挂过渡动画 完成 卡片(…) ⇒ 右上角(…) 槽=…`，肉眼可见小窗从系统卡片矩形弹簧缩到右上角悬挂位（不再直接 0.88 缩放出现）。
+    - **把手**：开窗日志 `卡外把手 60x4.5 距卡片=-4pt 无胶囊底 默认在卡片下方（仅靠底不好操作时翻到上方）`；浮卡居中/偏上 ⇒ `把手位置 ⇒ 卡片下方（默认）`，白线明显更长；把卡片拖到屏幕最底部（底缝 <96pt）⇒ `把手位置 ⇒ 卡片上方（靠底自动翻转）`；关窗后不再出现紧跟 `close … 动画=淡出` 的 `把手位置 ⇒ …` 脏日志。
+    - **卡片圆角**：设置页「窗口大小」区出现「卡片圆角」（显示 `24°（0°~60°，最大 60°）`），点开选 0° / 8° / 16° / 24°（默认）/ 32° / 40° / 50° / 60°（最大）⇒ 日志 `[settings] 卡片圆角 ⇒ 24°`，已开的浮窗/挂靠窗圆角立即变化（无需重开）；重开小窗日志 `卡片圆角 24°（设置 cornerRadius，0~60 最大 60） 槽=…`；选 0° 为直角、60° 最圆。
+    - **OPPO 小窗式上滑关闭**：抓把手向上快拖 ⇒ 卡片跟手上移缩小淡出（日志 `把手跟手上滑缩小（松手关闭） 起始卡片=…`），松手达阈值（≥30% 或 |v.y|≥300）⇒ `把手跟手上滑 ⇒ 松手关闭小窗 <bundle> 进度=…%` + `close 槽=… 动画=上滑收拢`，卡片向上收拢淡出关闭、不交还全屏；拖到一半松手/反向 ⇒ `把手跟手未达阈值 ⇒ 弹回浮卡 …`，卡片弹簧回原位。
+    - **OPPO 小窗式下滑全屏**：抓把手向下快拖 ⇒ 卡片四边跟手放大到整屏、圆角同步归零、黑底淡入（日志 `把手跟手下滑展开（松手全屏） 起始卡片=…`），松手达阈值 ⇒ `把手跟手下滑 ⇒ 松手展开全屏 <bundle> 进度=…%` + `交还全屏 <bundle>（展开动画前置）` + `close 槽=… 动画=展开全屏`，快照铺满全屏后平滑交还真实全屏 App（不再有黑闪/露桌面）；双击/通知/去重关窗仍 `动画=淡出`。
+    - **把手快滑兜底**：极快一甩（未进跟手 morph）仍命中 `把手快速上滑 ⇒ 收拢淡出关闭小窗 …（卡片上移缩小+淡出 0.26s）` / `把手快速下滑 ⇒ 展开全屏动画 …（卡片等比放大至全屏+圆角归零 0.32s）`。
 27. **v0.1.72 逐项验收**：
     - **上滑停驻改卡片判据**：全屏普通 App 底部中段（30%~70%、底 100pt）起手，系统原生上滑 ≥80pt 并停住；
       日志应先出现 `上滑停驻 达阈值`；若只停稳但还没缩成卡片 ⇒ `停稳但尚未成卡片（卡片=…/未识别）⇒ 暂不显示占位框`，此时**不出现**占位框；

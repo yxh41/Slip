@@ -27,8 +27,8 @@ static BOOL SLWindowStateIsTopDocked(SLWindowState st) {
 /// v0.1.72：关窗退场动画风格（把手快滑用；普通关闭仍为淡出）。
 typedef NS_ENUM(NSInteger, SLCloseStyle) {
     SLCloseStyleFade = 0,   // 普通关闭：0.22s 缩小淡出（原行为）
-    SLCloseStyleFlyUp,      // 把手快速上滑关闭：卡片快照上飞 + 缩小旋转 + 淡出
-    SLCloseStyleExpand,     // 把手快速下滑全屏：卡片快照弹簧展开铺满全屏并淡出，系统全屏 App 同时展开
+    SLCloseStyleFlyUp,      // v0.1.73：把手上滑关闭（OPPO 小窗式）——卡片跟手上移缩小淡出
+    SLCloseStyleExpand,     // v0.1.73：把手下滑全屏（OPPO 小窗式）——卡片等比放大到整屏、圆角归零、交还系统全屏
 };
 
 // v0.1.26：回归卡外悬浮胶囊。
@@ -41,14 +41,14 @@ typedef NS_ENUM(NSInteger, SLCloseStyle) {
 // 并改为「智能选侧」：比较卡片上方/下方可用空间，卡片偏上就翻到卡片底部（朝屏幕中心），居中浮卡默认顶部。
 // v0.1.71：再靠近、再拉长——间距 6→2pt，白线 32→44×4.5，容器同步加宽 64→76（命中 108x56）。
 // v0.1.72：再贴近卡片——间距 2→-4pt（白线视觉距卡片约 6pt，几乎贴在卡片边缘）。
+// v0.1.73：白线 44→60pt 更长；把手默认放卡片下方，只有卡片靠屏幕底部不好操作时才翻到上方。
 static const CGFloat SLHandleWidth = 76.0;
 static const CGFloat SLHandleHeight = 24.0;
 static const CGFloat SLHandleGap = -4.0;
-static const CGFloat SLHandleHitPad = 16.0;   // v0.1.63：12→16，把手命中区 96x56，恢复浮窗后更好抓
-static const CGFloat SLHandleLineWidth = 44.0;
+static const CGFloat SLHandleHitPad = 16.0;   // v0.1.63：12→16，把手命中区 108x56
+static const CGFloat SLHandleLineWidth = 60.0;
 static const CGFloat SLHandleLineHeight = 4.5;
-static const CGFloat SLHandleFlipMinY = 60.0;   // 卡片顶 <= 60pt（靠近刘海/状态栏）视为贴顶 ⇒ 把手翻到卡片底部
-static const CGFloat SLHandleSideBias = 24.0;   // v0.1.37：下方空间比上方多出 24pt 以上才翻到底部（居中附近不抖）
+static const CGFloat SLHandleFlipBottomMargin = 96.0;   // v0.1.73：卡片底边距屏底 <96pt（靠下不好操作）⇒ 翻到卡片上方
 // v0.1.37：角落拉伸手柄 ⇒ 移到卡片外侧、左右两个底角都有、L 形改圆弧（90° 圆弧包住卡片角）
 // v0.1.34：弧线加粗更圆润（粗 2.5→3.5、半径 18→20），挂靠态不显示手柄，出现/按压缩放弹性（Q 弹）
 // v0.1.38：再粗再圆润（粗 3.5→5.0、半径 20→24）；浮卡自由移动接近屏幕左右边缘一定距离时只显示远离边缘那一枚。
@@ -98,6 +98,14 @@ static NSInteger sSLActiveSlot = -1;
 - (void)sl_armGripsIdleTimer;
 - (void)sl_gripsIdleTick;
 - (void)sl_fadeOutGrips;
+// v0.1.73：OPPO 小窗式动画（快照包装、如图手滑跟手变形、展开交还轮询）
+- (UIView *)sl_makeCardGhostAtFrame:(CGRect)frame cornerRadius:(CGFloat)radius;
+- (void)sl_swipeMorphBeginIfNeeded:(CGPoint)t velocity:(CGPoint)v;
+- (void)sl_swipeMorphUpdate:(CGPoint)t;
+- (void)sl_swipeMorphApplyProgress:(CGFloat)p;
+- (void)sl_swipeMorphFinish:(CGPoint)t velocity:(CGPoint)v cancelled:(BOOL)cancelled;
+- (void)sl_waitFullscreenHandoffBundle:(NSString *)bundle ghost:(UIView *)ghost
+                                finish:(void (^)(BOOL finished))finish attempts:(NSInteger)attempts;
 @end
 
 #pragma mark - 卡片（整屏画布等比缩放呈现面）
@@ -123,7 +131,7 @@ static NSInteger sSLActiveSlot = -1;
     self = [super initWithFrame:frame];
     if (self) {
         self.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.98];
-        self.layer.cornerRadius = 24.0;
+        self.layer.cornerRadius = SLCardCornerRadius();   // v0.1.73：0~60 可调（默认 24）
         self.layer.cornerCurve = kCACornerCurveContinuous;
         self.layer.borderWidth = 0.5;
         self.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.22].CGColor;
@@ -780,6 +788,15 @@ static void SLEnsureTopRightHintWindow(void) {
     BOOL _gripsIdleTimerArmed;
     NSTimeInterval _gripsLastActivity;
     CGFloat _gripScaleLogged;   // v0.1.72：上次打印的圆弧缩放比例（变化 ≥4% 才打日志）
+    // v0.1.73：把手竖向快滑跟手变形（1=上滑收拢关闭 / 2=下滑展开全屏）与展开黑垫
+    NSInteger _swipeMorphMode;
+    CGFloat _swipeMorphProgress;
+    CGFloat _swipeTriggerY;
+    CGRect _swipeMorphBaseFrame;
+    CGFloat _swipeMorphBaseRadius;
+    UIView *_morphBackdrop;
+    // v0.1.73：上滑停驻松手于右上角占位框 ⇒ 开窗时从系统卡片矩形弹簧缩到悬挂位
+    CGRect _dockAnimStartRect;
 }
 
 /// v0.1.51：悬挂卡点按屏蔽期开关。animateCardToFrame: 会在 Began 当帧同步把 _state 切回 Float
@@ -895,13 +912,17 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     return sSLTopRightHintView.frame;
 }
 
-/// v0.1.67：上滑后缩小跟手的系统 App 卡片碰到右上角占位框 ⇒ 就绪（提示高亮「松手悬挂」）。
-/// 卡片（系统主屏手势缩小的当前 App 卡片）与占位框有重叠即算接触，外扩 8pt 作为手感容差；
-/// 卡片移开（与占位框不再重叠）就绪态立即解除，不松手即可取消。
+/// v0.1.67 / v0.1.73：上滑后缩小跟手的系统 App 卡片碰到右上角占位框 ⇒ 就绪（提示高亮「松手悬挂」）。
+/// 🔴 v0.1.72 仅看矩形相交：悬停确认时卡片还是 78% 整屏（49,33;339x734），天然与右上角提示框相交 ⇒
+///    刚出占位框就立刻高亮「松手悬挂」，没拖到右上角也能松手悬挂。v0.1.73 增加缩小门槛：
+///    卡片宽度已缩到 ≤ 整屏 60%（拖向右上角/上滑到一定高度后系统卡片明显变小）且与占位框（外扩 8pt）相交。
 + (BOOL)cardRectTouchesTopRightDockHint:(CGRect)cardRect {
     if (CGRectIsEmpty(cardRect) || CGRectIsNull(cardRect)) return NO;
     CGRect hint = [self topRightDockHintFrameInScreen];
     if (CGRectIsEmpty(hint) || CGRectIsNull(hint)) return NO;
+    CGSize screen = [UIScreen mainScreen].bounds.size;
+    if (screen.width < 1.0) return NO;
+    if (CGRectGetWidth(cardRect) > screen.width * 0.60) return NO;
     return CGRectIntersectsRect(cardRect, CGRectInset(hint, -8.0, -8.0));
 }
 
@@ -914,6 +935,10 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
 }
 
 + (void)openFullscreenAppAsSmallWindow:(NSString *)bundleId dockedTopRight:(BOOL)dockTopRight {
+    [self openFullscreenAppAsSmallWindow:bundleId dockedTopRight:dockTopRight fromCardRect:CGRectZero];
+}
+
++ (void)openFullscreenAppAsSmallWindow:(NSString *)bundleId dockedTopRight:(BOOL)dockTopRight fromCardRect:(CGRect)startRect {
     if (bundleId.length == 0) return;
     SLWindow *target = nil;
     NSInteger slot = 0;
@@ -933,10 +958,21 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     }
     target->_dockHintWanted = YES;
     target->_dockHintDockTopRight = dockTopRight;
+    target->_dockAnimStartRect = (dockTopRight && !CGRectIsEmpty(startRect) && !CGRectIsNull(startRect))
+        ? startRect : CGRectZero;
     SLLog(@"[window] 上滑停驻 收成小窗 槽=%ld 目标=%@（%@）",
           (long)slot, bundleId,
-          dockTopRight ? @"松手于右上角占位框 ⇒ 直接右上挂靠" : @"强制居中浮卡 + 右上角悬挂提示 + 关闭自动吸附");
+          dockTopRight ? @"松手于右上角占位框 ⇒ 直接右上挂靠（带悬挂过渡动画）" : @"强制居中浮卡 + 右上角悬挂提示 + 关闭自动吸附");
     [target openWithBundleId:bundleId];
+    target->_dockAnimStartRect = CGRectZero;
+}
+
++ (void)refreshCardCornerRadius {
+    for (NSInteger i = 0; i < SLMaxWindows; i++) {
+        SLWindow *w = [self windowForSlot:i];
+        if (!w->_open || w->_closing) continue;
+        w->_card.layer.cornerRadius = SLCardCornerRadius();
+    }
 }
 
 + (instancetype)shared {
@@ -1250,21 +1286,15 @@ static NSTimer *sSLDedupeTimer = nil;
     return CGRectMake(c.x - v.width / 2.0, c.y - v.height / 2.0, v.width, v.height);
 }
 
-/// v0.1.37：智能选侧——按卡片在屏幕里的位置决定把手放卡片顶部还是底部：
-/// ① 卡片顶进入刘海/状态栏区（<=60pt）或上方放不下 ⇒ 底部；
-/// ② 卡片贴底（挂靠右下/左下）或下方放不下 ⇒ 顶部；
-/// ③ 两侧都放得下 ⇒ 放到空间更大的一侧（朝屏幕中心）：卡片偏上（下方比上方多 24pt 以上）翻到底部，
-///    居中浮卡默认顶部（浮卡居中时上下对称，24pt 偏置避免中线抖动）。
+/// v0.1.73：把手默认放卡片下方（不再上下比较选空间大的一侧）。
+/// 只有卡片靠屏幕底部、下方空间不足 SLHandleFlipBottomMargin(96pt) 不好操作时才翻到卡片上方；
+/// 上方也放不下（卡片顶贴刘海/状态栏）时仍保底放下方（handleHostFrame 会夹回屏内）。
 - (BOOL)handleGoesBelowForCardFrame:(CGRect)cf {
     CGFloat top = CGRectGetMinY(cf);
     CGFloat bottom = self.bounds.size.height - CGRectGetMaxY(cf);
     CGFloat need = SLHandleHeight + SLHandleGap;
-    if (top <= SLHandleFlipMinY) return YES;
-    BOOL canTop = top >= need;
-    BOOL canBottom = bottom >= need;
-    if (!canBottom) return NO;
-    if (!canTop) return YES;
-    return (bottom - top) > SLHandleSideBias;
+    if (bottom >= SLHandleFlipBottomMargin) return YES;
+    return top < need;
 }
 
 - (CGRect)handleHostFrameForCardFrame:(CGRect)cf {
@@ -1480,12 +1510,17 @@ static NSTimer *sSLDedupeTimer = nil;
         _chrome.frame = [self handleHostFrameForCardFrame:cf];
         if (below != _handleAtBottom) {
             _handleAtBottom = below;
-            CGFloat top = CGRectGetMinY(cf);
-            CGFloat bottom = self.bounds.size.height - CGRectGetMaxY(cf);
-            SLLog(@"[window] 把手位置 ⇒ %@ 槽=%ld 上=%.0f 下=%.0f", below ? @"卡片底部（贴顶/偏上自动翻转）" : @"卡片上方",
-                  (long)_slot, top, bottom);
-            // v0.1.37：翻面时从卡片边缘"探出来"（位移+压扁回弹+淡入）
-            if (_open && !_closing) [_chrome playRevealFromSide:below];
+            // v0.1.73：窗口关闭/隐藏后的复位 sync（close finish 里 _card.transform 还原后 center 仍在角落）
+            // 不再当成一次真正的翻面打「把手位置 上=-174」噪声日志
+            if (_open && !_closing && !self.hidden) {
+                CGFloat top = CGRectGetMinY(cf);
+                CGFloat bottom = self.bounds.size.height - CGRectGetMaxY(cf);
+                SLLog(@"[window] 把手位置 ⇒ %@ 槽=%ld 上=%.0f 下=%.0f",
+                      below ? @"卡片下方（默认）" : @"卡片上方（靠底自动翻转）",
+                      (long)_slot, top, bottom);
+                // v0.1.37：翻面时从卡片边缘"探出来"（位移+压扁回弹+淡入）
+                [_chrome playRevealFromSide:below];
+            }
         }
     }
     // v0.1.34：角落手柄显隐统一在这里管——挂靠/收纳隐藏，回到浮卡时重新出现并 Q 弹一下
@@ -1880,6 +1915,8 @@ static NSTimer *sSLDedupeTimer = nil;
     // v0.1.55：上滑停驻进入（hintOpen）⇒ 强制居中浮卡起步 + 关闭自动吸附 + 常驻右上角悬挂提示。
     BOOL hintOpen = _dockHintWanted;
     BOOL hintDockTopRight = _dockHintDockTopRight;
+    CGRect dockStartRect = _dockAnimStartRect;
+    _dockAnimStartRect = CGRectZero;
     _dockHintWanted = NO;
     _dockHintDockTopRight = NO;
     NSString *openMode = SLSettingString(@"openMode", @"float");
@@ -1912,6 +1949,13 @@ static NSTimer *sSLDedupeTimer = nil;
     _gripsIdleHidden = NO;
     _gripsIdleTimerArmed = NO;
     _gripScaleLogged = 0.0;
+    _swipeMorphMode = 0;
+    _swipeMorphProgress = 0.0;
+    _swipeTriggerY = 0.0;
+    _card.layer.cornerRadius = SLCardCornerRadius();
+    _card.alpha = 1.0;
+    _chrome.alpha = 1.0;
+    if (_morphBackdrop) { _morphBackdrop.hidden = YES; _morphBackdrop.alpha = 0.0; }
     _cornerGripR.alpha = 1.0;
     _cornerGripL.alpha = 1.0;
     _cornerGripR.transform = CGAffineTransformIdentity;
@@ -1947,19 +1991,54 @@ static NSTimer *sSLDedupeTimer = nil;
     [self activateWindowSlot];
     self.alpha = 0.0;
     CGFloat openScale = _card.bounds.size.width > 0 ? f.size.width / _card.bounds.size.width : 1.0;
-    _card.center = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f));
-    _card.transform = CGAffineTransformMakeScale(openScale * 0.88, openScale * 0.88);
     _handleAtBottom = NO;   // v0.1.37：重置把手侧，首次 sync 会按卡片位置智能选侧并打日志/播"探出"动画
-    [self syncChromeFrame];
-    [_chrome playRevealFromSide:_handleAtBottom];
-    [UIView animateWithDuration:0.28 delay:0
-         usingSpringWithDamping:0.82 initialSpringVelocity:0
-                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
-                     animations:^{
+    BOOL dockMorph = (hintOpen && hintDockTopRight && startState == SLWindowStateDockedTopRight &&
+                      !CGRectIsEmpty(dockStartRect) && !CGRectIsNull(dockStartRect) &&
+                      dockStartRect.size.width >= 60.0 && dockStartRect.size.height >= 60.0);
+    if (dockMorph) {
+        // v0.1.73：上滑停驻松手悬挂过程动画——从系统卡片松手时的矩形开始，
+        // 0.42s 弹簧缩小 + 圆角收敛到右上角悬挂位（而不是直接 0.88 缩放入场落位）
+        CGFloat startScale = _card.bounds.size.width > 0 ? dockStartRect.size.width / _card.bounds.size.width : openScale;
+        if (startScale < 0.05) startScale = openScale;
+        _card.center = CGPointMake(CGRectGetMidX(dockStartRect), CGRectGetMidY(dockStartRect));
+        _card.transform = CGAffineTransformMakeScale(startScale, startScale);
+        _card.layer.cornerRadius = MIN(SLCardCornerRadius(), 14.0) / MAX(0.05, startScale);
         self.alpha = 1.0;
-        _card.transform = CGAffineTransformMakeScale(openScale, openScale);
         [self syncChromeFrame];
-    } completion:nil];
+        [UIView animateWithDuration:0.42 delay:0
+             usingSpringWithDamping:0.82 initialSpringVelocity:0.15
+                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                         animations:^{
+            _card.center = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f));
+            _card.transform = CGAffineTransformMakeScale(openScale, openScale);
+            _card.layer.cornerRadius = SLCardCornerRadius();
+            [self syncChromeFrame];
+        } completion:^(BOOL finished) {
+            (void)finished;
+            [self syncChromeFrame];
+            SLLog(@"[window] 悬挂过渡动画 完成 卡片(%.0f,%.0f;%.0fx%.0f) ⇒ 右上角(%.0f,%.0f;%.0fx%.0f) 槽=%ld",
+                  CGRectGetMinX(dockStartRect), CGRectGetMinY(dockStartRect),
+                  dockStartRect.size.width, dockStartRect.size.height,
+                  CGRectGetMinX(f), CGRectGetMinY(f), f.size.width, f.size.height, (long)_slot);
+        }];
+        SLLog(@"[window] 悬挂过渡动画 起始卡片(%.0f,%.0f;%.0fx%.0f) ⇒ 右上角(%.0f,%.0f;%.0fx%.0f) 弹簧缩小 0.42s 槽=%ld",
+              CGRectGetMinX(dockStartRect), CGRectGetMinY(dockStartRect),
+              dockStartRect.size.width, dockStartRect.size.height,
+              CGRectGetMinX(f), CGRectGetMinY(f), f.size.width, f.size.height, (long)_slot);
+    } else {
+        _card.center = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f));
+        _card.transform = CGAffineTransformMakeScale(openScale * 0.88, openScale * 0.88);
+        [self syncChromeFrame];
+        [_chrome playRevealFromSide:_handleAtBottom];
+        [UIView animateWithDuration:0.28 delay:0
+             usingSpringWithDamping:0.82 initialSpringVelocity:0
+                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                         animations:^{
+            self.alpha = 1.0;
+            _card.transform = CGAffineTransformMakeScale(openScale, openScale);
+            [self syncChromeFrame];
+        } completion:nil];
+    }
 
     // v0.1.5：自动吸附不再从 open 起算 0.45s（冷启动首批 layer 要约 4s，旧版会把黑卡先吸到右下角）。
     // 改为首个内容帧发布后，再展示 0.45s 浮卡并吸附右下角，见 scheduleAutoDockIfPending。
@@ -1972,7 +2051,8 @@ static NSTimer *sSLDedupeTimer = nil;
                         ? @" → 上滑停驻松手右上角占位框 ⇒ 直接右上挂靠"
                         : @" → 上滑停驻强制浮卡+右上角悬挂提示")] : openMode);
     SLLog(@"[window] 卡片缩放 %.0f%%（设置 cardScale 槽=%ld）", [self effectiveCardScale] * 100.0, (long)_slot);
-    SLLog(@"[window] 卡外把手 %.0fx%.0f 距卡片=%.0fpt 无胶囊底 智能选侧（贴顶/偏上翻到底部）", SLHandleLineWidth, SLHandleLineHeight, SLHandleGap);
+    SLLog(@"[window] 卡片圆角 %.0f°（设置 cornerRadius，0~60 最大 60） 槽=%ld", SLCardCornerRadius(), (long)_slot);
+    SLLog(@"[window] 卡外把手 %.0fx%.0f 距卡片=%.0fpt 无胶囊底 默认在卡片下方（仅靠底不好操作时翻到上方）", SLHandleLineWidth, SLHandleLineHeight, SLHandleGap);
     SLLog(@"[window] 卡外把手 拖动/点按/双击关闭/快速上滑关闭/快速下滑全屏");
     SLLog(@"[window] 角落拉伸手柄 左右下角各一 卡外圆弧 r=%.0f 线粗%.1f 间隙%.0f 命中%.0fx%.0f（仅浮卡显示，挂靠/收纳隐藏，拖角等比缩放 60%%~135%%，圆弧随浮窗缩放变小）",
           SLCornerGripRadius, SLCornerGripThick, SLCornerGripGap,
@@ -2015,10 +2095,11 @@ static NSTimer *sSLDedupeTimer = nil;
     [self closeHandingBack:handBack keepApplicationForeground:keep style:SLCloseStyleFade];
 }
 
-/// v0.1.72：带退场动画风格的关窗。
+/// v0.1.73：OPPO 小窗式退场动画（把手快滑/跟手变形收尾共用）。
 ///   SLCloseStyleFade   普通关闭：0.22s 缩小淡出（原行为）
-///   SLCloseStyleFlyUp  把手快速上滑：卡片快照向上飞出 + 缩小旋转 + 淡出（0.32s 缓入）
-///   SLCloseStyleExpand 把手快速下滑：卡片快照弹簧展开铺满全屏并淡出，同时系统全屏 App 在前台展开
+///   SLCloseStyleFlyUp  把手上滑关闭：卡片上移 46pt + 缩小到 0.84 + 淡出（0.26s ease-out，不再旋转上抛）
+///   SLCloseStyleExpand 把手下滑全屏：卡片快照等比放大到整屏 + 圆角归零 + 黑垫淡入；
+///                      等真实全屏 App 接管后快照/黑垫再淡出，形成无缝交还
 - (void)closeHandingBack:(BOOL)handBack keepApplicationForeground:(BOOL)keep style:(SLCloseStyle)style {
     if (!_open || _closing) return;
     _closing = YES;
@@ -2048,14 +2129,30 @@ static NSTimer *sSLDedupeTimer = nil;
     [_cornerGripR resetAnimation];
     [_cornerGripL resetAnimation];
     [_chrome setLifted:NO];
-    // v0.1.72：退场动画先拍卡片快照（会话关闭后真实卡片内容随时会被摘掉，快照保证动画全程有画面）
+    // v0.1.73：退场前拍当前视觉状态（含把手跟手变形后的尺寸/圆角/透明度）
     CGRect visFrame = [self visualCardFrame];
+    CGFloat visScale = hypot(_card.transform.a, _card.transform.c);
+    if (visScale < 0.01) visScale = 1.0;
+    CGFloat visualRadius = MAX(0.0, _card.layer.cornerRadius * visScale);
+    CGFloat ghostStartAlpha = _card.alpha > 0.05 ? _card.alpha : 1.0;
     UIView *ghost = nil;
     if (style != SLCloseStyleFade) {
-        ghost = [_card snapshotViewAfterScreenUpdates:NO];
+        ghost = [self sl_makeCardGhostAtFrame:visFrame cornerRadius:visualRadius];
         if (ghost) {
-            ghost.frame = visFrame;
+            ghost.alpha = (style == SLCloseStyleExpand) ? 1.0 : ghostStartAlpha;
             ghost.userInteractionEnabled = NO;
+            if (style == SLCloseStyleExpand) {
+                // 展开全屏用纯黑垫底（卡片等比放大铺满全屏后由真实 App 顶替，中间不露桌面）
+                if (!_morphBackdrop) {
+                    _morphBackdrop = [[UIView alloc] initWithFrame:self.bounds];
+                    _morphBackdrop.backgroundColor = [UIColor blackColor];
+                    _morphBackdrop.userInteractionEnabled = NO;
+                }
+                _morphBackdrop.frame = self.bounds;
+                _morphBackdrop.hidden = NO;
+                _morphBackdrop.alpha = (_swipeMorphMode == 2) ? _swipeMorphProgress : 0.0;
+                [self.rootViewController.view insertSubview:_morphBackdrop belowSubview:ghost];
+            }
             [self.rootViewController.view addSubview:ghost];
             _card.hidden = YES;
             _chrome.hidden = YES;
@@ -2068,13 +2165,13 @@ static NSTimer *sSLDedupeTimer = nil;
     NSString *closingBundle = [_bundleId copy];
     NSString *handBackBundle = handBack ? closingBundle : nil;
     SLLog(@"[window] close 槽=%ld 目标=%@ 动画=%@", (long)_slot, closingBundle ?: @"nil",
-          style == SLCloseStyleFlyUp ? @"上飞" : (style == SLCloseStyleExpand ? @"展开全屏" : @"淡出"));
+          style == SLCloseStyleFlyUp ? @"上滑收拢" : (style == SLCloseStyleExpand ? @"展开全屏" : @"淡出"));
     SLHostedRemoveBundleId(closingBundle);
     if (keep) [[SLSceneHost shared] closeSessionKeepingApplication:_session];
     else [[SLSceneHost shared] closeSession:_session];
     _session = nil;
     _bundleId = nil;
-    // v0.1.72：展开全屏动画先把该 App 交还系统全屏（快照在其上展开淡出，形成「卡片放大成全屏 App」过渡）
+    // v0.1.73：展开全屏先把该 App 交还系统全屏（快照在其上展开，真实 App 接管后再淡出快照）
     BOOL handedBackEarly = NO;
     if (style == SLCloseStyleExpand && handBackBundle.length > 0) {
         handedBackEarly = YES;
@@ -2086,9 +2183,16 @@ static NSTimer *sSLDedupeTimer = nil;
     void (^finish)(BOOL) = ^(BOOL finished) {
         (void)finished;
         if (ghost) [ghost removeFromSuperview];
+        if (self->_morphBackdrop) {
+            self->_morphBackdrop.hidden = YES;
+            self->_morphBackdrop.alpha = 0.0;
+        }
         if (!self->_closing) return;
         self->_open = NO;
         self->_closing = NO;
+        self->_swipeMorphMode = 0;
+        self->_swipeMorphProgress = 0.0;
+        self->_swipeTriggerY = 0.0;
         self.hidden = YES;
         UIWindow *prev = self->_previousKeyWindow;
         self->_previousKeyWindow = nil;
@@ -2107,8 +2211,11 @@ static NSTimer *sSLDedupeTimer = nil;
         }
         [SLWindow refreshWindowLevels];
         self->_card.transform = CGAffineTransformIdentity;
+        self->_card.alpha = 1.0;
+        self->_card.layer.cornerRadius = SLCardCornerRadius();
         self->_card.hidden = NO;
         self->_chrome.hidden = NO;
+        self->_chrome.alpha = 1.0;
         self->_cornerGripR.hidden = YES;
         self->_cornerGripL.hidden = YES;
         self->_stowBar.hidden = YES;
@@ -2138,53 +2245,56 @@ static NSTimer *sSLDedupeTimer = nil;
         [SLWindow relayoutDockedWindows];
     };
     if (style == SLCloseStyleFlyUp) {
-        if (ghost) {
-            CGFloat midX = CGRectGetMidX(visFrame);
-            [UIView animateWithDuration:0.32
-                                  delay:0
-                                options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseIn
-                             animations:^{
-                ghost.center = CGPointMake(midX - 8.0, -visFrame.size.height * 0.42);
-                ghost.transform = CGAffineTransformConcat(CGAffineTransformMakeScale(0.68, 0.68),
-                                                          CGAffineTransformMakeRotation(-0.10));
-                ghost.alpha = 0.0;
-            } completion:finish];
-        } else {
-            [UIView animateWithDuration:0.32
-                                  delay:0
-                                options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseIn
-                             animations:^{
-                _card.center = CGPointMake(CGRectGetMidX(visFrame) - 8.0, -visFrame.size.height * 0.42);
-                _card.transform = CGAffineTransformConcat(CGAffineTransformMakeScale(cur * 0.68, cur * 0.68),
-                                                          CGAffineTransformMakeRotation(-0.10));
-                self.alpha = 0.0;
-            } completion:finish];
-        }
+        // v0.1.73 OPPO 式收拢：卡片继续向上收、缩小并淡出（不再旋转上抛）
+        UIView *target = ghost ?: _card;
+        [UIView animateWithDuration:0.26
+                              delay:0
+                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut
+                         animations:^{
+            target.center = CGPointMake(CGRectGetMidX(visFrame), CGRectGetMidY(visFrame) - 46.0);
+            target.transform = CGAffineTransformScale(target.transform, 0.84, 0.84);
+            target.alpha = 0.0;
+        } completion:finish];
         return;
     }
     if (style == SLCloseStyleExpand) {
         if (ghost) {
-            [UIView animateWithDuration:0.34
+            // 圆角同步归零（layer 属性用显式 CA 动画保证与 0.32s ease-out 同步）
+            CABasicAnimation *rad = [CABasicAnimation animationWithKeyPath:@"cornerRadius"];
+            rad.fromValue = @(visualRadius);
+            rad.toValue = @(0.0);
+            rad.duration = 0.32;
+            rad.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+            [ghost.layer addAnimation:rad forKey:@"slExpandCorner"];
+            [UIView animateWithDuration:0.32
                                   delay:0
-                 usingSpringWithDamping:0.86
-                  initialSpringVelocity:0.65
-                                options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                                options:UIViewAnimationOptionBeginFromCurrentState |
+                                        UIViewAnimationOptionCurveEaseOut |
+                                        UIViewAnimationOptionAllowUserInteraction
                              animations:^{
                 ghost.frame = self.bounds;
-                ghost.alpha = 0.0;
-            } completion:finish];
+                ghost.layer.cornerRadius = 0.0;
+                if (self->_morphBackdrop) self->_morphBackdrop.alpha = 1.0;
+            } completion:^(BOOL finished) {
+                (void)finished;
+                [self sl_waitFullscreenHandoffBundle:handBackBundle ghost:ghost finish:finish attempts:0];
+            }];
         } else {
-            [UIView animateWithDuration:0.34
+            [UIView animateWithDuration:0.32
                                   delay:0
-                 usingSpringWithDamping:0.86
-                  initialSpringVelocity:0.65
-                                options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                                options:UIViewAnimationOptionBeginFromCurrentState |
+                                        UIViewAnimationOptionCurveEaseOut |
+                                        UIViewAnimationOptionAllowUserInteraction
                              animations:^{
                 _card.center = CGPointMake(CGRectGetMidX(self.bounds), CGRectGetMidY(self.bounds));
                 CGFloat fullScale = self.bounds.size.width / MAX(1.0, _card.bounds.size.width);
                 _card.transform = CGAffineTransformMakeScale(fullScale, fullScale);
-                self.alpha = 0.0;
-            } completion:finish];
+                _card.layer.cornerRadius = 0.0;
+                if (self->_morphBackdrop) self->_morphBackdrop.alpha = 1.0;
+            } completion:^(BOOL finished) {
+                (void)finished;
+                [self sl_waitFullscreenHandoffBundle:handBackBundle ghost:nil finish:finish attempts:0];
+            }];
         }
         return;
     }
@@ -2195,6 +2305,192 @@ static NSTimer *sSLDedupeTimer = nil;
         self.alpha = 0.0;
         _card.transform = CGAffineTransformMakeScale(cur * 0.9, cur * 0.9);
     } completion:finish];
+}
+
+#pragma mark - v0.1.73 OPPO 小窗式过渡辅助
+
+/// 拍一张不带圆角裁切的卡片内容快照，包进可调圆角的 wrapper；展开/收拢动画只改 wrapper 的 frame/圆角/透明度。
+- (UIView *)sl_makeCardGhostAtFrame:(CGRect)frame cornerRadius:(CGFloat)radius {
+    UIView *snap = [_card.sceneContainer snapshotViewAfterScreenUpdates:NO];
+    if (!snap) snap = [_card snapshotViewAfterScreenUpdates:NO];
+    if (!snap) return nil;
+    UIView *wrapper = [[UIView alloc] initWithFrame:frame];
+    wrapper.backgroundColor = [UIColor blackColor];
+    wrapper.userInteractionEnabled = NO;
+    wrapper.clipsToBounds = YES;
+    wrapper.layer.cornerRadius = MAX(0.0, radius);
+    wrapper.layer.cornerCurve = kCACornerCurveContinuous;
+    snap.transform = CGAffineTransformIdentity;
+    snap.frame = wrapper.bounds;
+    snap.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    snap.userInteractionEnabled = NO;
+    [wrapper addSubview:snap];
+    return wrapper;
+}
+
+/// 竖向快速拖动把手超过阈值 ⇒ 进入跟手变形：上滑=收拢关闭（1），下滑=展开全屏（2）。
+- (void)sl_swipeMorphBeginIfNeeded:(CGPoint)t velocity:(CGPoint)v {
+    if (_swipeMorphMode != 0) return;
+    if (!_open || _closing || _dockHintActive) return;
+    if (!SLSettingBool(@"stowSwipe", YES)) return;
+    if (fabs(t.y) < 30.0) return;
+    if (fabs(t.y) <= fabs(t.x) * 1.5) return;
+    if (fabs(v.y) < 260.0) return;
+    _swipeMorphMode = (t.y < 0.0) ? 1 : 2;
+    _swipeTriggerY = t.y;
+    _swipeMorphProgress = 0.0;
+    _swipeMorphBaseFrame = [self visualCardFrame];
+    _swipeMorphBaseRadius = _card.layer.cornerRadius;
+    if (_swipeMorphMode == 2) {
+        if (!_morphBackdrop) {
+            _morphBackdrop = [[UIView alloc] initWithFrame:self.bounds];
+            _morphBackdrop.backgroundColor = [UIColor blackColor];
+            _morphBackdrop.userInteractionEnabled = NO;
+            [self.rootViewController.view insertSubview:_morphBackdrop belowSubview:_card];
+        }
+        _morphBackdrop.frame = self.bounds;
+        _morphBackdrop.hidden = NO;
+        _morphBackdrop.alpha = 0.0;
+    }
+    SLLog(@"[window] 把手跟手%@ 起始卡片=(%.0f,%.0f;%.0fx%.0f) 槽=%ld",
+          _swipeMorphMode == 1 ? @"上滑缩小（松手关闭）" : @"下滑展开（松手全屏）",
+          CGRectGetMinX(_swipeMorphBaseFrame), CGRectGetMinY(_swipeMorphBaseFrame),
+          _swipeMorphBaseFrame.size.width, _swipeMorphBaseFrame.size.height, (long)_slot);
+}
+
+- (void)sl_swipeMorphUpdate:(CGPoint)t {
+    if (_swipeMorphMode == 0) return;
+    CGFloat delta = fabs(t.y - _swipeTriggerY);
+    CGFloat dist = (_swipeMorphMode == 1) ? 120.0
+                  : MAX(120.0, self.bounds.size.height - CGRectGetMaxY(_swipeMorphBaseFrame));
+    CGFloat p = delta / dist;
+    if (p < 0.0) p = 0.0;
+    if (p > 1.0) p = 1.0;
+    _swipeMorphProgress = p;
+    [self sl_swipeMorphApplyProgress:p];
+}
+
+- (void)sl_swipeMorphApplyProgress:(CGFloat)p {
+    if (_swipeMorphMode == 0) return;
+    CGRect bf = _swipeMorphBaseFrame;
+    CGSize cs = _card.bounds.size;
+    if (cs.width < 1.0) return;
+    if (_swipeMorphMode == 1) {
+        // 上滑：卡片跟手上移 + 略微缩小 + 淡出，把手/圆弧同步隐去
+        CGFloat sc = 1.0 - 0.18 * p;
+        CGFloat w = bf.size.width * sc;
+        CGFloat s = w / cs.width;
+        _card.center = CGPointMake(CGRectGetMidX(bf), CGRectGetMidY(bf) - 58.0 * p);
+        _card.transform = CGAffineTransformMakeScale(s, s);
+        _card.alpha = 1.0 - 0.88 * p;
+        _chrome.alpha = MAX(0.0, 1.0 - p * 1.5);
+        _cornerGripR.alpha = 0.0;
+        _cornerGripL.alpha = 0.0;
+    } else {
+        // 下滑：卡片四边等比插值到整屏，圆角线性归零，黑垫同步淡入（OPPO 小窗展开同款）
+        CGRect scr = self.bounds;
+        CGFloat w = bf.size.width + (scr.size.width - bf.size.width) * p;
+        CGFloat h = bf.size.height + (scr.size.height - bf.size.height) * p;
+        CGFloat x = bf.origin.x + (scr.origin.x - bf.origin.x) * p;
+        CGFloat y = bf.origin.y + (scr.origin.y - bf.origin.y) * p;
+        CGFloat s = w / cs.width;
+        _card.center = CGPointMake(x + w / 2.0, y + h / 2.0);
+        _card.transform = CGAffineTransformMakeScale(s, s);
+        _card.layer.cornerRadius = _swipeMorphBaseRadius * (1.0 - p);
+        _card.alpha = 1.0;
+        _chrome.alpha = MAX(0.0, 1.0 - MAX(0.0, (p - 0.65) / 0.35));
+        _cornerGripR.alpha = 0.0;
+        _cornerGripL.alpha = 0.0;
+        if (_morphBackdrop) {
+            _morphBackdrop.hidden = NO;
+            _morphBackdrop.alpha = p;
+        }
+    }
+}
+
+- (void)sl_swipeMorphFinish:(CGPoint)t velocity:(CGPoint)v cancelled:(BOOL)cancelled {
+    (void)t;
+    if (_swipeMorphMode == 0) return;
+    NSInteger mode = _swipeMorphMode;
+    CGFloat p = _swipeMorphProgress;
+    BOOL up = (mode == 1);
+    BOOL complete = !cancelled && (p >= 0.30 || (up ? v.y <= -300.0 : v.y >= 300.0));
+    if (complete && up) {
+        SLLog(@"[window] 把手跟手上滑 ⇒ 松手关闭小窗 %@ 进度=%.0f%% 槽=%ld",
+              _bundleId ?: @"nil", p * 100.0, (long)_slot);
+        [self closeHandingBack:NO keepApplicationForeground:NO style:SLCloseStyleFlyUp];
+        return;
+    }
+    if (complete && !up) {
+        SLLog(@"[window] 把手跟手下滑 ⇒ 松手展开全屏 %@ 进度=%.0f%% 槽=%ld",
+              _bundleId ?: @"nil", p * 100.0, (long)_slot);
+        [self closeHandingBack:YES keepApplicationForeground:NO style:SLCloseStyleExpand];
+        return;
+    }
+    // 未达阈值或手势取消 ⇒ 弹簧弹回浮卡起始位置
+    _swipeMorphMode = 0;
+    _swipeMorphProgress = 0.0;
+    CGRect back = _swipeMorphBaseFrame;
+    CGSize b = _card.bounds.size;
+    CGFloat scale = b.width > 0.0 ? back.size.width / b.width : 1.0;
+    [UIView animateWithDuration:0.30
+                          delay:0
+         usingSpringWithDamping:0.82
+          initialSpringVelocity:0
+                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                     animations:^{
+        self->_card.center = CGPointMake(CGRectGetMidX(back), CGRectGetMidY(back));
+        self->_card.transform = CGAffineTransformMakeScale(scale, scale);
+        self->_card.layer.cornerRadius = SLCardCornerRadius();
+        self->_card.alpha = 1.0;
+        self->_chrome.alpha = 1.0;
+        if (self->_morphBackdrop) self->_morphBackdrop.alpha = 0.0;
+        [self syncChromeFrame];
+    } completion:^(BOOL finished) {
+        (void)finished;
+        if (self->_morphBackdrop) {
+            self->_morphBackdrop.hidden = YES;
+            self->_morphBackdrop.alpha = 0.0;
+        }
+        [self syncChromeFrame];
+    }];
+    SLLog(@"[window] 把手跟手未达阈值 ⇒ 弹回浮卡 %@ 进度=%.0f%% 槽=%ld",
+          up ? @"上滑" : @"下滑", p * 100.0, (long)_slot);
+}
+
+/// 展开动画完成后轮询真实全屏 App 是否已接管（最多 10×0.03s），接管后把快照/黑垫淡出 0.12s 再清窗。
+- (void)sl_waitFullscreenHandoffBundle:(NSString *)bundle ghost:(UIView *)ghost
+                                finish:(void (^)(BOOL finished))finish attempts:(NSInteger)attempts {
+    BOOL frontOk = YES;
+    if (bundle.length > 0) {
+        NSString *front = SLFrontmostAppBundleId();
+        frontOk = (front.length > 0 && [front isEqualToString:bundle]) || SLFrontLayoutHasBundleId(bundle);
+    }
+    if (!frontOk && attempts < 10) {
+        __weak SLWindow *weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.03 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            SLWindow *strongSelf = weakSelf;
+            if (!strongSelf) {
+                if (finish) finish(YES);
+                return;
+            }
+            [strongSelf sl_waitFullscreenHandoffBundle:bundle ghost:ghost finish:finish attempts:attempts + 1];
+        });
+        return;
+    }
+    [UIView animateWithDuration:0.12
+                          delay:0
+                        options:UIViewAnimationOptionBeginFromCurrentState |
+                                UIViewAnimationOptionCurveEaseOut |
+                                UIViewAnimationOptionAllowUserInteraction
+                     animations:^{
+        if (ghost) ghost.alpha = 0.0;
+        else self->_card.alpha = 0.0;
+        if (self->_morphBackdrop) self->_morphBackdrop.alpha = 0.0;
+    } completion:^(BOOL finished) {
+        (void)finished;
+        if (finish) finish(YES);
+    }];
 }
 
 - (void)animateCardToFrame:(CGRect)frame state:(SLWindowState)state {
@@ -2514,6 +2810,9 @@ static NSTimer *sSLDedupeTimer = nil;
     if (pan.state == UIGestureRecognizerStateBegan) {
         _autoDockPending = NO;
         _autoDockSeq++;
+        _swipeMorphMode = 0;
+        _swipeMorphProgress = 0.0;
+        _swipeTriggerY = 0.0;
         if (!stowed) {
             _dragStartCenter = _card.center;
             _dragVisualSize = [self visualCardFrame].size;
@@ -2530,6 +2829,13 @@ static NSTimer *sSLDedupeTimer = nil;
     if (pan.state == UIGestureRecognizerStateChanged) {
         if (stowed) return;   // 细条不跟手移动，交给点按恢复 / 上滑交还
         CGPoint t = [pan translationInView:self.rootViewController.view];
+        CGPoint vNow = [pan velocityInView:self.rootViewController.view];
+        // v0.1.73：竖向快滑 ⇒ 进入跟手变形（上滑收拢关闭 / 下滑展开全屏），像 OPPO 小窗一样跟手
+        if (_swipeMorphMode == 0) [self sl_swipeMorphBeginIfNeeded:t velocity:vNow];
+        if (_swipeMorphMode != 0) {
+            [self sl_swipeMorphUpdate:t];
+            return;
+        }
         CGPoint c = _dragStartCenter;
         c.x += t.x; c.y += t.y;
         // 不允许拖出屏幕（按当前可视尺寸夹取）
@@ -2561,6 +2867,11 @@ static NSTimer *sSLDedupeTimer = nil;
     }
     // v0.1.37：松手/取消把手弹回原尺寸
     [_chrome setLifted:NO];
+    // v0.1.73：跟手变形中松手 ⇒ 达阈值完成关闭/全屏，否则弹簧弹回浮卡
+    if (_swipeMorphMode != 0) {
+        [self sl_swipeMorphFinish:t velocity:v cancelled:(pan.state == UIGestureRecognizerStateCancelled)];
+        return;
+    }
     // v0.1.55：上滑停驻小窗的右上角悬挂提示 —— 松手时卡片/手指落在提示投放区 ⇒ 吸附悬挂到右上角
     if (pan.state == UIGestureRecognizerStateEnded && _dockHintActive) {
         CGPoint rel = [pan locationInView:self.rootViewController.view];
@@ -2581,13 +2892,13 @@ static NSTimer *sSLDedupeTimer = nil;
     if (SLSettingBool(@"stowSwipe", YES) && pan.state == UIGestureRecognizerStateEnded &&
         fabs(t.x) < fabs(t.y) * 0.9) {
         if (t.y < -40 && v.y < -300) {
-            SLLog(@"[window] 把手快速上滑 ⇒ 上飞动画关闭小窗 %@ 槽=%ld（卡片上飞+缩小+淡出 0.32s）",
+            SLLog(@"[window] 把手快速上滑 ⇒ 收拢淡出关闭小窗 %@ 槽=%ld（卡片上移缩小+淡出 0.26s）",
                   _bundleId ?: @"nil", (long)_slot);
             [self closeHandingBack:NO keepApplicationForeground:NO style:SLCloseStyleFlyUp];
             return;
         }
         if (t.y > 40 && v.y > 300) {
-            SLLog(@"[window] 把手快速下滑 ⇒ 展开全屏动画 %@ 槽=%ld（卡片放大铺满全屏+淡入系统全屏 0.34s）",
+            SLLog(@"[window] 把手快速下滑 ⇒ 展开全屏动画 %@ 槽=%ld（卡片等比放大至全屏+圆角归零 0.32s）",
                   _bundleId ?: @"nil", (long)_slot);
             [self closeHandingBack:YES keepApplicationForeground:NO style:SLCloseStyleExpand];
             return;
