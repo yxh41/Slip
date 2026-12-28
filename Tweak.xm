@@ -55,79 +55,30 @@ static SLTriggerView *SLEnsureTriggerOnView(UIView *hostView) {
 // v0.1.6 场景保护：用户打开其他 App 时 SpringBoard 会把托管 App 的场景降级/回收 layer，
 // 小窗随即变黑。借鉴 flyme-multitasking-ios 的 SceneLifecycle 做法：在降级管理器里
 // 对受保护场景强制 deactivationReasons=0 / foreground=YES / backgrounded=NO。
-%hook UIApplication
+%hook UIApplicationSceneDeactivationManager
 
-- (void)sendEvent:(UIEvent *)event {
-    // v0.1.71：恢复上滑停驻（系统原生上滑使 App 成卡片并停住 ⇒ 才出占位框）；
-    // 触摸观察由 SLHomeSwipeSystemGestureRecognizer 统一驱动，这里只管悬挂卡点按/滑动兜底。
-    if (event.type == UIEventTypeTouches) {
-        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-        BOOL swallow = NO;
-        BOOL driving = sSlDockGestureDriving;
-        for (UITouch *t in event.allTouches) {
-            BOOL sameTouch = (sSlDockClaimedTouch && t == sSlDockClaimedTouch);
-            BOOL tailWindow = (now < sSlDockTailUntil && t.phase != UITouchPhaseBegan);
-            if (driving || sameTouch || tailWindow) {
-                CGPoint p = [t locationInView:nil];
-                if (driving) {
-                    swallow = YES;   // 状态机由系统手势识别器统一驱动，避免重复恢复/滑动
-                    continue;
-                }
-                CGFloat moved = fabs(p.x - sSlDockClaimedStart.x) + fabs(p.y - sSlDockClaimedStart.y);
-                BOOL ended = (t.phase == UITouchPhaseEnded || t.phase == UITouchPhaseCancelled);
-                if (sSlDockClaimedInTrigger && moved >= 15.0 && !ended) {
-                    SLSlEndDockTapSuppression();         // 触发区明显上滑 ⇒ 放行整串
-                    continue;
-                }
-                if (t.phase == UITouchPhaseMoved) {
-                    [SLWindow handleGlobalDockedTouchMovedToPoint:p];
-                } else if (ended) {
-                    [SLWindow handleGlobalDockedTouchEndedAtPoint:p cancelled:(t.phase == UITouchPhaseCancelled)];
-                    swallow = YES;
-                    SLSlEndDockTapSuppression();
-                    continue;
-                }
-                swallow = YES;                           // 点击串一律吞到抬手，App 收不到任何触摸
-                continue;
-            }
-            if (t.phase == UITouchPhaseBegan) {
-                CGPoint p = [t locationInView:nil];
-                BOOL hit = [SLWindow hasDockedTapAtPoint:p];
-                CGSize scr = self.keyWindow ? self.keyWindow.bounds.size : [UIScreen mainScreen].bounds.size;
-                CGFloat tw = SLTriggerZoneWidth(), th = SLTriggerZoneHeight();
-                // v0.1.74：命中悬挂卡优先于下角触发区（底部悬挂卡下半截也在触发区内），整串吞掉
-                BOOL inTrigger = !hit && (p.y >= scr.height - th) &&
-                                 (p.x <= tw || p.x >= scr.width - tw);
-                BOOL blocked = !inTrigger;
-                if (blocked) [SLWindow setDockedTapHostTouchBlocked:YES];
-                if (!hit) {
-                    if (blocked && now >= sSlDockTailUntil && !sSlDockClaimedTouch) {
-                        [SLWindow setDockedTapHostTouchBlocked:NO];
-                    }
-                } else {
-                    sSlDockClaimedTouch = t;
-                    sSlDockClaimedStart = p;
-                    sSlDockTailUntil = now + 1.50;
-                    sSlDockClaimedInTrigger = NO;
-                    NSUInteger seq = ++sSlDockBlockSeq;
-                    [SLWindow handleGlobalDockedTouchBeganAtPoint:p];
-                    if (blocked) {
-                        swallow = YES;                   // 连 Began 一起吞，App 收不到任何触摸
-                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
-                                       dispatch_get_main_queue(), ^{
-                            if (seq == sSlDockBlockSeq) SLSlEndDockTapSuppression();
-                        });
-                        if (sSlDockSwallowLogCount < 8) {
-                            sSlDockSwallowLogCount++;
-                            SLLog(@"[window] 全局吞悬挂点击 Began 于=(%.0f,%.0f) 槽=悬挂", p.x, p.y);
-                        }
-                    }
-                }
-            }
-        }
-        if (swallow) return;
+- (void)_setDeactivationReasons:(unsigned long long)reasons
+                        onScene:(id)scene
+                   withSettings:(id)settings
+                         reason:(id)reason {
+    BOOL isProtected = SLIsProtectedScene(scene);
+    SLLogDeactivationHookEntry(scene, isProtected, reasons);
+    if (isProtected) {
+        SLLogProtectedHit(reasons);
+        // v0.1.70：这里只补 settings，绝不做关窗/改 scene 等重活（参考 flyme SceneLifecycle.xm）——
+        // 在降级管理器回调里同步关窗会重入 scene 更新，SpringBoard 直接异常进安全模式。
+        SLPatchProtectedSceneSettings(settings);
+        %orig(0, scene, settings, reason);
+        return;
     }
     %orig;
+}
+
+- (void)amendSceneSettings:(id)settings forScene:(id)scene {
+    %orig;
+    if (SLIsProtectedScene(scene)) {
+        SLPatchProtectedSceneSettings(settings);
+    }
 }
 
 %end
@@ -311,29 +262,41 @@ static void SLSlRegisterHomeSwipeSystemGesture(void);
 %hook UIApplication
 
 - (void)sendEvent:(UIEvent *)event {
-    // v0.1.71：恢复上滑停驻（确认窗口 0.06s→0.26s、上滑阈值 60→80pt，避免普通上滑回主屏误触）；
-    // 触摸观察由 SLHomeSwipeSystemGestureRecognizer 统一驱动，这里只管悬挂卡点按拦截。
+    // v0.1.71：恢复上滑停驻（系统原生上滑使 App 成卡片并停住 ⇒ 才出占位框）；
+    // 触摸观察由 SLHomeSwipeSystemGestureRecognizer 统一驱动，这里只管悬挂卡点按/滑动兜底。
     if (event.type == UIEventTypeTouches) {
         CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
         BOOL swallow = NO;
+        BOOL driving = sSlDockGestureDriving;
         for (UITouch *t in event.allTouches) {
             BOOL sameTouch = (sSlDockClaimedTouch && t == sSlDockClaimedTouch);
             BOOL tailWindow = (now < sSlDockTailUntil && t.phase != UITouchPhaseBegan);
-            if (sameTouch || tailWindow) {
+            if (driving || sameTouch || tailWindow) {
                 CGPoint p = [t locationInView:nil];
+                if (driving) {
+                    swallow = YES;   // 状态机由系统手势识别器统一驱动，避免重复恢复/滑动
+                    continue;
+                }
                 CGFloat moved = fabs(p.x - sSlDockClaimedStart.x) + fabs(p.y - sSlDockClaimedStart.y);
                 BOOL ended = (t.phase == UITouchPhaseEnded || t.phase == UITouchPhaseCancelled);
                 if (sSlDockClaimedInTrigger && moved >= 15.0 && !ended) {
                     SLSlEndDockTapSuppression();         // 触发区明显上滑 ⇒ 放行整串
                     continue;
                 }
+                if (t.phase == UITouchPhaseMoved) {
+                    [SLWindow handleGlobalDockedTouchMovedToPoint:p];
+                } else if (ended) {
+                    [SLWindow handleGlobalDockedTouchEndedAtPoint:p cancelled:(t.phase == UITouchPhaseCancelled)];
+                    swallow = YES;
+                    SLSlEndDockTapSuppression();
+                    continue;
+                }
                 swallow = YES;                           // 点击串一律吞到抬手，App 收不到任何触摸
-                if (ended) SLSlEndDockTapSuppression();
                 continue;
             }
             if (t.phase == UITouchPhaseBegan) {
                 CGPoint p = [t locationInView:nil];
-                BOOL hit = [SLWindow handleGlobalDockedTouchAtPoint:p];
+                BOOL hit = [SLWindow hasDockedTapAtPoint:p];
                 CGSize scr = self.keyWindow ? self.keyWindow.bounds.size : [UIScreen mainScreen].bounds.size;
                 CGFloat tw = SLTriggerZoneWidth(), th = SLTriggerZoneHeight();
                 // v0.1.74：命中悬挂卡优先于下角触发区（底部悬挂卡下半截也在触发区内），整串吞掉
@@ -351,6 +314,7 @@ static void SLSlRegisterHomeSwipeSystemGesture(void);
                     sSlDockTailUntil = now + 1.50;
                     sSlDockClaimedInTrigger = NO;
                     NSUInteger seq = ++sSlDockBlockSeq;
+                    [SLWindow handleGlobalDockedTouchBeganAtPoint:p];
                     if (blocked) {
                         swallow = YES;                   // 连 Began 一起吞，App 收不到任何触摸
                         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
