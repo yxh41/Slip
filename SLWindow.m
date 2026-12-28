@@ -66,7 +66,7 @@ static const CGFloat SLDockSlideMinDistance = 36.0;
 // v0.1.34：弧线加粗更圆润（粗 2.5→3.5、半径 18→20），挂靠态不显示手柄，出现/按压缩放弹性（Q 弹）
 // v0.1.38：再粗再圆润（粗 3.5→5.0、半径 20→24）；浮卡自由移动接近屏幕左右边缘一定距离时只显示远离边缘那一枚。
 // v0.1.72：圆弧随浮窗缩放等比变小（比例 = 当前可视卡片宽 / 逻辑基准宽，夹 0.55~1.15），半径/线粗/间隙/命中区同步缩放。
-static const CGFloat SLCornerGripOuterGap = 2.5; // v0.1.76：弧线相对卡片圆角外缘的恒定外偏移
+static const CGFloat SLCornerGripOuterGap = 5.0; // v0.1.76：弧线相对卡片圆角外缘的恒定外偏移
 /// v0.1.76：卡片视觉圆角半径（逻辑圆角 × 浮窗缩放比）
 static inline CGFloat SLCornerGripVisualCardRadius(CGFloat cardRadius, CGFloat scale) {
     return MAX(0.0, MIN(60.0, cardRadius)) * scale;
@@ -825,6 +825,7 @@ static void SLEnsureTopRightHintWindow(void) {
     CFAbsoluteTime _swipeMorphBeganAt;
     CGFloat _swipeMorphTriggerX;
     CGFloat _swipeMorphDir;   // -1 上滑、+1 下滑（translation 坐标）
+    BOOL _swipeMorphUsedInPan; // v0.1.77：本 pan 已进入并弹回/完成 ⇒ 禁止兜底快滑再次触发
     CGRect _swipeMorphBaseFrame;
     CGFloat _swipeMorphBaseRadius;
     UIView *_morphBackdrop;
@@ -1501,14 +1502,16 @@ static NSTimer *sSLDedupeTimer = nil;
     return CGRectMake(bx, cy - pad, r + pad * 2.0, r + pad * 2.0);
 }
 
-/// 命中区以卡片圆角圆心为中心，向内 12pt、向外 28pt（随缩放 0.70~1.20 倍）。
+/// v0.1.77：命中区以**卡片外角**为基准（不是圆角圆心），向内 12pt、向外 28pt + 圆弧外偏移，
+/// 完整覆盖同心圆弧及外侧区域，手指按在弧线上一定能抓住拉伸。
 - (CGRect)cornerHitFrameForCardFrame:(CGRect)cf right:(BOOL)right {
     CGFloat hk = MAX(0.70, MIN(1.20, [self cornerGripScaleForCardFrame:cf]));
-    CGFloat inD = SLCornerGripHitIn * hk, outD = SLCornerGripHitOut * hk;
-    CGFloat R = SLCornerGripVisualCardRadius(SLCardCornerRadius(), hk);
-    CGFloat cx = right ? (CGRectGetMaxX(cf) - R) : (CGRectGetMinX(cf) + R);
-    CGFloat cy = CGRectGetMaxY(cf) - R;
-    return CGRectMake(cx - inD, cy - inD, inD + outD, inD + outD);
+    CGFloat inD = SLCornerGripHitIn * hk;
+    CGFloat outD = (SLCornerGripHitOut + SLCornerGripOuterGap) * hk;
+    if (right) {
+        return CGRectMake(CGRectGetMaxX(cf) - inD, CGRectGetMaxY(cf) - inD, inD + outD, inD + outD);
+    }
+    return CGRectMake(CGRectGetMinX(cf) - outD, CGRectGetMaxY(cf) - inD, inD + outD, inD + outD);
 }
 
 /// 命中区四周 10pt 容差 ⇒ 76x40；翻到底部时命中区跟着走。
@@ -2217,8 +2220,8 @@ static NSTimer *sSLDedupeTimer = nil;
         if (ghost) {
             ghost.alpha = (style == SLCloseStyleExpand) ? 1.0 : ghostStartAlpha;
             ghost.userInteractionEnabled = NO;
-            if (style == SLCloseStyleExpand) {
-                // 展开全屏用纯黑垫底（卡片等比放大铺满全屏后由真实 App 顶替，中间不露桌面）
+            if (style == SLCloseStyleExpand && !keep) {
+                // 把手下滑展开用纯黑垫底（真实全屏尚未起来，卡片等比放大铺满全屏后由真实 App 顶替）
                 if (!_morphBackdrop) {
                     _morphBackdrop = [[UIView alloc] initWithFrame:self.bounds];
                     _morphBackdrop.backgroundColor = [UIColor blackColor];
@@ -2325,6 +2328,30 @@ static NSTimer *sSLDedupeTimer = nil;
         return;
     }
     if (style == SLCloseStyleExpand) {
+        if (keep) {
+            // v0.1.77：去重全屏重开（真实全屏已在前台）——无黑垫，快照放大同时淡出，单次动画不闪
+            [UIView animateWithDuration:0.34
+                                  delay:0
+                 usingSpringWithDamping:0.90
+                  initialSpringVelocity:0.20
+                               options:UIViewAnimationOptionBeginFromCurrentState |
+                                       UIViewAnimationOptionAllowUserInteraction
+                            animations:^{
+                if (ghost) {
+                    ghost.frame = self.bounds;
+                    ghost.layer.cornerRadius = 0.0;
+                    ghost.alpha = 0.0;
+                } else {
+                    _card.center = CGPointMake(CGRectGetMidX(self.bounds), CGRectGetMidY(self.bounds));
+                    CGFloat fullScale = self.bounds.size.width / MAX(1.0, _card.bounds.size.width);
+                    _card.transform = CGAffineTransformMakeScale(fullScale, fullScale);
+                    _card.layer.cornerRadius = 0.0;
+                    _card.alpha = 0.0;
+                }
+                if (self->_morphBackdrop) self->_morphBackdrop.alpha = 0.0;
+            } completion:finish];
+            return;
+        }
         // v0.1.76：单次 0.38s spring 从当前跟手进度连续放大到整屏，frame/圆角/黑垫同一曲线，无分段顿挫
         if (ghost) {
             [UIView animateWithDuration:0.38
@@ -2506,6 +2533,7 @@ static NSTimer *sSLDedupeTimer = nil;
     // v0.1.75：平衡 v0.1.74 过严门槛——只要同向快甩且跟手进度足够就完成，慢速移动窗口仍不误触
     BOOL complete = !cancelled && dirVelOk &&
                     (tooLong ? (p >= 0.70) : (p >= 0.42 || (p >= 0.25 && dirVel >= 700.0)));
+    if (complete) _swipeMorphUsedInPan = YES;
     if (complete && up) {
         SLLog(@"[window] 把手跟手上滑 ⇒ 松手关闭小窗 %@ 进度=%.0f%% 槽=%ld",
               _bundleId ?: @"nil", p * 100.0, (long)_slot);
@@ -2526,6 +2554,7 @@ static NSTimer *sSLDedupeTimer = nil;
     if (_swipeMorphMode == 0) return;
     BOOL up = (_swipeMorphMode == 1);
     _swipeMorphMode = 0;
+    _swipeMorphUsedInPan = YES;   // v0.1.77：弹回后本 pan 不再走兜底快滑（避免弹回+展开两次）
     _swipeMorphProgress = 0.0;
     _swipeMorphDir = 0.0;
     CGRect back = _swipeMorphBaseFrame;
@@ -2951,6 +2980,7 @@ static NSTimer *sSLDedupeTimer = nil;
         _swipeMorphDir = 0.0;
         _swipeMorphBeganAt = 0.0;
         _grabPanBeganAt = CFAbsoluteTimeGetCurrent();
+        _swipeMorphUsedInPan = NO;
         if (!stowed) {
             _dragStartCenter = _card.center;
             _dragVisualSize = [self visualCardFrame].size;
@@ -3028,6 +3058,7 @@ static NSTimer *sSLDedupeTimer = nil;
     // v0.1.71：把手上/下滑快滑（受「把手上/下滑快滑」开关 stowSwipe 控制，兼容旧键名）：
     //   快速上滑离手 ⇒ 纯关闭小窗（不交还全屏）；快速下滑离手 ⇒ 交还该 App 全屏。
     if (SLSettingBool(@"stowSwipe", YES) && pan.state == UIGestureRecognizerStateEnded &&
+        !_swipeMorphUsedInPan &&
         fabs(t.x) < fabs(t.y) / SLSwipeMorphMinRatio && fabs(v.x) < fabs(v.y) * 0.60) {
         if (t.y < -60 && v.y < -SLSwipeMorphMinVelocity) {
             SLLog(@"[window] 把手快速上滑 ⇒ 收拢淡出关闭小窗 %@ 槽=%ld（卡片上移缩小+淡出 0.26s）",
@@ -3036,7 +3067,7 @@ static NSTimer *sSLDedupeTimer = nil;
             return;
         }
         if (t.y > 60 && v.y > SLSwipeMorphMinVelocity) {
-            SLLog(@"[window] 把手快速下滑 ⇒ 展开全屏动画 %@ 槽=%ld（卡片等比放大至全屏+圆角归零 0.32s）",
+            SLLog(@"[window] 把手快速下滑 ⇒ 展开全屏动画 %@ 槽=%ld（卡片等比放大至全屏+圆角归零 0.38s spring）",
                   _bundleId ?: @"nil", (long)_slot);
             [self closeHandingBack:YES keepApplicationForeground:NO style:SLCloseStyleExpand];
             return;
