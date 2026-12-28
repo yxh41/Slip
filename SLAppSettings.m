@@ -253,7 +253,7 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
         return @"拖卡片右下角的把手可等比缩放（60%~135%），松手记住；浮卡与挂靠尺寸按同一比例变化。";
     }
     if (section == SLSettingsSectionGestures) {
-        return @"改动立即生效；双击把手关闭与上滑收起交还全屏不受影响。";
+        return @"改动立即生效；「把手上/下滑快滑」控制把手上滑关闭小窗、下滑交还全屏；双击把手关闭不受影响。";
     }
     return nil;
 }
@@ -296,7 +296,7 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
             [sw addTarget:self action:@selector(switchChanged:) forControlEvents:UIControlEventValueChanged];
             cell.accessoryView = sw;
         }
-        NSArray<NSString *> *titles = @[ @"自动吸附", @"下扫收起（收纳条）", @"点按把手切形态" ];
+        NSArray<NSString *> *titles = @[ @"自动吸附", @"把手上/下滑快滑", @"点按把手切形态" ];
         NSArray<NSString *> *keys = @[ @"autoDock", @"stowSwipe", @"tapToggle" ];
         NSInteger row = indexPath.row;
         cell.textLabel.text = (row < (NSInteger)titles.count) ? titles[row] : @"";

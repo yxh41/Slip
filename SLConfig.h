@@ -5,7 +5,7 @@
 extern "C" {
 #endif
 
-#define SL_VERSION "0.1.70"
+#define SL_VERSION "0.1.71"
 
 /// 外部唤起通知名（可在越狱终端 `notifyutil -p com.yxh41.slip.open` 触发）
 #define SL_OPEN_NOTIFICATION "com.yxh41.slip.open"
@@ -23,6 +23,14 @@ NSString *SLTargetBundleId(void);
 /// 取不到再兜底 UIApplication._accessibilityFrontMostApplication）。取不到返回 nil。
 /// 供 SLWindow 的「同名 App 全屏重开 ⇒ 关闭小窗」监控使用（参考 flyme 0.35s 轮询）。
 NSString *SLFrontmostAppBundleId(void);
+
+/// v0.1.71：SpringBoard 当前显示布局（系统全屏前台）是否包含该 bundleID 的场景元素。
+/// 🔴 不能用 frontmostApplication 判「同名 App 全屏重开」：小窗是我们用 presenter 叠在
+/// SpringBoard 之上、不改系统显示布局，但 launchApplicationWithIdentifier 后前台 App
+/// 就已经是目标 App；只有用户从图标/多任务真正全屏打开时，系统布局元素才切到目标 App。
+BOOL SLFrontLayoutHasBundleId(NSString *bundleId);
+/// v0.1.71：当前显示布局元素标识摘要（诊断日志用；取不到布局状态返回 nil）。
+NSString *SLFrontLayoutSummary(void);
 
 /// v0.1.24（C 批）：记住最近一次打开的目标；收藏与已安装 App 列表
 void SLRememberTarget(NSString *bundleId);

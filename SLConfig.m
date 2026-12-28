@@ -605,6 +605,79 @@ NSString *SLFrontmostAppBundleId(void) {
     return nil;
 }
 
+/// v0.1.71：SpringBoard 当前显示布局状态（SBMainWorkspace.currentLayoutState 优先，
+/// 兜底 SBSceneManager.mainDisplaySceneManager.currentLayoutState，参考 gracesplit gsForegroundWebClipId）。
+static id SLDisplayLayoutState(void) {
+    Class wsCls = NSClassFromString(@"SBMainWorkspace");
+    id ws = (wsCls && [wsCls respondsToSelector:@selector(sharedInstance)])
+        ? ((id (*)(id, SEL))objc_msgSend)(wsCls, @selector(sharedInstance)) : nil;
+    for (NSString *nm in @[ @"currentLayoutState", @"_currentLayoutState" ]) {
+        SEL s = NSSelectorFromString(nm);
+        if (!ws || ![ws respondsToSelector:s]) continue;
+        id st = ((id (*)(id, SEL))objc_msgSend)(ws, s);
+        if (st) return st;
+    }
+    Class smCls = NSClassFromString(@"SBSceneManager");
+    if (smCls && [smCls respondsToSelector:@selector(mainDisplaySceneManager)]) {
+        id sm = ((id (*)(id, SEL))objc_msgSend)(smCls, @selector(mainDisplaySceneManager));
+        SEL s = NSSelectorFromString(@"currentLayoutState");
+        if (sm && [sm respondsToSelector:s]) {
+            id st = ((id (*)(id, SEL))objc_msgSend)(sm, s);
+            if (st) return st;
+        }
+    }
+    return nil;
+}
+
+static NSArray<NSString *> *SLDisplayLayoutElementIdentifiers(void) {
+    id st = SLDisplayLayoutState();
+    if (!st) return nil;
+    id elements = nil;
+    SEL es = NSSelectorFromString(@"elements");
+    if ([st respondsToSelector:es]) elements = ((id (*)(id, SEL))objc_msgSend)(st, es);
+    if ([elements isKindOfClass:[NSSet class]]) elements = [(NSSet *)elements allObjects];
+    if (![elements isKindOfClass:[NSArray class]]) return @[];
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    for (id el in (NSArray *)elements) {
+        id uid = nil;
+        SEL uSel = NSSelectorFromString(@"uniqueIdentifier");
+        if ([el respondsToSelector:uSel]) uid = ((id (*)(id, SEL))objc_msgSend)(el, uSel);
+        if (![uid isKindOfClass:[NSString class]]) {
+            @try { uid = [el valueForKey:@"uniqueIdentifier"]; } @catch (NSException *e) { uid = nil; }
+        }
+        if ([uid isKindOfClass:[NSString class]] && [(NSString *)uid length] > 0) [out addObject:(NSString *)uid];
+    }
+    return out;
+}
+
+BOOL SLFrontLayoutHasBundleId(NSString *bundleId) {
+    if (bundleId.length == 0) return NO;
+    NSArray<NSString *> *ids = SLDisplayLayoutElementIdentifiers();
+    if (!ids) return NO;
+    NSString *prefix = [NSString stringWithFormat:@"sceneID:%@-", bundleId];
+    NSString *exact = [NSString stringWithFormat:@"sceneID:%@", bundleId];
+    for (NSString *ident in ids) {
+        if ([ident isEqualToString:exact] || [ident hasPrefix:prefix] ||
+            [ident isEqualToString:bundleId] || [ident containsString:bundleId]) return YES;
+    }
+    return NO;
+}
+
+NSString *SLFrontLayoutSummary(void) {
+    NSArray<NSString *> *ids = SLDisplayLayoutElementIdentifiers();
+    if (!ids) return nil;
+    if (ids.count == 0) return @"<空>";
+    NSMutableArray<NSString *> *brief = [NSMutableArray array];
+    for (NSString *ident in ids) {
+        NSString *s = ident;
+        NSRange colon = [s rangeOfString:@":"];
+        if (colon.location != NSNotFound && colon.location + 1 < s.length) s = [s substringFromIndex:colon.location + 1];
+        if (s.length > 48) s = [s substringToIndex:48];
+        [brief addObject:s];
+    }
+    return [brief componentsJoinedByString:@"|"];
+}
+
 BOOL SLInteractionBlocked(void) {
     // 前台有普通 App 时，主屏触发不该抢；只有前台就是 SpringBoard 自己在主屏时才放行。
     Class sb = NSClassFromString(@"SpringBoard");
