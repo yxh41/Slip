@@ -14,9 +14,6 @@
 + (void)triggerOpenWithBundleId:(NSString *)bundleId;
 /// 关闭所有已开窗口（外部 close 通知用）。
 + (void)closeAllWindows;
-/// v0.1.69：同名 App 全屏去重 —— 找到托管这条受保护 scene 的小窗并关闭（不交还全屏）；
-/// 刚开窗 2.5s 内的系统过场零降级调用忽略（返回 NO，仅留痕）。
-+ (BOOL)closeWindowHostingScene:(id)scene;
 /// v0.1.48：SpringBoard 全局触摸入口（UIApplication sendEvent:）分发前的悬挂卡点按兜底
 + (BOOL)handleGlobalDockedTouchAtPoint:(CGPoint)point;
 /// v0.1.54：只判断不触发——供 _UISystemGestureManager 识别器决定是否接管本根手指

@@ -408,16 +408,7 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
     [self probeForGeneration:gen];
 }
 
-/// v0.1.69：本会话是否正托管这条 scene（只认当前持有、未关闭的那条）。
-- (BOOL)hostsScene:(id)scene {
-    if (!scene || !_scene) return NO;
-    if ((id)_scene == scene) return YES;
-    NSString *a = [_scene respondsToSelector:@selector(identifier)] ? [_scene identifier] : nil;
-    NSString *b = [scene respondsToSelector:@selector(identifier)] ? [scene identifier] : nil;
-    return a.length > 0 && b.length > 0 && [a isEqualToString:b];
-}
-
-- (void)close {
+- (void)closeSessionBackgroundingApplication:(BOOL)backgroundApplication {
     NSUInteger gen = ++_generation;
     _state = SLHostStateReleasing;
     SLLog(@"[host] close gen=%lu scene=%@", (unsigned long)gen, _scene ? [_scene identifier] : @"nil");
@@ -445,9 +436,18 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
     if (hm && [hm respondsToSelector:@selector(disableHostingForRequester:)]) {
         @try { [hm disableHostingForRequester:SLRequester]; } @catch (NSException *e) {}
     }
-    if (scene) {
+    if (scene && backgroundApplication) {
         SLUpdateSceneSettings(scene, NO);
     }
+}
+
+- (void)close {
+    [self closeSessionBackgroundingApplication:YES];
+}
+
+/// v0.1.70：只释放 presenter / 解除保护，不把 scene 改回后台（同名 App 已全屏激活时用）。
+- (void)closeKeepingApplication {
+    [self closeSessionBackgroundingApplication:NO];
 }
 
 #pragma mark - 探测与激活
@@ -884,6 +884,15 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
     [session close];
     [_sessions removeObject:session];
     SLLog(@"[host] 多会话 关闭会话 剩=%lu", (unsigned long)_sessions.count);
+}
+
+/// v0.1.70：去重关窗 —— 释放宿主但不把同名 App 的 scene 改回后台（系统正全屏显示它）。
+- (void)closeSessionKeepingApplication:(SLSceneSession *)session {
+    if (!session) return;
+    session.delegate = nil;
+    [session closeKeepingApplication];
+    [_sessions removeObject:session];
+    SLLog(@"[host] 多会话 关闭会话（保留 App 前台） 剩=%lu", (unsigned long)_sessions.count);
 }
 
 - (void)protectedSceneDidDie {

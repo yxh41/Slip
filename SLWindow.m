@@ -44,11 +44,12 @@ static const CGFloat SLHandleSideBias = 24.0;   // v0.1.37：下方空间比上�
 // v0.1.34：弧线加粗更圆润（粗 2.5→3.5、半径 18→20），挂靠态不显示手柄，出现/按压缩放弹性（Q 弹）
 // v0.1.38：再粗再圆润（粗 3.5→5.0、半径 20→24）；浮卡自由移动接近屏幕左右边缘一定距离时只显示远离边缘那一枚。
 static const CGFloat SLCornerGripRadius = 24.0;  // 圆弧半径（1/4 圆，更大更圆润）
-static const CGFloat SLCornerGripGap = 3.0;      // 弧线最靠近卡片角的间隙（贴在卡片外侧）
+static const CGFloat SLCornerGripGap = 1.0;      // v0.1.70：3→1，圆弧更贴近卡片外侧
 static const CGFloat SLCornerGripThick = 5.0;    // 弧线线粗（更粗更 Q）
 static const CGFloat SLCornerGripHitIn = 12.0;   // 命中区向卡片内延伸 12pt
 static const CGFloat SLCornerGripHitOut = 28.0;  // 命中区向卡片外延伸 28pt ⇒ 命中 40x40
-static const CGFloat SLCornerGripEdgeDist = 44.0; // v0.1.38：浮卡距屏幕左/右边缘 <=44pt 视为"接近边缘" ⇒ 只显另一侧圆弧
+static const CGFloat SLCornerGripEdgeDist = 20.0; // v0.1.70：44→20，贴得更近才隐藏（近侧隐藏/近底两弧隐藏）
+static const NSTimeInterval SLCornerGripIdleHide = 3.0; // v0.1.70：浮卡静置 3s 无触摸 ⇒ 两枚圆弧自动隐藏，触摸再出现
 // v0.1.39：挂靠顶部两角的纵向起点（状态栏/刘海下方）+ 贴底时两枚圆弧都隐藏
 static const CGFloat SLDockTopInset = 52.0;
 // v0.1.40：挂靠（悬挂）更小的固定尺寸比例：156 × 0.46 ≈ 72 宽、72 × 844/390 ≈ 156 高（只作缩略图，不操作内容）
@@ -77,6 +78,14 @@ static NSInteger sSLActiveSlot = -1;
 + (SLWindow *)peerOccupyingDockState:(SLWindowState)state excluding:(SLWindow *)excl;
 + (void)focusWindow:(SLWindow *)w restoreBundle:(NSString *)bundleId;
 + (void)relayoutDockedWindows;
+/// v0.1.70：同 App 去重 —— 前台监控（参考 flyme 0.35s 轮询 frontmostApplication），绝不在场景降级钩子里同步关窗。
++ (void)startDedupeMonitorIfNeeded;
++ (void)dedupeMonitorTick:(NSTimer *)timer;
+- (void)closeKeepingApplicationForeground;
+- (void)closeHandingBack:(BOOL)handBack keepApplicationForeground:(BOOL)keep;
+- (void)sl_noteGripsActivity;
+- (void)sl_armGripsIdleTimer;
+- (void)sl_gripsIdleTick;
 @end
 
 #pragma mark - 卡片（整屏画布等比缩放呈现面）
@@ -737,6 +746,12 @@ static void SLEnsureTopRightHintWindow(void) {
     BOOL _dockHintHot;       // 拖动中卡片进入提示区 ⇒ 提示高亮「松手悬挂」
     BOOL _dockHintShown;     // 上一帧提示是否可见（只打变化日志）
     SLDockHintView *_dockHint;
+    // v0.1.70：同 App 全屏去重监控（先观察到前台不是目标 App，之后目标 App 再成为前台 ⇒ 关小窗保留全屏）
+    BOOL _dedupeArmed;
+    // v0.1.70：圆弧手柄静置 3s 自动隐藏 / 触摸唤醒
+    BOOL _gripsIdleHidden;
+    BOOL _gripsIdleTimerArmed;
+    NSTimeInterval _gripsLastActivity;
 }
 
 /// v0.1.51：悬挂卡点按屏蔽期开关。animateCardToFrame: 会在 Began 当帧同步把 _state 切回 Float
@@ -1027,28 +1042,51 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     }
 }
 
-/// v0.1.69：同名 App 全屏去重 —— 用户从图标/多任务重新全屏打开某 App 时，关掉托管同一 App 的小窗
-/// （保留全屏，不交还）。开窗 2.5s 内系统过场也会对受保护 scene 发零降级调用
-/// （历史日志：+0.04s / +0.7s / +1.9s 均出现过），宽限期内只留痕不关窗。
-+ (BOOL)closeWindowHostingScene:(id)scene {
-    if (!scene) return NO;
+/// v0.1.70：同 App 只留一个 —— 参考 flyme checkLockState: 的 0.35s 前台轮询：
+/// 只有先观察到「前台不是目标 App」（=armed，比如回到桌面/打开别的 App），之后目标 App 再次成为前台
+/// ⇒ 判定用户从图标/多任务全屏重开了同名 App ⇒ 关掉小窗，但只释放我们的宿主、不把 scene 改回后台。
+/// 🔴 v0.1.69 曾把关窗放在 UIApplicationSceneDeactivationManager 降级钩子里同步做：
+///    关闭会话会调 SLUpdateSceneSettings(scene, NO) → updateSettings → 重入降级管理器，
+///    把 SpringBoard 带进安全模式；参考 flyme/gracesplit 都在钩子里只改 settings，重活异步到主队列。
+static NSTimer *sSLDedupeTimer = nil;
+
++ (void)startDedupeMonitorIfNeeded {
+    if (sSLDedupeTimer && sSLDedupeTimer.valid) return;
+    sSLDedupeTimer = [NSTimer timerWithTimeInterval:0.35
+                                            target:self
+                                          selector:@selector(dedupeMonitorTick:)
+                                          userInfo:nil
+                                           repeats:YES];
+    [[NSRunLoop mainRunLoop] addTimer:sSLDedupeTimer forMode:NSRunLoopCommonModes];
+}
+
++ (void)dedupeMonitorTick:(NSTimer *)timer {
+    (void)timer;
+    BOOL anyOpen = NO;
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     for (NSInteger i = 0; i < SLMaxWindows; i++) {
         SLWindow *w = [self windowForSlot:i];
-        if (!w->_open || w->_closing || !w->_session) continue;
-        if (![w->_session hostsScene:scene]) continue;
-        NSTimeInterval age = now - w->_openStamp;
-        if (age < 2.5) {
-            SLLog(@"[window] 去重 忽略宽限期（开窗 %.2fs） 槽=%ld 目标=%@",
-                  age, (long)i, w->_bundleId ?: @"nil");
-            return NO;
+        if (!w->_open || w->_closing) continue;
+        anyOpen = YES;
+        if (w->_bundleId.length == 0) continue;
+        NSString *front = SLFrontmostAppBundleId();
+        if (front.length == 0) continue;
+        if (![front isEqualToString:w->_bundleId]) {
+            w->_dedupeArmed = YES;   // 目标 App 已不在前台 ⇒ 允许下一次「再次回到前台」触发去重
+            continue;
         }
-        SLLog(@"[window] 去重 前台重建同名 App ⇒ 关闭小窗 槽=%ld 目标=%@（受保护 scene 收到零降级）",
-              (long)i, w->_bundleId ?: @"nil");
-        [w close];
-        return YES;
+        if (!w->_dedupeArmed) continue;                 // 开窗瞬间 front 仍是目标 App，不算重开
+        if (now - w->_openStamp < 1.0) continue;        // 刚开窗过渡期忽略
+        w->_dedupeArmed = NO;
+        SLLog(@"[window] 去重 同名 App 全屏重开 ⇒ 关闭小窗（保留全屏） 槽=%ld 目标=%@ 前台=%@",
+              (long)i, w->_bundleId, front);
+        [w closeKeepingApplicationForeground];
     }
-    return NO;
+    if (!anyOpen && sSLDedupeTimer) {
+        [sSLDedupeTimer invalidate];
+        sSLDedupeTimer = nil;
+        SLLog(@"[window] 去重 监控停止（无打开窗口）");
+    }
 }
 
 - (instancetype)initWithSlot:(NSInteger)slot {
@@ -1189,6 +1227,58 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
                       SLHandleWidth, SLHandleHeight);
 }
 
+/// v0.1.70：浮卡静置 3s 无触摸 ⇒ 圆弧自动隐藏；再次触摸浮卡/把手/圆弧立即重新出现并重新计时。
+- (void)sl_noteGripsActivity {
+    if (!_open || _closing || ![self cornerGripsVisible]) return;
+    _gripsLastActivity = [NSDate timeIntervalSinceReferenceDate];
+    if (_gripsIdleHidden) {
+        _gripsIdleHidden = NO;
+        _gripsIdleTimerArmed = NO;
+        [self syncChromeFrame];
+        SLLog(@"[window] 角落手柄 触摸唤醒（重新显示） 槽=%ld", (long)_slot);
+    }
+    [self sl_armGripsIdleTimer];
+}
+
+- (void)sl_armGripsIdleTimer {
+    if (_gripsIdleTimerArmed) return;
+    _gripsIdleTimerArmed = YES;
+    [self sl_gripsIdleTick];
+}
+
+- (void)sl_gripsIdleTick {
+    if (!_gripsIdleTimerArmed) return;
+    if (!_open || _closing || ![self cornerGripsVisible]) {
+        _gripsIdleTimerArmed = NO;
+        return;
+    }
+    NSTimeInterval elapsed = [NSDate timeIntervalSinceReferenceDate] - _gripsLastActivity;
+    if (elapsed < SLCornerGripIdleHide) {
+        NSTimeInterval remain = SLCornerGripIdleHide - elapsed;
+        __weak SLWindow *weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(remain * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            SLWindow *strongSelf = weakSelf;
+            if (!strongSelf || !strongSelf->_gripsIdleTimerArmed) return;
+            [strongSelf sl_gripsIdleTick];
+        });
+        return;
+    }
+    if (_resizeActive ||
+        _topPan.state == UIGestureRecognizerStateBegan || _topPan.state == UIGestureRecognizerStateChanged ||
+        _cornerPan.state == UIGestureRecognizerStateBegan || _cornerPan.state == UIGestureRecognizerStateChanged) {
+        _gripsLastActivity = [NSDate timeIntervalSinceReferenceDate];
+        [self sl_gripsIdleTick];
+        return;
+    }
+    _gripsIdleTimerArmed = NO;
+    if (_gripsIdleHidden) return;
+    _gripsIdleHidden = YES;
+    [self syncChromeFrame];
+    SLLog(@"[window] 角落手柄 静置 %.0fs 自动隐藏（触摸浮卡再出现） 槽=%ld",
+          SLCornerGripIdleHide, (long)_slot);
+}
+
 /// v0.1.33：角落圆弧手柄容器（r×r 包围盒外扩线宽余量），贴在卡片左右下角**外侧** gap 处。
 - (CGRect)cornerGripFrameForCardFrame:(CGRect)cf right:(BOOL)right {
     CGFloat r = SLCornerGripRadius;
@@ -1296,8 +1386,13 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     }
     // v0.1.34：角落手柄显隐统一在这里管——挂靠/收纳隐藏，回到浮卡时重新出现并 Q 弹一下
     // v0.1.38：浮卡贴左/右边缘时只显远离边缘那一侧（单侧显隐切换时补一次弹入并打日志）
-    BOOL showGrips = [self cornerGripsVisible];
+    BOOL gripsBase = [self cornerGripsVisible];
+    BOOL showGrips = gripsBase && !_gripsIdleHidden;   // v0.1.70：静置 3s 后自动隐藏，触摸再唤醒
     if (showGrips) {
+        if (!_gripsIdleTimerArmed) {
+            _gripsLastActivity = [NSDate timeIntervalSinceReferenceDate];
+            [self sl_armGripsIdleTimer];
+        }
         CGRect cf = [self visualCardFrame];
         BOOL visR = [self cornerGripRightVisibleForCardFrame:cf];
         BOOL visL = [self cornerGripLeftVisibleForCardFrame:cf];
@@ -1325,13 +1420,18 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
         _cornerGripL.frame = CGRectZero;
         _cornerGripR.hidden = YES;
         _cornerGripL.hidden = YES;
+        if (!gripsBase) {
+            _gripsIdleHidden = NO;
+            _gripsIdleTimerArmed = NO;
+        }
         if (_gripsShown) {
             _gripsShown = NO;
             _gripShownR = NO;
             _gripShownL = NO;
             [_cornerGripR resetAnimation];
             [_cornerGripL resetAnimation];
-            if (_open && !_closing) SLLog(@"[window] 角落手柄 隐藏（%@） 槽=%ld", SLWindowStateName(_state), (long)_slot);
+            if (_open && !_closing && !(gripsBase && _gripsIdleHidden))
+                SLLog(@"[window] 角落手柄 隐藏（%@） 槽=%ld", SLWindowStateName(_state), (long)_slot);
         }
     }
     // v0.1.48/52：对齐 flyme 挂靠态 floatingHostView.userInteractionEnabled=NO 与
@@ -1423,6 +1523,15 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
                     _dockSwallowTouch = nil;
                 }
                 return;   // 悬挂按下已回浮卡：这一串移动/抬起事件整个吞掉，不再派发
+            }
+        } else {
+            // v0.1.70：浮卡态任何触摸（卡片/把手/圆弧/托管内容）都算「有触发」⇒ 唤醒圆弧并重置 3s 隐藏计时
+            for (UITouch *t in event.allTouches) {
+                if (t.phase == UITouchPhaseBegan || t.phase == UITouchPhaseMoved ||
+                    t.phase == UITouchPhaseEnded || t.phase == UITouchPhaseCancelled) {
+                    [self sl_noteGripsActivity];
+                    break;
+                }
             }
         }
     }
@@ -1634,6 +1743,8 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     _openStamp = [NSDate timeIntervalSinceReferenceDate];
     _open = YES;
     _closing = NO;
+    _dedupeArmed = NO;   // v0.1.70：新开窗先不 arm（避免开窗瞬间误判同名 App 已全屏）
+    [SLWindow startDedupeMonitorIfNeeded];
     // v0.1.30 D2：默认打开形态取设置（float / dockedRight / dockedLeft）；
     // 挂靠开局时不再等 0.45s 自动吸附，直接落到对应角落。
     // v0.1.55：上滑停驻进入（hintOpen）⇒ 强制居中浮卡起步 + 关闭自动吸附 + 常驻右上角悬挂提示。
@@ -1668,6 +1779,8 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     _resizeActive = NO;
     // v0.1.36（P0-7）：被踢位/复用时重放角落手柄出现弹性
     _gripsShown = NO;
+    _gripsIdleHidden = NO;
+    _gripsIdleTimerArmed = NO;
     [_cornerGripR resetAnimation];
     [_cornerGripL resetAnimation];
     // v0.1.18：每次开窗重置触摸诊断计数，避免只打一次、后续失灵时无日志可查
@@ -1751,10 +1864,22 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     [self closeHandingBack:NO];
 }
 
+/// v0.1.70：去重关窗 —— 不交还全屏、也不把托管 scene 改回后台（同名 App 已被系统全屏激活）。
+- (void)closeKeepingApplicationForeground {
+    [self closeHandingBack:NO keepApplicationForeground:YES];
+}
+
 /// handBack=YES：关窗后把该 App 交还全屏（上滑收起用）。
 - (void)closeHandingBack:(BOOL)handBack {
+    [self closeHandingBack:handBack keepApplicationForeground:NO];
+}
+
+- (void)closeHandingBack:(BOOL)handBack keepApplicationForeground:(BOOL)keep {
     if (!_open || _closing) return;
     _closing = YES;
+    _dedupeArmed = NO;
+    _gripsIdleHidden = NO;
+    _gripsIdleTimerArmed = NO;
     _dockRestoreBlocking = NO;
     // v0.1.45：关窗立刻撤下悬挂交互盾
     _dockShield.hidden = YES;
@@ -1781,7 +1906,8 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     NSString *handBackBundle = handBack ? closingBundle : nil;
     SLLog(@"[window] close 槽=%ld 目标=%@", (long)_slot, closingBundle ?: @"nil");
     SLHostedRemoveBundleId(closingBundle);
-    [[SLSceneHost shared] closeSession:_session];
+    if (keep) [[SLSceneHost shared] closeSessionKeepingApplication:_session];
+    else [[SLSceneHost shared] closeSession:_session];
     _session = nil;
     _bundleId = nil;
     CGFloat cur = hypot(_card.transform.a, _card.transform.c);

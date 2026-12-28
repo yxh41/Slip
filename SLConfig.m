@@ -586,6 +586,25 @@ static NSString *SLFrontBundleId(id app) {
     return nil;
 }
 
+/// v0.1.70：当前前台 App bundleID（与 flyme FLMFrontmostApplicationIdentifier 同路）。
+NSString *SLFrontmostAppBundleId(void) {
+    Class wsCls = NSClassFromString(@"SBMainWorkspace");
+    id ws = (wsCls && [wsCls respondsToSelector:@selector(sharedInstance)])
+        ? ((id (*)(id, SEL))objc_msgSend)(wsCls, @selector(sharedInstance)) : nil;
+    SEL fmSel = NSSelectorFromString(@"frontmostApplication");
+    if (ws && [ws respondsToSelector:fmSel]) {
+        NSString *bid = SLFrontBundleId(((id (*)(id, SEL))objc_msgSend)(ws, fmSel));
+        if (bid.length > 0) return bid;
+    }
+    UIApplication *sb = [UIApplication sharedApplication];
+    SEL accSel = NSSelectorFromString(@"_accessibilityFrontMostApplication");
+    if ([sb respondsToSelector:accSel]) {
+        NSString *bid = SLFrontBundleId(((id (*)(id, SEL))objc_msgSend)(sb, accSel));
+        if (bid.length > 0) return bid;
+    }
+    return nil;
+}
+
 BOOL SLInteractionBlocked(void) {
     // 前台有普通 App 时，主屏触发不该抢；只有前台就是 SpringBoard 自己在主屏时才放行。
     Class sb = NSClassFromString(@"SpringBoard");

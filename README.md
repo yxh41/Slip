@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.69）
+# 轻窗 Slip（PoC · v0.1.70）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -54,10 +54,11 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
   **v0.1.67：上滑停驻的最终触发改为「系统 App 卡片接触右上角占位框，松手才悬挂」**——上滑停住出占位框后，系统把当前 App 缩成的跟手卡片（读 SpringBoard switcher 卡片视图的 presentationLayer 真实矩形）与占位框相交即就绪并高亮「松手悬挂」，松手才真正悬挂；不松手把卡片移开（不再接触）就绪状态立刻解除，松手时交还系统正常回主屏——不再要求手指精确拖进占位框。
   **v0.1.66：上滑停驻改由 `_UISystemGestureManager` 仲裁层接管**——按 App 统计确认次数与 Moved 事件数完全对应（确认全 ≥16、未确认全 ≤14），瓶颈是系统手势提前取消触摸而非灵敏度；新识别器平时保持 Possible 只观察轨迹，确认停住那一刻才 `activateLock` 进 Began 压住系统主屏手势锁定后续 Moved/Ended，快速上滑仍照常回主屏。
   **v0.1.69：上滑悬停「松手即悬挂」（不再读卡片接触）+ 同 App 只留一个实例**——① 阈值 90→60pt，悬停确认（「指示条上方一点」上滑停住 0.06s）即就绪、占位框直接高亮「松手悬挂」，删除 v0.1.67 的 switcher 卡片矩形识别（无需当前 App 缩成卡片）；② 托管 scene 收到零降级（`reasons==0`）= 同名 App 被全屏重新激活 ⇒ 自动关掉该 App 的悬挂小窗（开窗 2.5s 宽限期内的系统过场调用忽略）。
+  **v0.1.70：修 SpringBoard 安全模式 + 移除底部中段上滑停驻 + 圆弧手柄收口**——① 撤掉 v0.1.69 在场景降级钩子里同步关窗（重入 scene 更新会把 SpringBoard 带进安全模式）与底部中段上滑停驻触发（正常回主屏太容易误触）；同 App 去重参考 flyme 改为 0.35s 主线程轮询前台 App，关小窗只释放宿主、不把已全屏的 App 改回后台；② 圆弧距卡片 3→1pt、静置 3s 自动隐藏 / 触摸唤醒、近边隐藏阈值 44→20pt。
 - **自由缩放（v0.1.34 D3 → v0.1.39）**：卡片**外侧左下角 + 右下角各一枚圆弧拉伸手柄**（**v0.1.38 半径 24pt、线粗 5pt 圆头**，
-  距卡片角 3pt 悬在卡片外，不占卡片内容），**只在浮卡态显示**（挂靠四角、收纳细条时隐藏），
-  **浮卡自由移动靠近屏幕左/右边缘 ≤44pt 时只显示远离边缘那一枚圆弧**（近左边缘只显右弧、近右边缘只显左弧），
-  **v0.1.39：浮卡快贴近屏幕底部（底缝 ≤44pt）时两枚圆弧都不显示**（底角弧会挤到 Home 条/屏边）；
+  距卡片角 3pt（**v0.1.70：1pt**）悬在卡片外，不占卡片内容，**静态 3s 自动隐藏、触摸浮卡再出现**），**只在浮卡态显示**（挂靠四角、收纳细条时隐藏），
+  **浮卡自由移动靠近屏幕左/右边缘 ≤44pt（**v0.1.70：20pt**）时只显示远离边缘那一枚圆弧**（近左边缘只显右弧、近右边缘只显左弧），
+  **v0.1.39：浮卡快贴近屏幕底部（底缝 ≤44pt；**v0.1.70：20pt**）时两枚圆弧都不显示**（底角弧会挤到 Home 条/屏边）；
   出现带 Q 弹缩放（**v0.1.37：0.30→1.36→0.90→1.10→1.0 + 弧线描边画出 + 从卡片角旋转甩出 + 淡入**）、按住鼓起 1.30 + 投影加深、松手弹性回弹（**v0.1.40：只有抓的那一侧回弹，另一侧不再跟着播动画**）；
   按住拖动直接等比缩放（60%~135%，同时不超过屏宽）：拖右下角以左上角为锚点、拖左下角以右上角为锚点，松手记住；
   命中区 40×40（卡片角内 12pt + 卡外 28pt）。
@@ -86,6 +87,21 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.70**：修 SpringBoard 安全模式（对照参考实现重构去重）+ 彻底移除底部中段上滑停驻 + 圆弧手柄收口
+  - **用户反馈**：v0.1.69 容易导致 SpringBoard 进安全模式，让先看参考项目怎么做的；底部中段起手太容易触发（用户拍板：**彻底关掉该触发**）；两枚圆弧再贴近浮窗一些、静置 3 秒隐藏直到有触摸再出来；靠边隐藏阈值再收紧。
+  - **参考实现对照**：
+    - flyme `SceneLifecycle.xm`：`UIApplicationSceneDeactivationManager -_setDeactivationReasons:onScene:withSettings:reason:` 里**只 `FLMPatchSceneSettings(settings)` + `%orig(0, scene, settings, reason)`**，绝不关窗/改 scene；受保护 scene 销毁通知也是 `dispatch_async(main)` 再 post；
+    - flyme `Tweak.xm` 同 App 去重：`beginLockMonitoring` 起 0.35s `NSTimer` 轮询 `FLMFrontmostApplicationIdentifier()`（`SBMainWorkspace.frontmostApplication` 优先，兜底 `_accessibilityFrontMostApplication`）——先观察到前台不是目标 App（`floatingExternalActivationArmed=YES`），之后目标 App 再次成为前台 ⇒ `closeFloatingWindowKeepingApplication:NO`，注释明确「Release only our presenter; backgrounding here would black out the fullscreen app」；
+    - gracesplit `gsForegroundAppChanged` 同样 `dispatch_async(dispatch_get_main_queue(), …)` 后再处理前台切换，不在系统回调里同步做重活。
+  - **根因**：v0.1.69 在 `_setDeactivationReasons:` 受保护分支里收到 `reasons==0` 就同步 `[w close]` ⇒ `SLSceneHost closeSession:` ⇒ `SLUpdateSceneSettings(scene, NO)`（`setForeground:NO / setBackgrounded:YES` + `updateSettings:`）⇒ **在降级管理器回调里重入 scene 更新**，且关窗带 UIKit 动画/视图操作；非主线程或重入都会让 SpringBoard 崩进安全模式。叠加 v0.1.69 把阈值降到 60pt/0.06s，正常上滑回主屏也频繁误入悬挂流程。
+  - **实现**：
+    - 删除 `SLWindow +closeWindowHostingScene:` / `SLSceneSession -hostsScene:` 与降级钩子里的去重分支；钩子恢复为只 `SLPatchProtectedSceneSettings(settings)` + `%orig(0, scene, settings, reason)`；
+    - `SLConfig` 新增 `SLFrontmostAppBundleId()`（与 flyme 同路：`SBMainWorkspace.frontmostApplication` 优先，兜底 `_accessibilityFrontMostApplication`）；
+    - `SLWindow` 新增 0.35s 主线程 `NSTimer` 去重监控：`+startDedupeMonitorIfNeeded` / `+dedupeMonitorTick:`，`openWithBundleId:` 启动、无打开窗口时自动停；每窗 `_dedupeArmed`（先看到前台 ≠ 目标才 arm；开窗 1s 内与未 arm 不触发），命中日志 `去重 同名 App 全屏重开 ⇒ 关闭小窗（保留全屏） 槽=… 目标=… 前台=…`；
+    - `SLSceneSession` 新增 `-closeKeepingApplication`、`SLSceneHost` 新增 `-closeSessionKeepingApplication:`、`SLWindow` 新增 `-closeKeepingApplicationForeground`：只解除保护 + `invalidatePresenter` + 禁用 hosting，**跳过** `SLUpdateSceneSettings(scene, NO)`，不交还全屏、也不把已全屏的 App 改回后台；
+    - `Tweak.xm` 整体删除底部中段上滑停驻（v0.1.60~v0.1.69 的 `SLHomeSwipeSystemGestureRecognizer`、采样器、`SLHomeDock*` 守门与占位框调用及其在 `%ctor` 的注册，约 -420 行）；当前小窗入口只剩左下/右下角上滑、下角长按选择器、外部通知；
+    - 圆弧手柄：`SLCornerGripGap` 3→**1pt**；`SLCornerGripEdgeDist` 44→**20pt**（左右近边只显对侧弧、底缝 ≤20pt 两弧全隐）；新增 `SLCornerGripIdleHide=3s` 静置自动隐藏——`_gripsIdleHidden` + 时间戳延迟检查（`sl_noteGripsActivity` / `sl_armGripsIdleTimer` / `sl_gripsIdleTick`，拖动/拉伸中不隐藏），`SLWindow -sendEvent:` 收到任意触摸（卡片/把手/圆弧/托管内容）即唤醒两弧并重新计时；日志 `角落手柄 触摸唤醒（重新显示）` / `角落手柄 静置 3s 自动隐藏（触摸浮卡再出现）`。
+  - 判据升至 v0.1.70。
 - **v0.1.69**：上滑悬停「松手即悬挂」不再依赖卡片接触 + 同 App 只保留一个实例
   - **用户需求**：①「指示条上一点的位置上滑都能触发，连当前 app 上滑成卡片都不用」；②「悬挂的 app 跟全屏 app 是同一个的时候，存在一个就好 —— 比如 qq 悬挂了，还能从图标打开全屏 qq，悬挂的还在」。
   - **真机（v0.1.68，562 行，全为 `com.apple.Preferences`）**：14 次悬停确认、8 次收成小窗；大量 `卡片 已识别 … 矩形={{0,0},{390,844}}`（整屏视图、并未缩卡）也被判 `接触=是` 直接触发 —— 卡片矩形判定既不可靠也无必要；另见底部起手 `hitTest 入口 于=外 raw=(196,831)`。
@@ -919,23 +935,26 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
       松手 `[window] 拖入悬挂提示 ⇒ 悬挂右上角 槽=0` + `形态 右上挂靠 可视=72x156 …`，提示消失（`右上角悬挂提示 隐藏（右上挂靠）`）。
     - 普通快速上滑（0.25s 内位移 ≥8pt）仍正常回主屏；已开着 Slip 小窗时底部中段不拦截；锁屏态不触发。
 
-24. **同 App 只留一个实例：全屏重开同名 App ⇒ 关掉悬挂小窗（v0.1.69）**：
-    - 先把 App A 悬挂成小窗（右上角挂靠），再从桌面图标 / 多任务全屏打开同一个 App A：
-      日志应出现 `去重 前台重建同名 App ⇒ 关闭小窗 槽=… 目标=<A>（受保护 scene 收到零降级）`，小窗关闭、只留全屏 A；
-    - 刚开小窗 2.5s 内系统过场会短暂对受保护 scene 传 `reasons=0`，此时只留痕：
-      `去重 忽略宽限期（开窗 0.04s） 槽=… 目标=<A>`，**不应**关窗；若 2.5s 后出现该行且小窗被误关，把整段日志发我；
-    - 悬挂的是 App B 而全屏打开 App A（不同名）⇒ 不应出现 `去重 …`，B 小窗保持显示。
+25. **圆弧拉伸手柄收口（v0.1.70）**：
+    - 浮卡时两枚圆弧贴近卡片底角外侧 `SLCornerGripGap=1pt`（日志 `角落拉伸手柄 … 间隙1 …`）；
+    - 浮卡静置 3s 无触摸 ⇒ 日志 `角落手柄 静置 3s 自动隐藏（触摸浮卡再出现）`，两弧隐藏；
+      再触摸浮卡任意位置 / 把手 / 圆弧 ⇒ `角落手柄 触摸唤醒（重新显示）`，两弧重新出现并开始新一轮 3s 计时（拖动/拉伸过程中不隐藏）；
+    - 卡片靠近屏幕左/右边缘 ≤**20pt** 才隐藏近侧圆弧（只显对侧，日志 `角落手柄 侧显隐 右=… 左=…（近左边缘 ⇒ 只显右弧）`）；
+      卡片底边距屏幕底部 ≤**20pt** 才两弧都隐藏（`近底边缘 ⇒ 两弧都不显`）。
 
-23. **系统原生上滑悬停 ⇒ 右上角占位框 ⇒ 松手直接悬挂（v0.1.60 / v0.1.65 / v0.1.66 / v0.1.69）**：
-    - 全屏 App 底部中段（x 117~273、底 100pt）按系统原本方式上滑到 **≥60pt**（v0.1.69，原 90pt）**手指不要松开、停住约 0.06s**（v0.1.65），
-      右上角出现「拖至此处小窗」占位框（日志先 `达阈值 上滑=…pt`，再
-      `悬停确认 上滑=…pt 前台=… 漂移=…pt 上移=…pt ⇒ 右上角占位框高亮「松手悬挂」（无需卡片收缩）`）；
-    - v0.1.69 起：**悬停确认即就绪**，不需要当前 App 上滑缩成卡片、也不再有 `卡片 已识别 / 卡片接触右上角占位框` 日志；
-      此时松手 ⇒ `松手（已就绪，无需卡片接触）⇒ 直接悬挂右上角 前台=…` +
-      `开局形态 右上挂靠（… → 上滑停驻松手右上角占位框 ⇒ 直接右上挂靠）`；
-    - 未就绪就松手或手指回落 <40pt（`手指回落取消悬停`）⇒ `松手时未就绪（系统取消或已回落）⇒ 交还系统（正常回主屏）`；
-    - 若仍未出占位框：看 `观察结束 峰值=… 末次=… 事件=… 前台=… 相位=…`——`事件=0` 是系统没把 Moved 转发给 SpringBoard；
-      `峰值 <60pt` 是没滑够；`相位=被系统取消` 是系统手势抢断；`峰值≥60pt` 且 `相位=松手` 是停驻不足 0.06s（或期间漂移 >10pt / 上移 >6pt）。
+24. **同 App 只留一个实例：全屏重开同名 App ⇒ 关掉悬挂小窗（v0.1.69 → v0.1.70 改前台轮询）**：
+    - 先把 App A 开成小窗，回桌面 / 切到别的 App（前台 ≠ A，监控自动 arm），再从图标 / 多任务全屏打开 App A：
+      日志应出现 `去重 同名 App 全屏重开 ⇒ 关闭小窗（保留全屏） 槽=… 目标=<A> 前台=<A>` +
+      `[host] 多会话 关闭会话（保留 App 前台） 剩=…` + `[window] close 槽=…`，小窗关闭、全屏 A 正常显示（不黑屏、不被切后台、不进安全模式）；
+    - 开窗 1s 内或前台始终是 A（未 arm）⇒ 不触发去重；
+    - 悬挂的是 App B 而全屏打开 App A（不同名）⇒ 不出现 `去重 …`，B 小窗保持显示；
+    - 全部小窗关闭后监控自动停：`去重 监控停止（无打开窗口）`。
+
+23. **底部中段上滑悬停触发（v0.1.60 ~ v0.1.69，v0.1.70 已整体移除）**：
+    - v0.1.70 起不再注册 `SLHomeSwipeSystemGestureRecognizer`，日志里不应再出现 `上滑停驻 观察起手 / 达阈值 / 悬停确认 / 收成小窗`，也不再有右上角占位框；
+      正常从底部上滑回主屏 / 进多任务不再被 Slip 拦截；
+    - 当前小窗入口：左下 / 右下角上滑（触发区）、下角长按 0.28s 开选择器、外部通知 `com.yxh41.slip.open` / `com.yxh41.slip.close`；
+    - 安全模式回归：降级钩子只应出现 `[keeper] 降级钩子进入 … 受保护=… reasons=…`（不关窗）；若仍进安全模式，把 `Slip-Diagnostic.log` 末尾和 `SpringBoard` 的 `.ips` 发我。
 
 22. **只在桌面有效果（v0.1.59）**：
     - 桌面触发时 `open bundle=… 前key=SBHomeScreenWindow` 属误触发（v0.1.59 起桌面应直接 `hitTest 拒 … 前台=<none>` 不触发）；

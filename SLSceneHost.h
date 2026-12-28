@@ -24,8 +24,9 @@
 @property (nonatomic, readonly) NSUInteger generation;
 - (void)openBundleId:(NSString *)bundleId;
 - (void)close;
-/// v0.1.69：本会话是否正托管这条 scene（用于「同名 App 全屏重开时关掉小窗」去重）。
-- (BOOL)hostsScene:(id)scene;
+/// v0.1.70：同名 App 全屏去重关窗专用 —— 只解除保护并释放 presenter/宿主视图，
+/// 不把 scene 改回后台（此时系统已把同名 App 全屏激活，改后台会黑屏）。
+- (void)closeKeepingApplication;
 /// 受保护 scene 被系统销毁时由管理器逐一询问：只处理「本会话 scene 已失效」的那一条。
 - (void)handleProtectedSceneDidDie;
 @end
@@ -37,6 +38,8 @@
 - (SLSceneSession *)openSessionForBundleId:(NSString *)bundleId
                                   delegate:(id<SLSceneHostDelegate>)delegate;
 - (void)closeSession:(SLSceneSession *)session;
+/// v0.1.70：去重关窗 —— 同 closeSession:，但会话只释放宿主不把 scene 改后台。
+- (void)closeSessionKeepingApplication:(SLSceneSession *)session;
 /// v0.1.6：钩子发现受保护 FBScene 被系统销毁时调用；逐会话判定并让其窗口 fail-close，避免留黑卡。
 - (void)protectedSceneDidDie;
 @end

@@ -5,7 +5,7 @@
 extern "C" {
 #endif
 
-#define SL_VERSION "0.1.69"
+#define SL_VERSION "0.1.70"
 
 /// 外部唤起通知名（可在越狱终端 `notifyutil -p com.yxh41.slip.open` 触发）
 #define SL_OPEN_NOTIFICATION "com.yxh41.slip.open"
@@ -18,6 +18,11 @@ void SLLog(NSString *fmt, ...);
 /// 本次要托管的目标 App。读 ~/Library/Preferences/com.yxh41.slip.target 纯文本，
 /// 未配置时默认 Safari。写目标时只写这一行 bundleID，不带引号与换行也行。
 NSString *SLTargetBundleId(void);
+
+/// v0.1.70：当前前台 App 的 bundleID（SBMainWorkspace.frontmostApplication 优先，
+/// 取不到再兜底 UIApplication._accessibilityFrontMostApplication）。取不到返回 nil。
+/// 供 SLWindow 的「同名 App 全屏重开 ⇒ 关闭小窗」监控使用（参考 flyme 0.35s 轮询）。
+NSString *SLFrontmostAppBundleId(void);
 
 /// v0.1.24（C 批）：记住最近一次打开的目标；收藏与已安装 App 列表
 void SLRememberTarget(NSString *bundleId);
