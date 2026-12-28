@@ -66,7 +66,7 @@ static const CGFloat SLDockSlideMinDistance = 36.0;
 // v0.1.34：弧线加粗更圆润（粗 2.5→3.5、半径 18→20），挂靠态不显示手柄，出现/按压缩放弹性（Q 弹）
 // v0.1.38：再粗再圆润（粗 3.5→5.0、半径 20→24）；浮卡自由移动接近屏幕左右边缘一定距离时只显示远离边缘那一枚。
 // v0.1.72：圆弧随浮窗缩放等比变小（比例 = 当前可视卡片宽 / 逻辑基准宽，夹 0.55~1.15），半径/线粗/间隙/命中区同步缩放。
-static const CGFloat SLCornerGripOuterGap = 5.0; // v0.1.76：弧线相对卡片圆角外缘的恒定外偏移
+static const CGFloat SLCornerGripOuterGap = 5.0; // v0.1.77：弧线相对卡片圆角外缘的恒定外偏移
 /// v0.1.76：卡片视觉圆角半径（逻辑圆角 × 浮窗缩放比）
 static inline CGFloat SLCornerGripVisualCardRadius(CGFloat cardRadius, CGFloat scale) {
     return MAX(0.0, MIN(60.0, cardRadius)) * scale;
@@ -1489,7 +1489,7 @@ static NSTimer *sSLDedupeTimer = nil;
 }
 
 /// v0.1.76：圆弧与卡片圆角**同心**——圆心 = 卡片圆角圆心 (maxX-R, maxY-R) / (minX+R, maxY-R)，
-/// 弧半径 = R + 2.5pt 恒定外偏移，视觉曲率与设置圆角完全一致（0°~60° 任意档位都贴合）。
+/// 弧半径 = R + 5.0pt 恒定外偏移，视觉曲率与设置圆角完全一致（0°~60° 任意档位都贴合）。
 - (CGRect)cornerGripFrameForCardFrame:(CGRect)cf right:(BOOL)right {
     CGFloat sc = [self cornerGripScaleForCardFrame:cf];
     CGFloat R = SLCornerGripVisualCardRadius(SLCardCornerRadius(), sc);
@@ -1502,16 +1502,23 @@ static NSTimer *sSLDedupeTimer = nil;
     return CGRectMake(bx, cy - pad, r + pad * 2.0, r + pad * 2.0);
 }
 
-/// v0.1.77：命中区以**卡片外角**为基准（不是圆角圆心），向内 12pt、向外 28pt + 圆弧外偏移，
-/// 完整覆盖同心圆弧及外侧区域，手指按在弧线上一定能抓住拉伸。
+/// v0.1.78：命中区以**圆弧圆心（=卡片圆角圆心）**为起点，边长 = 弧半径 r + 内容差 12pt + 外容差 28pt。
+/// v0.1.76 只给了 40x40 固定边长（小于 r=34.5+容差），v0.1.77 改从卡片外角起算又只覆盖弧线中段 4~5pt；
+/// 本版按 r 动态扩张，0°~60° 任意圆角、任意缩放比下整条 90° 同心圆弧（含端点与外侧）都在命中区内。
 - (CGRect)cornerHitFrameForCardFrame:(CGRect)cf right:(BOOL)right {
-    CGFloat hk = MAX(0.70, MIN(1.20, [self cornerGripScaleForCardFrame:cf]));
+    CGFloat sc = [self cornerGripScaleForCardFrame:cf];
+    CGFloat hk = MAX(0.70, MIN(1.20, sc));
+    CGFloat R = SLCornerGripVisualCardRadius(SLCardCornerRadius(), sc);
+    CGFloat r = SLCornerGripArcRadius(SLCardCornerRadius(), sc);
     CGFloat inD = SLCornerGripHitIn * hk;
-    CGFloat outD = (SLCornerGripHitOut + SLCornerGripOuterGap) * hk;
+    CGFloat outD = SLCornerGripHitOut * hk;
+    CGFloat side = r + inD + outD;
+    CGFloat cx = right ? (CGRectGetMaxX(cf) - R) : (CGRectGetMinX(cf) + R);
+    CGFloat cy = CGRectGetMaxY(cf) - R;
     if (right) {
-        return CGRectMake(CGRectGetMaxX(cf) - inD, CGRectGetMaxY(cf) - inD, inD + outD, inD + outD);
+        return CGRectMake(cx - inD, cy - inD, side, side);
     }
-    return CGRectMake(CGRectGetMinX(cf) - outD, CGRectGetMaxY(cf) - inD, inD + outD, inD + outD);
+    return CGRectMake(cx - r - outD, cy - inD, side, side);
 }
 
 /// 命中区四周 10pt 容差 ⇒ 76x40；翻到底部时命中区跟着走。
@@ -1635,11 +1642,10 @@ static NSTimer *sSLDedupeTimer = nil;
             CGFloat RNow = SLCornerGripVisualCardRadius(cardRadius, gripScale);
             CGFloat rNow = SLCornerGripArcRadius(cardRadius, gripScale);
             CGFloat thickNow = MAX(2.6, SLCornerGripThick * gripScale);
-            CGFloat hkNow = MAX(0.70, MIN(1.20, gripScale));
+            CGRect hitNow = [self cornerHitFrameForCardFrame:cf right:YES];
             SLLog(@"[window] 角落手柄 随卡片圆角+缩放 圆角=%.0f° 卡片宽=%.0f 比例=%.0f%% ⇒ 视觉圆角=%.1f 同心圆弧 r=%.1f 线粗=%.1f 命中=%.0fx%.0f 槽=%ld",
                   cardRadius, CGRectGetWidth(cf), gripScale * 100.0, RNow, rNow, thickNow,
-                  (SLCornerGripHitIn + SLCornerGripHitOut) * hkNow,
-                  (SLCornerGripHitIn + SLCornerGripHitOut) * hkNow, (long)_slot);
+                  hitNow.size.width, hitNow.size.height, (long)_slot);
         }
         _cornerGripR.hidden = !visR;
         _cornerGripL.hidden = !visL;
