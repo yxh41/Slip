@@ -605,25 +605,48 @@ NSString *SLFrontmostAppBundleId(void) {
     return nil;
 }
 
-/// v0.1.71：SpringBoard 当前显示布局状态（SBMainWorkspace.currentLayoutState 优先，
-/// 兜底 SBSceneManager.mainDisplaySceneManager.currentLayoutState，参考 gracesplit gsForegroundWebClipId）。
+/// v0.1.72：SpringBoard 当前显示布局状态。
+/// 🔴 v0.1.71 真机日志 布局 恒为 <nil>：SBMainWorkspace 没有 currentLayoutState，
+///    SBSceneManager.mainDisplaySceneManager 也不是正确入口（gracesplit 的 gsSceneManager() 解码后
+///    是 [SBSceneManagerCoordinator mainDisplaySceneManager]）⇒ 改为 coordinator 优先，其余兜底。
+static int sSLDisplayLayoutSource = 0;   // 1=coord 2=sceneManager 3=workspace
+
 static id SLDisplayLayoutState(void) {
+    sSLDisplayLayoutSource = 0;
+    SEL clsSel = @selector(mainDisplaySceneManager);
+    // 1) 与 gracesplit gsForegroundWebClipId 同路：SBSceneManagerCoordinator.mainDisplaySceneManager
+    Class coord = NSClassFromString(@"SBSceneManagerCoordinator");
+    if (coord && [coord respondsToSelector:clsSel]) {
+        id sm = ((id (*)(id, SEL))objc_msgSend)(coord, clsSel);
+        for (NSString *nm in @[ @"currentLayoutState", @"_currentLayoutState" ]) {
+            SEL sel = NSSelectorFromString(nm);
+            if (sm && [sm respondsToSelector:sel]) {
+                id st = ((id (*)(id, SEL))objc_msgSend)(sm, sel);
+                if (st) { sSLDisplayLayoutSource = 1; return st; }
+            }
+        }
+    }
+    // 2) 兜底 SBSceneManager.mainDisplaySceneManager
+    Class smCls = NSClassFromString(@"SBSceneManager");
+    if (smCls && [smCls respondsToSelector:clsSel]) {
+        id sm = ((id (*)(id, SEL))objc_msgSend)(smCls, clsSel);
+        for (NSString *nm in @[ @"currentLayoutState", @"_currentLayoutState" ]) {
+            SEL sel = NSSelectorFromString(nm);
+            if (sm && [sm respondsToSelector:sel]) {
+                id st = ((id (*)(id, SEL))objc_msgSend)(sm, sel);
+                if (st) { sSLDisplayLayoutSource = 2; return st; }
+            }
+        }
+    }
+    // 3) 兜底 SBMainWorkspace.currentLayoutState
     Class wsCls = NSClassFromString(@"SBMainWorkspace");
     id ws = (wsCls && [wsCls respondsToSelector:@selector(sharedInstance)])
         ? ((id (*)(id, SEL))objc_msgSend)(wsCls, @selector(sharedInstance)) : nil;
     for (NSString *nm in @[ @"currentLayoutState", @"_currentLayoutState" ]) {
-        SEL s = NSSelectorFromString(nm);
-        if (!ws || ![ws respondsToSelector:s]) continue;
-        id st = ((id (*)(id, SEL))objc_msgSend)(ws, s);
-        if (st) return st;
-    }
-    Class smCls = NSClassFromString(@"SBSceneManager");
-    if (smCls && [smCls respondsToSelector:@selector(mainDisplaySceneManager)]) {
-        id sm = ((id (*)(id, SEL))objc_msgSend)(smCls, @selector(mainDisplaySceneManager));
-        SEL s = NSSelectorFromString(@"currentLayoutState");
-        if (sm && [sm respondsToSelector:s]) {
-            id st = ((id (*)(id, SEL))objc_msgSend)(sm, s);
-            if (st) return st;
+        SEL sel = NSSelectorFromString(nm);
+        if (ws && [ws respondsToSelector:sel]) {
+            id st = ((id (*)(id, SEL))objc_msgSend)(ws, sel);
+            if (st) { sSLDisplayLayoutSource = 3; return st; }
         }
     }
     return nil;
@@ -635,8 +658,16 @@ static NSArray<NSString *> *SLDisplayLayoutElementIdentifiers(void) {
     id elements = nil;
     SEL es = NSSelectorFromString(@"elements");
     if ([st respondsToSelector:es]) elements = ((id (*)(id, SEL))objc_msgSend)(st, es);
+    else if ([st respondsToSelector:@selector(valueForKey:)]) {
+        @try { elements = [st valueForKey:@"elements"]; } @catch (NSException *e) { elements = nil; }
+    }
     if ([elements isKindOfClass:[NSSet class]]) elements = [(NSSet *)elements allObjects];
-    if (![elements isKindOfClass:[NSArray class]]) return @[];
+    if (![elements isKindOfClass:[NSArray class]]) {
+        // 兜底：某些版本 elements 不是集合，直接拿布局对象 description 做文本匹配
+        NSString *desc = nil;
+        @try { desc = [st description]; } @catch (NSException *e) { desc = nil; }
+        return desc.length > 0 ? @[ desc ] : @[];
+    }
     NSMutableArray<NSString *> *out = [NSMutableArray array];
     for (id el in (NSArray *)elements) {
         id uid = nil;
@@ -644,6 +675,10 @@ static NSArray<NSString *> *SLDisplayLayoutElementIdentifiers(void) {
         if ([el respondsToSelector:uSel]) uid = ((id (*)(id, SEL))objc_msgSend)(el, uSel);
         if (![uid isKindOfClass:[NSString class]]) {
             @try { uid = [el valueForKey:@"uniqueIdentifier"]; } @catch (NSException *e) { uid = nil; }
+        }
+        if (!([uid isKindOfClass:[NSString class]] && [(NSString *)uid length] > 0)) {
+            // v0.1.72：缺 uniqueIdentifier 时退回元素 description（gracesplit 同款文本匹配）
+            @try { uid = [el description]; } @catch (NSException *e) { uid = nil; }
         }
         if ([uid isKindOfClass:[NSString class]] && [(NSString *)uid length] > 0) [out addObject:(NSString *)uid];
     }
@@ -666,7 +701,9 @@ BOOL SLFrontLayoutHasBundleId(NSString *bundleId) {
 NSString *SLFrontLayoutSummary(void) {
     NSArray<NSString *> *ids = SLDisplayLayoutElementIdentifiers();
     if (!ids) return nil;
-    if (ids.count == 0) return @"<空>";
+    NSString *src = sSLDisplayLayoutSource == 1 ? @"coord" : (sSLDisplayLayoutSource == 2 ? @"sm"
+                  : (sSLDisplayLayoutSource == 3 ? @"ws" : @"?"));
+    if (ids.count == 0) return [src stringByAppendingString:@":<空>"];
     NSMutableArray<NSString *> *brief = [NSMutableArray array];
     for (NSString *ident in ids) {
         NSString *s = ident;
@@ -675,7 +712,7 @@ NSString *SLFrontLayoutSummary(void) {
         if (s.length > 48) s = [s substringToIndex:48];
         [brief addObject:s];
     }
-    return [brief componentsJoinedByString:@"|"];
+    return [src stringByAppendingFormat:@":%@", [brief componentsJoinedByString:@"|"]];
 }
 
 BOOL SLInteractionBlocked(void) {

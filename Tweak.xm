@@ -292,22 +292,30 @@ static void SLSlRegisterHomeSwipeSystemGesture(void);
 
 %end
 
-// ===== v0.1.71：恢复「全屏 App 上滑悬停 ⇒ 右上角占位框 ⇒ 松手悬挂右上角」 =====
-// v0.1.70 曾整体移除；现按用户要求恢复，并针对「底部中段起手太容易触发」收紧确认条件：
-//   ① 全屏普通 App 底部中段（30%~70%、底 100pt）起手，沿系统原生上滑 >=80pt 后手指停住不放手；
-//   ② 0.02s 定频采样 x 13 样本（0.26s 窗口）漂移 <=10pt 且窗口内继续上移 <=6pt ⇒ 确认悬停；
-//   ③ 确认即右上角占位框高亮「松手悬挂」并锁定系统手势；松手 ⇒ 把当前全屏 App 直接收成右上角悬挂小窗；
-//   ④ 停驻前松手、回落(<40pt) ⇒ 不干预，系统正常回主屏；快速上滑不满足停稳条件也不会误弹。
+// ===== v0.1.72：全屏 App 上滑悬停 ⇒ 系统真把 App 缩成卡片并停稳 ⇒ 才出右上角占位框 =====
+// ⇒ 卡片触及占位框才高亮「松手悬挂」⇒ 松手才悬挂。
+// v0.1.71 太敏感：停稳 0.26s 就出占位框且直接高亮、松手即悬挂，普通上滑停一下也误触。
+// v0.1.72 恢复 v0.1.68 的系统卡片识别并收紧判据：
+//   ① 底部中段（30%~70%、底 100pt）起手，沿系统原生上滑 >=80pt 后停住不放手；
+//   ② 0.02s 定频采样 13 样本（0.26s 窗口）漂移 <=10pt 且窗口内继续上移 <=6pt，**且系统已把当前 App
+//      缩成跟手卡片**（读得到卡片矩形，且宽或高至少一维 <= 整屏 96% = 真的“成卡片了”）
+//      ⇒ 才确认悬停：锁定系统手势并显示右上角占位框（此时不高亮，文案普通提示）；
+//   ③ 悬停期间每 0.05s 轮询（Moved 也立即刷新）卡片矩形：与占位框相交 ⇒ 占位框才高亮「松手悬挂」；
+//      卡片移开/移出即恢复普通占位（中途可反悔）；
+//   ④ 松手：仅当卡片正接触占位框（且触摸未取消）才把当前全屏 App 收成右上角悬挂小窗；
+//      卡片未到/已离开/未读到 ⇒ 交还系统正常回主屏。
 // 起手时缓存前台 bundleID，避免系统转场后 frontmostApplication 变 nil。
 
 static const CGFloat SLHomeSwipeZoneHeight = 100.0;
-static const CGFloat SLHomeSwipeHoldUp = 80.0;   // v0.1.71：60→80，上滑停驻门槛提高，普通上滑回主屏不误触
+static const CGFloat SLHomeSwipeHoldUp = 80.0;   // 系统原生上滑门槛（停稳 + 成卡片才真正确认）
 static const NSTimeInterval SLHomeSwipeSampleInterval = 0.02;
-static const NSInteger SLHomeSwipeStillSamples = 13;   // v0.1.71：3→13（13 * 0.02s = 0.26s 采样窗口，停稳才确认）
+static const NSInteger SLHomeSwipeStillSamples = 13;   // 13 * 0.02s = 0.26s 采样窗口，停稳才确认
 static const NSTimeInterval SLHomeSwipeStillInterval = 0.26;
 static const CGFloat SLHomeSwipeStillDelta = 10.0;
 static const CGFloat SLHomeSwipeStillUpDelta = 6.0;    // v0.1.65：窗口内继续上移 <=6pt 才算停住
 static const CGFloat SLHomeSwipeCancelUp = 40.0;
+static const CGFloat SLHomeSwipeCardShrinkRatio = 0.96;  // v0.1.72：卡片宽/高至少一维 <= 整屏 96% 才算已成卡片
+static const NSTimeInterval SLHomeSwipeHotPollInterval = 0.05;  // v0.1.72：悬停期间轮询卡片是否触及占位框
 
 static BOOL SLHomeDockPointInZone(CGPoint p, CGRect bounds) {
     CGFloat w = CGRectGetWidth(bounds);
@@ -399,6 +407,7 @@ static CGPoint sSlHomeSwipeLast = CGPointZero;
 static BOOL sSlHomeSwipePaused = NO;
 static BOOL sSlHomeSwipeHot = NO;
 static BOOL sSlHomeSwipeReachedHold = NO;
+static BOOL sSlHomeSwipeWaitingCardLogged = NO;
 static CGFloat sSlHomeSwipeMaxUp = 0.0;
 static NSUInteger sSlHomeSwipeMoveCount = 0;
 static NSUInteger sSlHomeSwipeToken = 0;
@@ -408,6 +417,20 @@ static NSUInteger sSlHomeSwipeDiagLogCount = 0;
 static CGPoint sSlHomeSwipeSamples[SLHomeSwipeStillSamples];
 static NSInteger sSlHomeSwipeSampleCount = 0;
 static dispatch_source_t sSlHomeSwipeTimer = nil;
+static __weak UIView *sSlHomeSwipeCardView = nil;
+static NSUInteger sSlHomeSwipeCardDiagCount = 0;
+static NSUInteger sSlHomeSwipeCardRectLogCount = 0;
+static NSUInteger sSlHomeSwipeNoCardLogCount = 0;
+static CFAbsoluteTime sSlHomeSwipeCardScanAt = 0.0;
+static CFAbsoluteTime sSlHomeSwipeCardLogAt = 0.0;
+static CFAbsoluteTime sSlHomeSwipeNoCardLogAt = 0.0;
+static CFAbsoluteTime sSlHomeSwipeHotPollAt = 0.0;
+
+static CGRect SLSlHomeSwipeCardRect(CGPoint finger);
+static BOOL SLSlCardRectOnScreen(CGRect r, CGRect screen);
+static BOOL SLSlCardShrunk(CGRect r, CGRect screen);
+static void SLSlHomeSwipeRefreshHot(void);
+static void SLSlStopHomeSwipeSampler(void);
 
 static void SLSlStopHomeSwipeSampler(void) {
     if (sSlHomeSwipeTimer) {
@@ -416,8 +439,9 @@ static void SLSlStopHomeSwipeSampler(void) {
     }
 }
 
-/// v0.1.61 / v0.1.65：0.02s 定频采样器，维护最近 3 个触摸点（跨 0.06s）。
-/// 与 v0.1.60 的 dispatch_after 不同，Moved 事件频率/微抖动不再重排或取消计时器。
+/// v0.1.61 / v0.1.65 / v0.1.72：0.02s 定频采样器。
+/// 未确认：维护最近 13 个触摸点（0.26s 窗口），满足「上滑够 + 停稳 + 真的已成卡片」才确认悬停；
+/// 确认后：采样器不停止，改为每 0.05s 轮询卡片矩形是否接触右上角占位框（不依赖 Moved 事件频率）。
 static void SLSlStartHomeSwipeSampler(NSUInteger token) {
     SLSlStopHomeSwipeSampler();
     dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
@@ -427,11 +451,20 @@ static void SLSlStartHomeSwipeSampler(NSUInteger token) {
         (uint64_t)(SLHomeSwipeSampleInterval * NSEC_PER_SEC),
         (uint64_t)(0.005 * NSEC_PER_SEC));
     dispatch_source_set_event_handler(timer, ^{
-        if (sSlHomeSwipeToken != token || !sSlHomeSwipeTouch || sSlHomeSwipePaused) {
+        if (sSlHomeSwipeToken != token || !sSlHomeSwipeTouch) {
             SLSlStopHomeSwipeSampler();
             return;
         }
-        // 环形窗口：samples[0] 最新，samples[2] 约 0.06s 前
+        if (sSlHomeSwipePaused) {
+            // v0.1.72：悬停中轮询“卡片是否接触占位框”，接触态变化只由 RefreshHot 统一更新并打日志
+            CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+            if (now - sSlHomeSwipeHotPollAt >= SLHomeSwipeHotPollInterval) {
+                sSlHomeSwipeHotPollAt = now;
+                SLSlHomeSwipeRefreshHot();
+            }
+            return;
+        }
+        // 环形窗口：samples[0] 最新，samples[12] 约 0.26s 前
         for (NSInteger i = SLHomeSwipeStillSamples - 1; i > 0; i--) {
             sSlHomeSwipeSamples[i] = sSlHomeSwipeSamples[i - 1];
         }
@@ -451,18 +484,30 @@ static void SLSlStartHomeSwipeSampler(NSUInteger token) {
         // v0.1.65 速度门限：窗口内几乎不再向上移动（最老样本 y - 最新样本 y <=6pt），
         // 避免手指仍在缓慢上滑时误弹占位框。
         CGFloat upDelta = sSlHomeSwipeSamples[SLHomeSwipeStillSamples - 1].y - sSlHomeSwipeSamples[0].y;
+        if (maxDrift > SLHomeSwipeStillDelta || upDelta > SLHomeSwipeStillUpDelta) return;
         // 确认时不再调用 SLHomeDockEligible()：系统原生悬停可能已让 frontmostApplication 变 nil，
         // 起手已缓存前台 bundleID，这里只检查没有被别的小窗/锁屏占住。
-        if (maxDrift <= SLHomeSwipeStillDelta && upDelta <= SLHomeSwipeStillUpDelta &&
-            ![SLWindow hasOpenWindow] && !SLHomeDockLocked() && sSlHomeSwipeFront.length > 0) {
-            sSlHomeSwipePaused = YES;
-            sSlHomeSwipeHot = YES;   // v0.1.69：悬停确认即就绪，不再依赖 App 缩成卡片 / 卡片接触占位框
-            [SLWindow showTopRightDockHint:YES hot:YES];
-            [sSlHomeSwipeSystemGesture activateLock];   // v0.1.66：此刻才压住系统主屏手势并锁定后续 Moved
-            SLLog(@"[window] 上滑停驻 悬停确认 上滑=%.0fpt 前台=%@ 漂移=%.1fpt 上移=%.1fpt ⇒ 右上角占位框高亮「松手悬挂」（停稳 %.2fs 才确认）",
-                  up, sSlHomeSwipeFront, maxDrift, upDelta, SLHomeSwipeStillInterval);
-            SLSlStopHomeSwipeSampler();
+        if ([SLWindow hasOpenWindow] || SLHomeDockLocked() || sSlHomeSwipeFront.length == 0) return;
+
+        // v0.1.72：必须读得到系统把当前 App 缩成的卡片，且确实比整屏小（真的开始成卡片了）
+        CGRect screen = [UIScreen mainScreen].bounds;
+        CGRect card = SLSlHomeSwipeCardRect(sSlHomeSwipeLast);
+        BOOL cardReady = SLSlCardRectOnScreen(card, screen) && SLSlCardShrunk(card, screen);
+        if (!cardReady) {
+            if (!sSlHomeSwipeWaitingCardLogged) {
+                sSlHomeSwipeWaitingCardLogged = YES;
+                SLLog(@"[window] 上滑停驻 停稳但尚未成卡片（卡片=%@）⇒ 暂不显示占位框，继续等系统把 App 缩成卡片",
+                      CGRectIsEmpty(card) ? @"未识别" : NSStringFromCGRect(card));
+            }
+            return;
         }
+        sSlHomeSwipePaused = YES;
+        sSlHomeSwipeHot = NO;
+        sSlHomeSwipeHotPollAt = 0.0;
+        [SLWindow showTopRightDockHint:YES hot:NO];
+        [sSlHomeSwipeSystemGesture activateLock];   // v0.1.66：此刻才压住系统主屏手势并锁定后续 Moved
+        SLLog(@"[window] 上滑停驻 悬停确认 已成卡片且停稳 上滑=%.0fpt 卡片=%@ 前台=%@ 漂移=%.1fpt 上移=%.1fpt ⇒ 显示右上角占位框（继续让卡片触及才高亮「松手悬挂」）",
+              up, NSStringFromCGRect(card), sSlHomeSwipeFront, maxDrift, upDelta);
     });
     sSlHomeSwipeTimer = timer;
     dispatch_resume(timer);
@@ -478,9 +523,17 @@ static void SLSlResetHomeSwipe(void) {
     sSlHomeSwipePaused = NO;
     sSlHomeSwipeHot = NO;
     sSlHomeSwipeReachedHold = NO;
+    sSlHomeSwipeWaitingCardLogged = NO;
     sSlHomeSwipeMaxUp = 0.0;
     sSlHomeSwipeMoveCount = 0;
     sSlHomeSwipeSampleCount = 0;
+    sSlHomeSwipeCardView = nil;
+    sSlHomeSwipeCardRectLogCount = 0;
+    sSlHomeSwipeCardScanAt = 0.0;
+    sSlHomeSwipeCardLogAt = 0.0;
+    sSlHomeSwipeNoCardLogCount = 0;
+    sSlHomeSwipeNoCardLogAt = 0.0;
+    sSlHomeSwipeHotPollAt = 0.0;
     for (NSInteger i = 0; i < SLHomeSwipeStillSamples; i++) sSlHomeSwipeSamples[i] = CGPointZero;
     [SLWindow showTopRightDockHint:NO hot:NO];
 }
@@ -494,8 +547,236 @@ static BOOL SLSlHomeSwipeTouchMatches(UITouch *t) {
     return hypot(p.x - sSlHomeSwipeLast.x, p.y - sSlHomeSwipeLast.y) <= 60.0;
 }
 
-// v0.1.69：不再读取系统 switcher 卡片矩形 —— 悬停确认即就绪（见上），
-// 无论当前 App 有没有上滑缩成卡片、卡片在屏幕何处，松手都直接收成小窗悬挂右上角。
+// ===== v0.1.72：读取系统主屏手势缩出来的「当前 App 卡片」真实屏幕矩形（恢复 v0.1.68 并收紧） =====
+// 系统上滑把当前 App 缩成圆角卡片跟手移动/缩小；只有读到卡片并且卡片矩形小于整屏（真的已成卡片）
+// 才允许出占位框；卡片与右上角占位框「接触」（矩形相交）才高亮「松手悬挂」，松手才悬挂；
+// 移开（不再接触）立刻恢复普通占位，松手时系统照常回桌面 ⇒ 中途可反悔。
+// 卡片视图在 SpringBoard 的 switcher 视图树里（SBFluidSwitcherItemContainer / SBAppSwitcherPageView /
+// *SwitcherSceneLiveContentOverlay 一类），取其 presentationLayer 变换链换算到屏幕坐标。
+static BOOL SLSlNameContainsAny(NSString *s, NSArray<NSString *> *keys) {
+    if (s.length == 0) return NO;
+    for (NSString *k in keys) {
+        if ([s rangeOfString:k].location != NSNotFound) return YES;
+    }
+    return NO;
+}
+
+/// 把图层内一点按 presentationLayer 的真实变换（transform/position/anchorPoint）逐层映射到 window 坐标系。
+static CGPoint SLSlLayerPointToRoot(CGPoint p, CALayer *layer) {
+    CALayer *cur = layer;
+    NSInteger guard = 0;
+    while (cur && guard++ < 80) {
+        CALayer *st = cur.presentationLayer ?: cur;
+        CGRect b = st.bounds;
+        CGPoint anchor = CGPointMake(b.origin.x + st.anchorPoint.x * b.size.width,
+                                     b.origin.y + st.anchorPoint.y * b.size.height);
+        CATransform3D t = st.transform;
+        CGFloat qx = p.x - anchor.x, qy = p.y - anchor.y;
+        p = CGPointMake(st.position.x + t.m41 + t.m11 * qx + t.m21 * qy,
+                        st.position.y + t.m42 + t.m12 * qx + t.m22 * qy);
+        cur = cur.superlayer;
+    }
+    return p;
+}
+
+/// 视图在当前动画帧里的真实屏幕矩形（模型值 + presentationLayer 变换链）。
+static CGRect SLSlPresentationRectInWindow(UIView *v) {
+    CALayer *l = v.layer;
+    if (!l) return CGRectZero;
+    CALayer *st = l.presentationLayer ?: l;
+    CGRect b = st.bounds;
+    CGPoint pts[4] = {
+        { b.origin.x, b.origin.y },
+        { CGRectGetMaxX(b), b.origin.y },
+        { CGRectGetMaxX(b), CGRectGetMaxY(b) },
+        { b.origin.x, CGRectGetMaxY(b) }
+    };
+    CGFloat minX = CGFLOAT_MAX, minY = CGFLOAT_MAX, maxX = -CGFLOAT_MAX, maxY = -CGFLOAT_MAX;
+    for (int i = 0; i < 4; i++) {
+        CGPoint m = SLSlLayerPointToRoot(pts[i], l);
+        if (m.x < minX) minX = m.x;
+        if (m.y < minY) minY = m.y;
+        if (m.x > maxX) maxX = m.x;
+        if (m.y > maxY) maxY = m.y;
+    }
+    if (maxX <= minX || maxY <= minY) return CGRectZero;
+    return CGRectMake(minX, minY, maxX - minX, maxY - minY);
+}
+
+/// v0.1.68：候选卡片必须与屏幕有足够交集（排除 switcher 左右相邻页的整屏 page view）。
+static BOOL SLSlCardRectOnScreen(CGRect r, CGRect screen) {
+    if (CGRectIsEmpty(r) || CGRectIsNull(r)) return NO;
+    CGRect inter = CGRectIntersection(r, screen);
+    if (CGRectIsNull(inter) || CGRectIsEmpty(inter)) return NO;
+    return inter.size.width >= screen.size.width * 0.35 &&
+           inter.size.height >= screen.size.height * 0.35;
+}
+
+/// v0.1.72：真的“成卡片了”——宽或高至少一维明显小于整屏（排除仍铺满整屏的 live content overlay）。
+static BOOL SLSlCardShrunk(CGRect r, CGRect screen) {
+    if (CGRectIsEmpty(r) || CGRectIsNull(r)) return NO;
+    if (screen.size.width < 1.0 || screen.size.height < 1.0) return NO;
+    return CGRectGetWidth(r) <= screen.size.width * SLHomeSwipeCardShrinkRatio ||
+           CGRectGetHeight(r) <= screen.size.height * SLHomeSwipeCardShrinkRatio;
+}
+
+/// v0.1.68：候选打分 —— 手指所在卡片绝对优先，其次按屏内交集面积、离手指距离排序。
+/// 旧版「面积最大」会选中 390x844 的相邻整屏页，输给跟手缩小的当前卡片。
+static CGFloat SLSlCardScore(CGRect r, CGPoint finger, CGRect screen) {
+    CGRect inter = CGRectIntersection(r, screen);
+    CGFloat area = CGRectIsNull(inter) ? 0.0 : inter.size.width * inter.size.height;
+    CGPoint center = CGPointMake(CGRectGetMidX(r), CGRectGetMidY(r));
+    CGFloat dist = hypot(center.x - finger.x, center.y - finger.y);
+    BOOL containsFinger = CGRectContainsPoint(CGRectInset(r, -30.0, -30.0), finger);
+    CGFloat screenArea = screen.size.width * screen.size.height;
+    return area + (containsFinger ? screenArea * 2.0 : 0.0) - dist * 500.0;
+}
+
+static void SLSlScanForSwipeCard(UIView *v, CGRect screen, CGPoint finger,
+                                 NSInteger depth, NSInteger *visited,
+                                 UIView **bestView, CGRect *bestRect, CGFloat *bestScore,
+                                 NSMutableArray *diag) {
+    if (!v || depth > 64 || *visited > 6000) return;
+    (*visited)++;
+    NSString *cn = NSStringFromClass([v class]);
+    CGRect r = SLSlPresentationRectInWindow(v);
+    UIWindow *win = (UIWindow *)([v isKindOfClass:[UIWindow class]] ? (UIWindow *)v : v.window);
+    if (win) { r.origin.x += win.frame.origin.x; r.origin.y += win.frame.origin.y; }
+    CGFloat area = r.size.width * r.size.height;
+    CGFloat screenArea = screen.size.width * screen.size.height;
+    BOOL big = (area > screenArea * 0.18 && area < screenArea * 1.25 &&
+                SLSlCardRectOnScreen(r, screen));
+    if (big) {
+        // 系统 App 卡片候选：switcher 的卡片容器 / 页面视图 / 全屏 live overlay
+        if (SLSlNameContainsAny(cn, @[ @"SBFluidSwitcherItemContainer",
+                                      @"AppSwitcherPageView",
+                                      @"SwitcherPageView",
+                                      @"SwitcherSceneLiveContentOverlay" ])) {
+            CGFloat score = SLSlCardScore(r, finger, screen);
+            if (score > *bestScore) {
+                *bestScore = score;
+                *bestView = v;
+                *bestRect = r;
+            }
+        }
+        if (diag.count < 16 && ![cn hasPrefix:@"SL"] && ![cn hasPrefix:@"_UI"] &&
+            ![cn hasPrefix:@"UI"] && ![cn hasPrefix:@"FB"]) {
+            [diag addObject:[NSString stringWithFormat:@"%@=%@", cn, NSStringFromCGRect(r)]];
+        }
+    }
+    for (UIView *sub in v.subviews) {
+        SLSlScanForSwipeCard(sub, screen, finger, depth + 1, visited,
+                             bestView, bestRect, bestScore, diag);
+    }
+}
+
+/// v0.1.68：找当前承载跟手 App 卡片的视图。
+/// 缓存视图可能被系统复用挪到相邻页（真机日志出现 -414/-828/-1242 等），
+/// 所以每次必须校验「仍与屏幕大面积相交且包含手指」，失效立即重扫。
+static UIView *SLSlHomeSwipeCardView(CGPoint finger) {
+    CGRect screen = [UIScreen mainScreen].bounds;
+    if (sSlHomeSwipeCardView && sSlHomeSwipeCardView.window) {
+        CGRect r = SLSlPresentationRectInWindow(sSlHomeSwipeCardView);
+        UIWindow *win = (UIWindow *)([sSlHomeSwipeCardView isKindOfClass:[UIWindow class]]
+            ? (UIWindow *)sSlHomeSwipeCardView : sSlHomeSwipeCardView.window);
+        if (win) { r.origin.x += win.frame.origin.x; r.origin.y += win.frame.origin.y; }
+        if (SLSlCardRectOnScreen(r, screen) &&
+            CGRectContainsPoint(CGRectInset(r, -40.0, -40.0), finger)) {
+            return sSlHomeSwipeCardView;
+        }
+        sSlHomeSwipeCardView = nil;
+    }
+    // 没找到有效候选时最多每 0.02s 扫一次，避免 Moved 高频事件里反复遍历窗口树
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (now - sSlHomeSwipeCardScanAt < 0.02) return nil;
+    sSlHomeSwipeCardScanAt = now;
+    UIApplication *app = [UIApplication sharedApplication];
+    UIView *best = nil;
+    CGRect bestRect = CGRectZero;
+    CGFloat bestScore = -CGFLOAT_MAX;
+    NSMutableArray *diag = [NSMutableArray array];
+    NSInteger visited = 0;
+    for (UIWindow *w in app.windows) {
+        if (w.hidden || w.alpha < 0.01) continue;
+        if ([w isKindOfClass:[SLWindow class]]) continue;
+        if ([NSStringFromClass([w class]) rangeOfString:@"SLDockHintWindow"].location != NSNotFound) continue;
+        SLSlScanForSwipeCard(w, screen, finger, 0, &visited, &best, &bestRect, &bestScore, diag);
+    }
+    if (best) {
+        sSlHomeSwipeCardView = best;
+        return best;
+    }
+    if (diag.count > 0 && sSlHomeSwipeCardDiagCount < 3) {
+        sSlHomeSwipeCardDiagCount++;
+        SLLog(@"[window] 上滑停驻 未见卡片候选 扫过=%ld 个视图，大视图类名=%@",
+              (long)visited, [diag componentsJoinedByString:@" | "]);
+    }
+    return nil;
+}
+
+/// 当前系统 App 卡片的屏幕矩形（读不到返回零矩形）。
+static CGRect SLSlHomeSwipeCardRect(CGPoint finger) {
+    UIView *v = SLSlHomeSwipeCardView(finger);
+    if (!v) return CGRectZero;
+    CGRect r = SLSlPresentationRectInWindow(v);
+    UIWindow *win = (UIWindow *)([v isKindOfClass:[UIWindow class]] ? (UIWindow *)v : v.window);
+    if (win) { r.origin.x += win.frame.origin.x; r.origin.y += win.frame.origin.y; }
+    return r;
+}
+
+/// v0.1.72：就绪判定只看系统卡片 —— 读不到卡片一律不就绪（不再退化为“手指在占位框内”）。
+static BOOL SLSlHomeSwipeHotAtPoint(CGPoint p, CGRect *cardOut, BOOL *cardKnownOut) {
+    CGRect card = SLSlHomeSwipeCardRect(p);
+    BOOL known = !CGRectIsEmpty(card) && !CGRectIsNull(card);
+    if (cardOut) *cardOut = card;
+    if (cardKnownOut) *cardKnownOut = known;
+    if (!known) {
+        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+        if (sSlHomeSwipeNoCardLogCount < 6 && now - sSlHomeSwipeNoCardLogAt >= 0.50) {
+            sSlHomeSwipeNoCardLogCount++;
+            sSlHomeSwipeNoCardLogAt = now;
+            SLLog(@"[window] 上滑停驻 卡片未识别（读不到跟手卡片矩形 ⇒ 不判就绪） 于=(%.0f,%.0f)", p.x, p.y);
+        }
+        return NO;
+    }
+    BOOL hot = [SLWindow cardRectTouchesTopRightDockHint:card];
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    // v0.1.68：限频留痕（接触态变化或每 0.25s），便于核对每一帧的卡片矩形
+    if (sSlHomeSwipeCardRectLogCount < 12 &&
+        (now - sSlHomeSwipeCardLogAt >= 0.25 || hot != sSlHomeSwipeHot)) {
+        sSlHomeSwipeCardRectLogCount++;
+        sSlHomeSwipeCardLogAt = now;
+        SLLog(@"[window] 上滑停驻 卡片 已识别 类=%@ 矩形=%@ 于=(%.0f,%.0f) 接触=%@",
+              NSStringFromClass([sSlHomeSwipeCardView class]),
+              NSStringFromCGRect(card), p.x, p.y, hot ? @"是" : @"否");
+    }
+    return hot;
+}
+
+/// v0.1.72：刷新“卡片是否接触右上角占位框”——接触 ⇒ 占位框高亮「松手悬挂」；离开 ⇒ 恢复普通占位。
+/// 悬停期间由 0.05s 轮询与 Moved 双路调用，接触态变化才改提示并打日志。
+static void SLSlHomeSwipeRefreshHot(void) {
+    if (!sSlHomeSwipePaused || !sSlHomeSwipeTouch) return;
+    CGPoint p = sSlHomeSwipeLast;
+    CGRect card = CGRectZero;
+    BOOL cardKnown = NO;
+    BOOL hot = SLSlHomeSwipeHotAtPoint(p, &card, &cardKnown);
+    if (!cardKnown) {
+        if (sSlHomeSwipeHot) {
+            sSlHomeSwipeHot = NO;
+            [SLWindow showTopRightDockHint:YES hot:NO];
+            SLLog(@"[window] 上滑停驻 卡片一时未识别 ⇒ 占位框恢复普通提示（不高亮） 于=(%.0f,%.0f)", p.x, p.y);
+        }
+        return;
+    }
+    if (hot != sSlHomeSwipeHot) {
+        sSlHomeSwipeHot = hot;
+        [SLWindow showTopRightDockHint:YES hot:hot];
+        SLLog(@"[window] 上滑停驻 卡片%@右上角占位框 卡片=%@ 于=(%.0f,%.0f) ⇒ %@",
+              hot ? @"接触" : @"离开", NSStringFromCGRect(card), p.x, p.y,
+              hot ? @"高亮提示「松手悬挂」（此刻松手才悬挂）" : @"恢复普通占位（移开即取消，松手交还系统）");
+    }
+}
 
 static void SLSlObserveHomeSwipeTouches(NSSet *touches) {
     if (!touches || touches.count == 0) return;
@@ -533,15 +814,23 @@ static void SLSlObserveHomeSwipeTouches(NSSet *touches) {
             sSlHomeSwipePaused = NO;
             sSlHomeSwipeHot = NO;
             sSlHomeSwipeReachedHold = NO;
+            sSlHomeSwipeWaitingCardLogged = NO;
             sSlHomeSwipeMaxUp = 0.0;
             sSlHomeSwipeMoveCount = 0;
             sSlHomeSwipeSampleCount = 0;
+            sSlHomeSwipeCardView = nil;
+            sSlHomeSwipeCardRectLogCount = 0;
+            sSlHomeSwipeCardScanAt = 0.0;
+            sSlHomeSwipeCardLogAt = 0.0;
+            sSlHomeSwipeNoCardLogCount = 0;
+            sSlHomeSwipeNoCardLogAt = 0.0;
+            sSlHomeSwipeHotPollAt = 0.0;
             for (NSInteger i = 0; i < SLHomeSwipeStillSamples; i++) sSlHomeSwipeSamples[i] = p;
             SLSlStartHomeSwipeSampler(sSlHomeSwipeToken);
             if (sSlHomeSwipeBeginLogCount < 10) {
                 sSlHomeSwipeBeginLogCount++;
-                SLLog(@"[window] 上滑停驻 观察起手 于=(%.0f,%.0f) 前台=%@（系统原生上滑 ≥%.0fpt 后停住不放手 ⇒ 右上角出占位框）",
-                      p.x, p.y, front, SLHomeSwipeHoldUp);
+                SLLog(@"[window] 上滑停驻 观察起手 于=(%.0f,%.0f) 前台=%@（系统原生上滑使 App 真的成卡片并停住 ⇒ 才出占位框；卡片触及占位框才提示松手悬挂）",
+                      p.x, p.y, front);
             }
         } else if (sSlHomeSwipeTouch) {
             if (!SLSlHomeSwipeTouchMatches(t)) continue;
@@ -559,7 +848,7 @@ static void SLSlObserveHomeSwipeTouches(NSSet *touches) {
                         sSlHomeSwipeReachedHold = YES;
                         if (sSlHomeSwipeDiagLogCount < 60) {
                             sSlHomeSwipeDiagLogCount++;
-                            SLLog(@"[window] 上滑停驻 达阈值 上滑=%.0fpt 前台=%@（%.2fs 定频采样，%.2fs 内漂移 <=%.0fpt 且上移 <=%.0fpt 确认悬停）",
+                            SLLog(@"[window] 上滑停驻 达阈值 上滑=%.0fpt 前台=%@（%.2fs 定频采样，%.2fs 内漂移 ≤%.0fpt、上移 ≤%.0fpt 且已成卡片才确认悬停）",
                                   up, sSlHomeSwipeFront, SLHomeSwipeSampleInterval,
                                   SLHomeSwipeStillInterval, SLHomeSwipeStillDelta, SLHomeSwipeStillUpDelta);
                         }
@@ -567,25 +856,31 @@ static void SLSlObserveHomeSwipeTouches(NSSet *touches) {
                 } else if (up < SLHomeSwipeCancelUp) {
                     sSlHomeSwipePaused = NO;
                     sSlHomeSwipeHot = NO;
+                    sSlHomeSwipeSampleCount = 0;
                     [SLWindow showTopRightDockHint:NO hot:NO];
-                    SLLog(@"[window] 上滑停驻 手指回落取消悬停 上滑=%.0fpt", up);
+                    SLLog(@"[window] 上滑停驻 手指回落取消悬停 上滑=%.0fpt ⇒ 隐藏占位框", up);
                 }
-                // v0.1.69：悬停确认即就绪（占位框已高亮「松手悬挂」），继续上滑/保持不动都不影响；
-                // 不再读系统 switcher 卡片矩形，也不要求当前 App 缩成卡片。
                 sSlHomeSwipeLast = p;
+                if (sSlHomeSwipePaused) SLSlHomeSwipeRefreshHot();
             } else if (ph == UITouchPhaseEnded || ph == UITouchPhaseCancelled) {
-                // v0.1.69：停住确认即就绪 —— 松手直接悬挂，不再要求系统 App 卡片接触占位框（无需 App 缩成卡片）
-                BOOL endHot = sSlHomeSwipePaused && ph == UITouchPhaseEnded && sSlHomeSwipeHot;
-                if (endHot) {
+                // v0.1.72：松手只认「卡片正接触右上角占位框」——未到达/已移开/未读到都不触发，交还系统正常回主屏
+                CGRect endCard = CGRectZero;
+                BOOL endCardKnown = NO;
+                BOOL endHot = NO;
+                if (sSlHomeSwipePaused && ph == UITouchPhaseEnded) {
+                    endHot = SLSlHomeSwipeHotAtPoint(p, &endCard, &endCardKnown);
+                }
+                if (sSlHomeSwipePaused && ph == UITouchPhaseEnded && endHot) {
                     NSString *front = sSlHomeSwipeFront;
-                    SLLog(@"[window] 上滑停驻 松手（已就绪，无需卡片接触）⇒ 直接悬挂右上角 前台=%@", front);
+                    SLLog(@"[window] 上滑停驻 松手（卡片正接触右上角占位框 卡片=%@）⇒ 直接悬挂右上角 前台=%@",
+                          endCardKnown ? NSStringFromCGRect(endCard) : @"未读到", front);
                     [SLWindow showTopRightDockHint:NO hot:NO];
                     [SLWindow openFullscreenAppAsSmallWindow:front dockedTopRight:YES];
                     UIImpactFeedbackGenerator *fb = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
                     [fb impactOccurred];
                 } else if (sSlHomeSwipePaused) {
-                    SLLog(@"[window] 上滑停驻 松手时未就绪（系统取消或已回落）⇒ 交还系统（正常回主屏） 于=(%.0f,%.0f)",
-                          p.x, p.y);
+                    SLLog(@"[window] 上滑停驻 松手时卡片未接触占位框（未到达右上角/已移开）⇒ 交还系统（正常回主屏） 卡片=%@ 于=(%.0f,%.0f)",
+                          endCardKnown ? NSStringFromCGRect(endCard) : @"未读到", p.x, p.y);
                 }
                 // v0.1.62：所有候选起手都留痕，后续未触发时可直接看出 Moved 是否到达、峰值和相位
                 if (sSlHomeSwipeDiagLogCount < 60) {
