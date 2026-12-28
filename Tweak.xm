@@ -55,30 +55,79 @@ static SLTriggerView *SLEnsureTriggerOnView(UIView *hostView) {
 // v0.1.6 场景保护：用户打开其他 App 时 SpringBoard 会把托管 App 的场景降级/回收 layer，
 // 小窗随即变黑。借鉴 flyme-multitasking-ios 的 SceneLifecycle 做法：在降级管理器里
 // 对受保护场景强制 deactivationReasons=0 / foreground=YES / backgrounded=NO。
-%hook UIApplicationSceneDeactivationManager
+%hook UIApplication
 
-- (void)_setDeactivationReasons:(unsigned long long)reasons
-                        onScene:(id)scene
-                   withSettings:(id)settings
-                         reason:(id)reason {
-    BOOL isProtected = SLIsProtectedScene(scene);
-    SLLogDeactivationHookEntry(scene, isProtected, reasons);
-    if (isProtected) {
-        SLLogProtectedHit(reasons);
-        // v0.1.70：这里只补 settings，绝不做关窗/改 scene 等重活（参考 flyme SceneLifecycle.xm）——
-        // 在降级管理器回调里同步关窗会重入 scene 更新，SpringBoard 直接异常进安全模式。
-        SLPatchProtectedSceneSettings(settings);
-        %orig(0, scene, settings, reason);
-        return;
+- (void)sendEvent:(UIEvent *)event {
+    // v0.1.71：恢复上滑停驻（系统原生上滑使 App 成卡片并停住 ⇒ 才出占位框）；
+    // 触摸观察由 SLHomeSwipeSystemGestureRecognizer 统一驱动，这里只管悬挂卡点按/滑动兜底。
+    if (event.type == UIEventTypeTouches) {
+        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+        BOOL swallow = NO;
+        BOOL driving = sSlDockGestureDriving;
+        for (UITouch *t in event.allTouches) {
+            BOOL sameTouch = (sSlDockClaimedTouch && t == sSlDockClaimedTouch);
+            BOOL tailWindow = (now < sSlDockTailUntil && t.phase != UITouchPhaseBegan);
+            if (driving || sameTouch || tailWindow) {
+                CGPoint p = [t locationInView:nil];
+                if (driving) {
+                    swallow = YES;   // 状态机由系统手势识别器统一驱动，避免重复恢复/滑动
+                    continue;
+                }
+                CGFloat moved = fabs(p.x - sSlDockClaimedStart.x) + fabs(p.y - sSlDockClaimedStart.y);
+                BOOL ended = (t.phase == UITouchPhaseEnded || t.phase == UITouchPhaseCancelled);
+                if (sSlDockClaimedInTrigger && moved >= 15.0 && !ended) {
+                    SLSlEndDockTapSuppression();         // 触发区明显上滑 ⇒ 放行整串
+                    continue;
+                }
+                if (t.phase == UITouchPhaseMoved) {
+                    [SLWindow handleGlobalDockedTouchMovedToPoint:p];
+                } else if (ended) {
+                    [SLWindow handleGlobalDockedTouchEndedAtPoint:p cancelled:(t.phase == UITouchPhaseCancelled)];
+                    swallow = YES;
+                    SLSlEndDockTapSuppression();
+                    continue;
+                }
+                swallow = YES;                           // 点击串一律吞到抬手，App 收不到任何触摸
+                continue;
+            }
+            if (t.phase == UITouchPhaseBegan) {
+                CGPoint p = [t locationInView:nil];
+                BOOL hit = [SLWindow hasDockedTapAtPoint:p];
+                CGSize scr = self.keyWindow ? self.keyWindow.bounds.size : [UIScreen mainScreen].bounds.size;
+                CGFloat tw = SLTriggerZoneWidth(), th = SLTriggerZoneHeight();
+                // v0.1.74：命中悬挂卡优先于下角触发区（底部悬挂卡下半截也在触发区内），整串吞掉
+                BOOL inTrigger = !hit && (p.y >= scr.height - th) &&
+                                 (p.x <= tw || p.x >= scr.width - tw);
+                BOOL blocked = !inTrigger;
+                if (blocked) [SLWindow setDockedTapHostTouchBlocked:YES];
+                if (!hit) {
+                    if (blocked && now >= sSlDockTailUntil && !sSlDockClaimedTouch) {
+                        [SLWindow setDockedTapHostTouchBlocked:NO];
+                    }
+                } else {
+                    sSlDockClaimedTouch = t;
+                    sSlDockClaimedStart = p;
+                    sSlDockTailUntil = now + 1.50;
+                    sSlDockClaimedInTrigger = NO;
+                    NSUInteger seq = ++sSlDockBlockSeq;
+                    [SLWindow handleGlobalDockedTouchBeganAtPoint:p];
+                    if (blocked) {
+                        swallow = YES;                   // 连 Began 一起吞，App 收不到任何触摸
+                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                                       dispatch_get_main_queue(), ^{
+                            if (seq == sSlDockBlockSeq) SLSlEndDockTapSuppression();
+                        });
+                        if (sSlDockSwallowLogCount < 8) {
+                            sSlDockSwallowLogCount++;
+                            SLLog(@"[window] 全局吞悬挂点击 Began 于=(%.0f,%.0f) 槽=悬挂", p.x, p.y);
+                        }
+                    }
+                }
+            }
+        }
+        if (swallow) return;
     }
     %orig;
-}
-
-- (void)amendSceneSettings:(id)settings forScene:(id)scene {
-    %orig;
-    if (SLIsProtectedScene(scene)) {
-        SLPatchProtectedSceneSettings(settings);
-    }
 }
 
 %end
@@ -103,18 +152,21 @@ static SLTriggerView *SLEnsureTriggerOnView(UIView *hostView) {
 // v0.1.54：对齐 flyme registerGlobalCornerGesture —— 真正能掐断「触摸进前台 App」的是
 // _UISystemGestureManager 的全局手势仲裁（在 SpringBoard 把 IOHID 触摸分发给前台 scene 之前）。
 // v0.1.48~53 全在其下游（UIApplication sendEvent: / UIWindow / host view），因此都挡不住抖音单击。
+// v0.1.54 / v0.1.75：对齐 flyme floatingDockInputGesture —— 真正掐断「触摸进前台 App」的是
+// _UISystemGestureManager 的全局手势仲裁（在 SpringBoard 把 IOHID 触摸分发给前台 scene 之前）。
+// v0.1.48~53 全在其下游（UIApplication sendEvent: / UIWindow / host view），因此都挡不住抖音单击。
+// v0.1.75：合并 v0.1.74 的第二枚识别器（实测从未 Began）到这枚已验证能 Began 的识别器上，
+// 悬挂卡命中时动态 cancelsTouchesInView=YES 取消整串 IOHID；浮卡控制区保持 NO 不掐死自己的 pan。
 @interface SLDockSystemGestureRecognizer : UILongPressGestureRecognizer
 @end
 
 @implementation SLDockSystemGestureRecognizer
 - (BOOL)canBePreventedByGestureRecognizer:(UIGestureRecognizer *)preventingGestureRecognizer {
-    // v0.1.74：悬挂输入吞串识别器优先于本识别器
-    if ([preventingGestureRecognizer isKindOfClass:NSClassFromString(@"SLDockInputSystemGestureRecognizer")]) return YES;
+    (void)preventingGestureRecognizer;
     return NO;
 }
 - (BOOL)canPreventGestureRecognizer:(UIGestureRecognizer *)preventedGestureRecognizer {
-    // v0.1.74：悬挂输入吞串识别器优先于本识别器，保证悬挂点按能取消发给远程 scene 的触摸
-    if ([preventedGestureRecognizer isKindOfClass:NSClassFromString(@"SLDockInputSystemGestureRecognizer")]) return NO;
+    (void)preventedGestureRecognizer;
     return YES;
 }
 - (BOOL)shouldRequireFailureOfGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
@@ -127,18 +179,6 @@ static SLTriggerView *SLEnsureTriggerOnView(UIView *hostView) {
 }
 @end
 
-// v0.1.74：对齐 flyme floatingDockInputGesture —— 悬挂态在系统手势仲裁层直接 cancelsTouchesInView=YES
-// 取消整串触摸，阻断 IOHID 事件进入远程 scene（sendEvent/host view 都在下游，挡不住卡内点击）。
-@interface SLDockInputSystemGestureRecognizer : SLDockSystemGestureRecognizer
-@end
-
-@implementation SLDockInputSystemGestureRecognizer
-- (BOOL)canPreventGestureRecognizer:(UIGestureRecognizer *)preventedGestureRecognizer {
-    (void)preventedGestureRecognizer;
-    return YES;
-}
-@end
-
 static __unsafe_unretained UITouch *sSlDockClaimedTouch = nil;
 static CGPoint sSlDockClaimedStart = CGPointZero;
 static CFAbsoluteTime sSlDockTailUntil = 0.0;
@@ -146,58 +186,68 @@ static BOOL sSlDockClaimedInTrigger = NO;
 static NSUInteger sSlDockBlockSeq = 0;
 static NSUInteger sSlDockSwallowLogCount = 0;
 static NSUInteger sSlDockControlLogCount = 0;
+static BOOL sSlDockGestureDriving = NO;   // v0.1.75：系统手势已接管悬挂卡串（点击/四向滑动）
 
 static SLDockSystemGestureRecognizer *sSlDockSystemGesture = nil;
-static SLDockInputSystemGestureRecognizer *sSlDockInputGesture = nil;
+
+static void SLSlEndDockTapSuppression(void);
 
 @interface SLDockSystemGestureDelegate : NSObject <UIGestureRecognizerDelegate>
 - (void)handleDockGesture:(UILongPressGestureRecognizer *)g;
-- (void)handleDockInputGesture:(UILongPressGestureRecognizer *)g;
 @end
 
 @implementation SLDockSystemGestureDelegate
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch {
-    CGPoint p = [touch locationInView:nil];
-    if (g == sSlDockInputGesture) {
-        return [SLWindow hasDockedTapAtPoint:p] && ![SLWindow hasSlipControlAtPoint:p];
-    }
     if (g != sSlDockSystemGesture) return NO;
-    return [SLWindow hasSlipControlAtPoint:p];
+    CGPoint p = [touch locationInView:nil];
+    BOOL dock = [SLWindow hasDockedTapAtPoint:p];
+    BOOL ctrl = [SLWindow hasSlipControlAtPoint:p];
+    g.cancelsTouchesInView = dock && !ctrl;
+    return dock || ctrl;
 }
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
-    CGPoint p = [g locationInView:nil];
-    if (g == sSlDockInputGesture) {
-        return [SLWindow hasDockedTapAtPoint:p] && ![SLWindow hasSlipControlAtPoint:p];
-    }
     if (g != sSlDockSystemGesture) return NO;
-    return [SLWindow hasSlipControlAtPoint:p];
+    CGPoint p = [g locationInView:nil];
+    BOOL dock = [SLWindow hasDockedTapAtPoint:p];
+    BOOL ctrl = [SLWindow hasSlipControlAtPoint:p];
+    g.cancelsTouchesInView = dock && !ctrl;
+    return dock || ctrl;
 }
 - (void)handleDockGesture:(UILongPressGestureRecognizer *)g {
-    if (g.state != UIGestureRecognizerStateBegan) return;
+    if (g != sSlDockSystemGesture) return;
     CGPoint p = [g locationInView:nil];
-    // v0.1.74：悬挂卡输入由 sSlDockInputGesture（cancelsTouchesInView=YES）独占，
-    // 即使系统手势管理器不咨询 shouldReceiveTouch，本识别器也只管浮卡控制区。
-    if (![SLWindow hasSlipControlAtPoint:p]) return;
-    if (sSlDockControlLogCount < 8) {
-        sSlDockControlLogCount++;
-        SLLog(@"[window] 系统手势保护浮卡控制区 于=(%.0f,%.0f)", p.x, p.y);
+    if (g.state == UIGestureRecognizerStateBegan) {
+        if ([SLWindow hasDockedTapAtPoint:p] && ![SLWindow hasSlipControlAtPoint:p]) {
+            sSlDockGestureDriving = YES;
+            sSlDockClaimedTouch = nil;
+            sSlDockClaimedStart = p;
+            sSlDockTailUntil = CFAbsoluteTimeGetCurrent() + 1.50;
+            sSlDockClaimedInTrigger = NO;
+            sSlDockBlockSeq++;
+            [SLWindow setDockedTapHostTouchBlocked:YES];
+            [SLWindow handleGlobalDockedTouchBeganAtPoint:p];
+            if (sSlDockSwallowLogCount < 8) {
+                sSlDockSwallowLogCount++;
+                SLLog(@"[window] 系统手势吞悬挂卡 于=(%.0f,%.0f)", p.x, p.y);
+            }
+            return;
+        }
+        if ([SLWindow hasSlipControlAtPoint:p] && sSlDockControlLogCount < 8) {
+            sSlDockControlLogCount++;
+            SLLog(@"[window] 系统手势保护浮卡控制区 于=(%.0f,%.0f)", p.x, p.y);
+        }
+        return;
     }
-}
-- (void)handleDockInputGesture:(UILongPressGestureRecognizer *)g {
-    if (g != sSlDockInputGesture || g.state != UIGestureRecognizerStateBegan) return;
-    CGPoint p = [g locationInView:nil];
-    if (![SLWindow hasDockedTapAtPoint:p]) return;
-    [SLWindow setDockedTapHostTouchBlocked:YES];
-    // 同时让全局 sendEvent 兜底吞掉该手指后续 1.50s 事件（指针跨事件可能不稳，靠时间窗）
-    sSlDockClaimedTouch = nil;
-    sSlDockClaimedStart = p;
-    sSlDockTailUntil = CFAbsoluteTimeGetCurrent() + 1.50;
-    sSlDockClaimedInTrigger = NO;
-    sSlDockBlockSeq++;
-    if ([SLWindow handleGlobalDockedTouchAtPoint:p]) {
-        SLLog(@"[window] 系统手势吞悬挂卡 于=(%.0f,%.0f)", p.x, p.y);
-    } else {
-        [SLWindow setDockedTapHostTouchBlocked:NO];
+    if (!sSlDockGestureDriving) return;
+    if (g.state == UIGestureRecognizerStateChanged) {
+        [SLWindow handleGlobalDockedTouchMovedToPoint:p];
+    } else if (g.state == UIGestureRecognizerStateEnded || g.state == UIGestureRecognizerStateCancelled) {
+        [SLWindow handleGlobalDockedTouchEndedAtPoint:p cancelled:(g.state == UIGestureRecognizerStateCancelled)];
+        sSlDockGestureDriving = NO;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (!sSlDockGestureDriving) SLSlEndDockTapSuppression();
+        });
     }
 }
 @end
@@ -226,25 +276,13 @@ static void SLSlRegisterSystemGesture(void) {
     g.delegate = sSlDockSystemGestureDelegate;
     g.minimumPressDuration = 0.0;
     g.allowableMovement = CGFLOAT_MAX;
-    g.cancelsTouchesInView = NO;   // v0.1.64：浮卡控制区不吞触摸，否则会掐死自己的圆弧/把手 pan
+    g.cancelsTouchesInView = NO;   // 默认不吞；悬挂卡命中时由 delegate 动态置 YES
     g.delaysTouchesBegan = NO;
     g.delaysTouchesEnded = NO;
     g.enabled = YES;
     ((void (*)(id, SEL, id, id))objc_msgSend)(mgr, regSel, g, identity);
     sSlDockSystemGesture = g;
-    // v0.1.74：第二枚只认悬挂卡、cancelsTouchesInView=YES —— 在远程 scene 之前取消整串触摸
-    SLDockInputSystemGestureRecognizer *ig = [[SLDockInputSystemGestureRecognizer alloc]
-        initWithTarget:sSlDockSystemGestureDelegate action:@selector(handleDockInputGesture:)];
-    ig.delegate = sSlDockSystemGestureDelegate;
-    ig.minimumPressDuration = 0.0;
-    ig.allowableMovement = CGFLOAT_MAX;
-    ig.cancelsTouchesInView = YES;
-    ig.delaysTouchesBegan = NO;
-    ig.delaysTouchesEnded = NO;
-    ig.enabled = YES;
-    ((void (*)(id, SEL, id, id))objc_msgSend)(mgr, regSel, ig, identity);
-    sSlDockInputGesture = ig;
-    SLLog(@"[window] 系统手势管理器已注册 manager=%@ identity=%@ 悬挂输入吞串=YES",
+    SLLog(@"[window] 系统手势管理器已注册 manager=%@ identity=%@ 悬挂卡吞串=动态YES",
           NSStringFromClass([mgr class]), identity);
 }
 

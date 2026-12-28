@@ -50,18 +50,27 @@ static const CGFloat SLHandleLineWidth = 60.0;
 static const CGFloat SLHandleLineHeight = 4.5;
 static const CGFloat SLHandleFlipBottomMargin = 36.0;   // v0.1.74：96→36，只有卡片底边距屏底 <36pt（几乎贴底）才翻到卡片上方
 // v0.1.74：把手快滑变形门槛（v0.1.73 太灵敏，移动窗口常误触关闭/全屏）
-static const CGFloat SLSwipeMorphMinTranslation = 60.0;
-static const CGFloat SLSwipeMorphMaxEntryTranslation = 140.0;
-static const CGFloat SLSwipeMorphMinVelocity = 850.0;
-static const CGFloat SLSwipeMorphMinRatio = 2.5;
-static const CGFloat SLSwipeMorphUpDistance = 140.0;
-static const NSTimeInterval SLSwipeMorphEntryWindow = 0.22;
-static const NSTimeInterval SLSwipeMorphMaxDuration = 0.65;
+static const CGFloat SLSwipeMorphMinTranslation = 38.0;
+static const CGFloat SLSwipeMorphMaxEntryTranslation = 170.0;
+static const CGFloat SLSwipeMorphMinVelocity = 380.0;
+static const CGFloat SLSwipeMorphMinRatio = 1.7;
+static const CGFloat SLSwipeMorphUpDistance = 110.0;
+static const NSTimeInterval SLSwipeMorphEntryWindow = 0.32;
+static const NSTimeInterval SLSwipeMorphMaxDuration = 0.85;
+// v0.1.75：角落吸附必须明显偏向四边角（侧缝 <=42、上下缝 <=88），顶部中间不再误触发悬挂
+static const CGFloat SLCornerDockSideGap = 42.0;
+static const CGFloat SLCornerDockVertGap = 88.0;
+// v0.1.75：悬挂卡主体四向滑动切角门槛
+static const CGFloat SLDockSlideMinDistance = 36.0;
 // v0.1.37：角落拉伸手柄 ⇒ 移到卡片外侧、左右两个底角都有、L 形改圆弧（90° 圆弧包住卡片角）
 // v0.1.34：弧线加粗更圆润（粗 2.5→3.5、半径 18→20），挂靠态不显示手柄，出现/按压缩放弹性（Q 弹）
 // v0.1.38：再粗再圆润（粗 3.5→5.0、半径 20→24）；浮卡自由移动接近屏幕左右边缘一定距离时只显示远离边缘那一枚。
 // v0.1.72：圆弧随浮窗缩放等比变小（比例 = 当前可视卡片宽 / 逻辑基准宽，夹 0.55~1.15），半径/线粗/间隙/命中区同步缩放。
-static const CGFloat SLCornerGripRadius = 24.0;  // 圆弧半径（1/4 圆，更大更圆润）
+static const CGFloat SLCornerGripRadius = 24.0;  // 默认圆弧半径（1/4 圆，更大更圆润）
+/// v0.1.75：圆弧半径跟随浮窗圆角（cornerRadius，0~60）——圆角越大，角弧越大越圆润
+static inline CGFloat SLCornerGripRadiusForCardRadius(CGFloat cardRadius) {
+    return 10.0 + MAX(0.0, MIN(60.0, cardRadius)) * 0.55;  // 0°=10, 24°=23.2, 40°=32, 60°=43
+}
 static const CGFloat SLCornerGripGap = -4.0;     // v0.1.71：1→-4，圆弧中心线贴住卡片圆角外缘（视觉缝约 2pt）
 static const CGFloat SLCornerGripThick = 5.0;    // 弧线线粗（更粗更 Q）
 static const CGFloat SLCornerGripHitIn = 12.0;   // 命中区向卡片内延伸 12pt
@@ -382,6 +391,7 @@ static NSInteger sSLActiveSlot = -1;
 @interface SLCornerGripView : UIView
 @property (nonatomic, assign) BOOL leftCorner;   // YES=左下角，NO=右下角
 @property (nonatomic, assign) CGFloat gripScale; // v0.1.72：随浮窗缩放比例（0.55~1.15）
+@property (nonatomic, assign) CGFloat cardCornerRadius; // v0.1.75：跟随浮窗圆角（0~60）
 - (instancetype)initWithLeftCorner:(BOOL)left;
 @end
 
@@ -395,6 +405,7 @@ static NSInteger sSLActiveSlot = -1;
     if (self) {
         _leftCorner = left;
         _gripScale = 1.0;
+        _cardCornerRadius = 24.0;
         self.backgroundColor = [UIColor clearColor];
         self.userInteractionEnabled = NO;
         _arc = [CAShapeLayer layer];
@@ -535,7 +546,7 @@ static NSInteger sSLActiveSlot = -1;
     if (s.width < 1.0 || s.height < 1.0) return;
     CGFloat sc = _gripScale > 0.01 ? _gripScale : 1.0;
     CGFloat thick = MAX(2.6, SLCornerGripThick * sc);   // v0.1.72：线粗随缩放变细，最小 2.6pt 保持可见
-    CGFloat r = SLCornerGripRadius * sc;                // v0.1.72：半径随浮窗缩放等比变小
+    CGFloat r = SLCornerGripRadiusForCardRadius(_cardCornerRadius) * sc; // v0.1.75：半径随卡片圆角+浮窗缩放
     CGFloat pad = thick + 3.0;                          // 容器四周留出线宽与阴影余量
     _arc.lineWidth = thick;
     _arc.shadowRadius = 1.8 * MAX(0.7, MIN(1.2, sc));
@@ -741,6 +752,10 @@ static void SLEnsureTopRightHintWindow(void) {
     // UIKit 原生命中卡片/容差区，直接点悬挂卡即回浮卡，不依赖根视图手势坐标判定）
     SLDockShieldView *_dockShield;
     UITapGestureRecognizer *_dockTap;
+    UIPanGestureRecognizer *_dockSlidePan;   // v0.1.75：悬挂卡主体四向滑动兜底
+    CGPoint _dockSlideStart;                 // v0.1.75：悬挂手势起点（屏幕坐标）
+    BOOL _dockSlideActive;
+    NSInteger _dockSlideDir;                 // 1=左 2=右 3=上 4=下
     BOOL _resizeActive;
     BOOL _resizeRightCorner;   // 本次拉伸抓的是右下角（NO=左下角）
     CGRect _resizeStartFrame;
@@ -797,6 +812,7 @@ static void SLEnsureTopRightHintWindow(void) {
     BOOL _gripsIdleTimerArmed;
     NSTimeInterval _gripsLastActivity;
     CGFloat _gripScaleLogged;   // v0.1.72：上次打印的圆弧缩放比例（变化 ≥4% 才打日志）
+    CGFloat _gripRadiusLogged;  // v0.1.75：上次打印的卡片圆角（变化时同步日志）
     // v0.1.73：把手竖向快滑跟手变形（1=上滑收拢关闭 / 2=下滑展开全屏）与展开黑垫
     NSInteger _swipeMorphMode;
     CGFloat _swipeMorphProgress;
@@ -827,26 +843,64 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     }
 }
 
-/// v0.1.48：SpringBoard UIApplication sendEvent: 入口调用——在任何窗口 hitTest 之前，
-/// 只要触摸落在本窗悬挂卡的容差区（含卡片本体）就立即回浮卡；返回 YES 表示命中并已处理。
+/// v0.1.48/75：SpringBoard UIApplication sendEvent: / 系统手势仲裁入口调用——
+/// 悬挂卡命中只登记起点并保持宿主持久禁用，不立刻回浮卡；由 Began/Moved/Ended 状态机
+/// 统一判定「点按恢复浮卡」或「主体四向滑动切角」，整串触摸期间远程 scene 收不到任何输入。
 + (BOOL)handleGlobalDockedTouchAtPoint:(CGPoint)point {
+    if (![self hasDockedTapAtPoint:point]) return NO;
+    [self handleGlobalDockedTouchBeganAtPoint:point];
+    return YES;
+}
+
++ (void)handleGlobalDockedTouchBeganAtPoint:(CGPoint)point {
     for (NSInteger slot = 0; slot < SLMaxWindows; slot++) {
         SLWindow *w = [self windowForSlot:slot];
         if (!w->_open || w->_closing || !SLWindowStateIsDocked(w->_state)) continue;
         CGRect card = [w visualCardFrame];
-        CGRect tap = [w dockedTapFrameForCardFrame:card];
-        if (!CGRectContainsPoint(tap, point)) continue;
-        BOOL inBody = CGRectContainsPoint(card, point);
+        if (!CGRectContainsPoint([w dockedTapFrameForCardFrame:card], point)) continue;
+        [self setDockedTapHostTouchBlocked:YES];
+        w->_dockSlideStart = point;
+        w->_dockSlideActive = YES;
+        w->_dockSlideDir = 0;
         if (w->_dockGlobalLogCount < 8) {
             w->_dockGlobalLogCount++;
             SLLog(@"[window] 全局触摸拦截 悬挂卡 于=(%.0f,%.0f) 卡=(%.0f,%.0f;%.0fx%.0f) 卡内=%@ 槽=%ld",
                   point.x, point.y, CGRectGetMinX(card), CGRectGetMinY(card), card.size.width, card.size.height,
-                  inBody ? @"是" : @"否", (long)slot);
+                  CGRectContainsPoint(card, point) ? @"是" : @"否", (long)slot);
         }
-        [w handleDockShieldTouchDown];
-        return YES;
+        return;
     }
-    return NO;
+}
+
++ (void)handleGlobalDockedTouchMovedToPoint:(CGPoint)point {
+    for (NSInteger slot = 0; slot < SLMaxWindows; slot++) {
+        SLWindow *w = [self windowForSlot:slot];
+        if (!w->_open || w->_closing || !w->_dockSlideActive || !SLWindowStateIsDocked(w->_state)) continue;
+        CGFloat dx = point.x - w->_dockSlideStart.x;
+        CGFloat dy = point.y - w->_dockSlideStart.y;
+        if (hypot(dx, dy) < SLDockSlideMinDistance) return;
+        if (fabs(dx) > fabs(dy) * 1.3) w->_dockSlideDir = (dx < 0.0) ? 1 : 2;     // 1=左 2=右
+        else if (fabs(dy) > fabs(dx) * 1.3) w->_dockSlideDir = (dy < 0.0) ? 3 : 4; // 3=上 4=下
+        return;
+    }
+}
+
++ (void)handleGlobalDockedTouchEndedAtPoint:(CGPoint)point cancelled:(BOOL)cancelled {
+    (void)point;
+    for (NSInteger slot = 0; slot < SLMaxWindows; slot++) {
+        SLWindow *w = [self windowForSlot:slot];
+        if (!w->_open || w->_closing || !w->_dockSlideActive) continue;
+        w->_dockSlideActive = NO;
+        NSInteger dir = w->_dockSlideDir;
+        w->_dockSlideDir = 0;
+        if (!SLWindowStateIsDocked(w->_state)) return;
+        if (cancelled || dir == 0) {
+            [w handleDockShieldTouchDown];   // 点按（或取消）⇒ 恢复居中浮卡
+        } else {
+            [w sl_dockSlideToDirection:dir]; // 四向滑动 ⇒ 滑到对应角落悬挂
+        }
+        return;
+    }
 }
 
 /// v0.1.54：系统手势管理器抢占前只判定，不改形态、不记日志。
@@ -986,6 +1040,7 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
         SLWindow *w = [self windowForSlot:i];
         if (!w->_open || w->_closing) continue;
         w->_card.layer.cornerRadius = SLCardCornerRadius();
+        [w syncChromeFrame];   // v0.1.75：圆角变化时圆弧手柄半径/位置同步刷新
     }
 }
 
@@ -1178,9 +1233,9 @@ static NSTimer *sSLDedupeTimer = nil;
         if (!w->_dedupeArmed) continue;                 // 开窗时目标就在全屏前台（如上滑停驻直接悬挂）⇒ 不算重开
         if (now - w->_openStamp < 1.0) continue;        // 刚开窗过渡期忽略
         w->_dedupeArmed = NO;
-        SLLog(@"[window] 去重 同名 App 全屏重开 ⇒ 关闭小窗（保留全屏） 槽=%ld 目标=%@ 布局=%@ 前台=%@",
+        SLLog(@"[window] 去重 同名 App 全屏重开 ⇒ 展开动画交还全屏 槽=%ld 目标=%@ 布局=%@ 前台=%@",
               (long)i, w->_bundleId, layoutSummary ?: @"<nil>", front ?: @"<nil>");
-        [w closeKeepingApplicationForeground];
+        [w closeHandingBack:NO keepApplicationForeground:YES style:SLCloseStyleExpand];
     }
     if (!anyOpen && sSLDedupeTimer) {
         [sSLDedupeTimer invalidate];
@@ -1269,14 +1324,20 @@ static NSTimer *sSLDedupeTimer = nil;
         _dockShield.userInteractionEnabled = NO;
         __weak SLWindow *weakShieldOwner = self;
         _dockShield.onTouchDown = ^{
-            SLWindow *strongOwner = weakShieldOwner;
-            if (strongOwner) [strongOwner handleDockShieldTouchDown];
+            // v0.1.75：按下只锁宿主输入；点击/滑动由系统手势状态机在抬手时统一判定
+            (void)weakShieldOwner;
+            [SLWindow setDockedTapHostTouchBlocked:YES];
         };
         [vc.view addSubview:_dockShield];
         _dockTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleDockShieldTap:)];
         _dockTap.cancelsTouchesInView = YES;
         _dockTap.delaysTouchesBegan = NO;
         [_dockShield addGestureRecognizer:_dockTap];
+        _dockSlidePan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleDockSlidePan:)];
+        _dockSlidePan.delegate = self;
+        _dockSlidePan.cancelsTouchesInView = YES;
+        _dockSlidePan.delaysTouchesBegan = NO;
+        [_dockShield addGestureRecognizer:_dockSlidePan];
 
         // v0.1.55：右上角悬挂提示块（默认隐藏；仅上滑停驻进入的小窗在浮卡态常驻显示）
         _dockHint = [[SLDockHintView alloc] initWithFrame:CGRectZero];
@@ -1427,7 +1488,7 @@ static NSTimer *sSLDedupeTimer = nil;
 /// v0.1.72：r/线粗/pad/gap 均乘缩放比例（随浮窗大小变化）。
 - (CGRect)cornerGripFrameForCardFrame:(CGRect)cf right:(BOOL)right {
     CGFloat sc = [self cornerGripScaleForCardFrame:cf];
-    CGFloat r = SLCornerGripRadius * sc;
+    CGFloat r = SLCornerGripRadiusForCardRadius(SLCardCornerRadius()) * sc;
     CGFloat thick = MAX(2.6, SLCornerGripThick * sc);
     CGFloat gap = SLCornerGripGap * sc;
     CGFloat half = 0.70710678 * r;                    // r·√2/2
@@ -1558,17 +1619,21 @@ static NSTimer *sSLDedupeTimer = nil;
         _cornerGripL.transform = CGAffineTransformIdentity;
         // v0.1.72：圆弧手柄随浮窗缩放变小/变大（先设比例再设 frame，layoutSubviews 按比例重画弧）
         CGFloat gripScale = [self cornerGripScaleForCardFrame:cf];
+        CGFloat cardRadius = SLCardCornerRadius();
         _cornerGripR.gripScale = gripScale;
         _cornerGripL.gripScale = gripScale;
+        _cornerGripR.cardCornerRadius = cardRadius;
+        _cornerGripL.cardCornerRadius = cardRadius;
         _cornerGripR.frame = visR ? [self cornerGripFrameForCardFrame:cf right:YES] : CGRectZero;
         _cornerGripL.frame = visL ? [self cornerGripFrameForCardFrame:cf right:NO] : CGRectZero;
-        if (fabs(gripScale - _gripScaleLogged) >= 0.04) {
+        if (fabs(gripScale - _gripScaleLogged) >= 0.04 || cardRadius != _gripRadiusLogged) {
             _gripScaleLogged = gripScale;
-            CGFloat rNow = SLCornerGripRadius * gripScale;
+            _gripRadiusLogged = cardRadius;
+            CGFloat rNow = SLCornerGripRadiusForCardRadius(cardRadius) * gripScale;
             CGFloat thickNow = MAX(2.6, SLCornerGripThick * gripScale);
             CGFloat hkNow = MAX(0.70, MIN(1.20, gripScale));
-            SLLog(@"[window] 角落手柄 随卡片缩放 卡片宽=%.0f 比例=%.0f%% ⇒ 圆弧 r=%.1f 线粗=%.1f 命中=%.0fx%.0f 槽=%ld",
-                  CGRectGetWidth(cf), gripScale * 100.0, rNow, thickNow,
+            SLLog(@"[window] 角落手柄 随卡片圆角+缩放 圆角=%.0f° 卡片宽=%.0f 比例=%.0f%% ⇒ 圆弧 r=%.1f 线粗=%.1f 命中=%.0fx%.0f 槽=%ld",
+                  cardRadius, CGRectGetWidth(cf), gripScale * 100.0, rNow, thickNow,
                   (SLCornerGripHitIn + SLCornerGripHitOut) * hkNow,
                   (SLCornerGripHitIn + SLCornerGripHitOut) * hkNow, (long)_slot);
         }
@@ -2070,8 +2135,8 @@ static NSTimer *sSLDedupeTimer = nil;
     SLLog(@"[window] 卡片圆角 %.0f°（设置 cornerRadius，0~60 最大 60） 槽=%ld", SLCardCornerRadius(), (long)_slot);
     SLLog(@"[window] 卡外把手 %.0fx%.0f 距卡片=%.0fpt 无胶囊底 默认在卡片下方（仅贴底不好操作时翻到上方）", SLHandleLineWidth, SLHandleLineHeight, SLHandleGap);
     SLLog(@"[window] 卡外把手 拖动/点按/双击关闭/快速上滑关闭/快速下滑全屏");
-    SLLog(@"[window] 角落拉伸手柄 左右下角各一 卡外圆弧 r=%.0f 线粗%.1f 间隙%.0f 命中%.0fx%.0f（仅浮卡显示，挂靠/收纳隐藏，拖角等比缩放 60%%~135%%，圆弧随浮窗缩放变小）",
-          SLCornerGripRadius, SLCornerGripThick, SLCornerGripGap,
+    SLLog(@"[window] 角落拉伸手柄 左右下角各一 卡外圆弧 r=%.0f 线粗%.1f 间隙%.0f 命中%.0fx%.0f（仅浮卡显示，挂靠/收纳隐藏，拖角等比缩放 60%%~135%%，圆弧随浮窗圆角+缩放变化）",
+          SLCornerGripRadiusForCardRadius(SLCardCornerRadius()), SLCornerGripThick, SLCornerGripGap,
           SLCornerGripHitIn + SLCornerGripHitOut, SLCornerGripHitIn + SLCornerGripHitOut);
 }
 
@@ -2357,7 +2422,7 @@ static NSTimer *sSLDedupeTimer = nil;
     if (ay <= ax * SLSwipeMorphMinRatio) return;
     if (vy < SLSwipeMorphMinVelocity) return;
     if (t.y * v.y <= 0.0) return;                 // 速度与位移必须同向
-    if (fabs(v.x) > vy * 0.45) return;            // 横向甩动不算快滑
+    if (fabs(v.x) > vy * 0.60) return;            // 横向甩动不算快滑
     _swipeMorphMode = (t.y < 0.0) ? 1 : 2;
     _swipeMorphDir = (t.y < 0.0) ? -1.0 : 1.0;
     _swipeTriggerY = t.y;
@@ -2391,11 +2456,11 @@ static NSTimer *sSLDedupeTimer = nil;
     CGFloat signedDelta = (t.y - _swipeTriggerY) * _swipeMorphDir;
     CGFloat driftX = fabs(t.x - _swipeMorphTriggerX);
     CGFloat p = signedDelta / dist;
-    if (driftX > 70.0) {
+    if (driftX > 110.0) {
         [self sl_bounceBackSwipeMorphWithReason:@"横向移动" progress:_swipeMorphProgress];
         return;
     }
-    if (signedDelta < -24.0) {
+    if (signedDelta < -36.0) {
         [self sl_bounceBackSwipeMorphWithReason:@"方向反转" progress:_swipeMorphProgress];
         return;
     }
@@ -2456,8 +2521,9 @@ static NSTimer *sSLDedupeTimer = nil;
     CGFloat dirVel = up ? -v.y : v.y;
     BOOL dirVelOk = dirVel >= SLSwipeMorphMinVelocity;
     BOOL tooLong = (CFAbsoluteTimeGetCurrent() - _swipeMorphBeganAt) > SLSwipeMorphMaxDuration;
-    // v0.1.74：必须「大幅跟手 + 同向快甩」或「拖到 >=92% 且同向快甩」才算完成，移动窗口误触大幅降低
-    BOOL complete = !cancelled && dirVelOk && (tooLong ? (p >= 0.92) : (p >= 0.70));
+    // v0.1.75：平衡 v0.1.74 过严门槛——只要同向快甩且跟手进度足够就完成，慢速移动窗口仍不误触
+    BOOL complete = !cancelled && dirVelOk &&
+                    (tooLong ? (p >= 0.70) : (p >= 0.42 || (p >= 0.25 && dirVel >= 700.0)));
     if (complete && up) {
         SLLog(@"[window] 把手跟手上滑 ⇒ 松手关闭小窗 %@ 进度=%.0f%% 槽=%ld",
               _bundleId ?: @"nil", p * 100.0, (long)_slot);
@@ -2753,6 +2819,7 @@ static NSTimer *sSLDedupeTimer = nil;
 }
 
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
+    if (g == _dockSlidePan) return SLWindowStateIsDocked(_state);
     if (g == _cornerPan) {
         if (![self cornerGripsVisible]) return NO;
         if (!SLSettingBool(@"cornerResize", YES)) return NO;
@@ -2769,7 +2836,37 @@ static NSTimer *sSLDedupeTimer = nil;
     return [self sl_pointInTopHandle:[g locationInView:self.rootViewController.view]];
 }
 
-/// v0.1.46：交互盾按下即回浮卡（盾自己接 touch-down，不等抬手、不靠手势识别器）。
+/// v0.1.75：交互盾上的兜底四向滑动（正常路径已被系统手势仲裁层统一吞串驱动）
+- (void)handleDockSlidePan:(UIPanGestureRecognizer *)g {
+    if (!SLWindowStateIsDocked(_state)) return;
+    CGPoint p = [g locationInView:self.rootViewController.view];
+    if (g.state == UIGestureRecognizerStateBegan) {
+        [SLWindow handleGlobalDockedTouchBeganAtPoint:p];
+    } else if (g.state == UIGestureRecognizerStateChanged) {
+        [SLWindow handleGlobalDockedTouchMovedToPoint:p];
+    } else if (g.state == UIGestureRecognizerStateEnded || g.state == UIGestureRecognizerStateCancelled) {
+        [SLWindow handleGlobalDockedTouchEndedAtPoint:p cancelled:(g.state == UIGestureRecognizerStateCancelled)];
+    }
+}
+
+/// v0.1.75：悬挂卡主体四向滑动 ⇒ 按方向滑到对应角落悬挂（右上向左 ⇒ 左上，右下向上 ⇒ 右上 ...）
+- (void)sl_dockSlideToDirection:(NSInteger)dir {
+    if (!_open || _closing || !SLWindowStateIsDocked(_state)) return;
+    SLWindowState cur = _state;
+    BOOL top = (cur == SLWindowStateDockedTopRight || cur == SLWindowStateDockedTopLeft);
+    BOOL left = (cur == SLWindowStateDockedTopLeft || cur == SLWindowStateDockedLeft);
+    SLWindowState target = cur;
+    NSString *dname = @"";
+    if (dir == 1) { dname = @"左"; target = left ? cur : (top ? SLWindowStateDockedTopLeft : SLWindowStateDockedLeft); }
+    else if (dir == 2) { dname = @"右"; target = !left ? cur : (top ? SLWindowStateDockedTopRight : SLWindowStateDockedRight); }
+    else if (dir == 3) { dname = @"上"; target = top ? cur : (left ? SLWindowStateDockedTopLeft : SLWindowStateDockedTopRight); }
+    else if (dir == 4) { dname = @"下"; target = !top ? cur : (left ? SLWindowStateDockedLeft : SLWindowStateDockedRight); }
+    SLLog(@"[window] 悬挂手势 向%@滑 ⇒ %@ → %@ 槽=%ld",
+          dname, SLWindowStateName(cur), SLWindowStateName(target), (long)_slot);
+    [self animateCardToFrame:[self dockFrame:target] state:target];
+}
+
+/// v0.1.46：交互盾按下即回浮卡（点击态状态机 / 兜底通路共用）。
 - (void)handleDockShieldTouchDown {
     if (!_open || _closing || !SLWindowStateIsDocked(_state)) return;
     _lastTopTapTime = 0.0;
@@ -2784,6 +2881,8 @@ static NSTimer *sSLDedupeTimer = nil;
 /// v0.1.45：悬挂卡交互盾的原生点按（盾盖在卡片+10pt容差上）⇒ 立即回居中浮卡。
 - (void)handleDockShieldTap:(UITapGestureRecognizer *)g {
     if (g.state != UIGestureRecognizerStateEnded) return;
+    _dockSlideActive = NO;
+    _dockSlideDir = 0;
     if (!_open || _closing || !SLWindowStateIsDocked(_state)) return;
     _lastTopTapTime = 0.0;
     _singleTapSeq++;
@@ -2944,14 +3043,14 @@ static NSTimer *sSLDedupeTimer = nil;
     // v0.1.71：把手上/下滑快滑（受「把手上/下滑快滑」开关 stowSwipe 控制，兼容旧键名）：
     //   快速上滑离手 ⇒ 纯关闭小窗（不交还全屏）；快速下滑离手 ⇒ 交还该 App 全屏。
     if (SLSettingBool(@"stowSwipe", YES) && pan.state == UIGestureRecognizerStateEnded &&
-        fabs(t.x) < fabs(t.y) / SLSwipeMorphMinRatio && fabs(v.x) < fabs(v.y) * 0.45) {
-        if (t.y < -70 && v.y < -SLSwipeMorphMinVelocity) {
+        fabs(t.x) < fabs(t.y) / SLSwipeMorphMinRatio && fabs(v.x) < fabs(v.y) * 0.60) {
+        if (t.y < -60 && v.y < -SLSwipeMorphMinVelocity) {
             SLLog(@"[window] 把手快速上滑 ⇒ 收拢淡出关闭小窗 %@ 槽=%ld（卡片上移缩小+淡出 0.26s）",
                   _bundleId ?: @"nil", (long)_slot);
             [self closeHandingBack:NO keepApplicationForeground:NO style:SLCloseStyleFlyUp];
             return;
         }
-        if (t.y > 70 && v.y > SLSwipeMorphMinVelocity) {
+        if (t.y > 60 && v.y > SLSwipeMorphMinVelocity) {
             SLLog(@"[window] 把手快速下滑 ⇒ 展开全屏动画 %@ 槽=%ld（卡片等比放大至全屏+圆角归零 0.32s）",
                   _bundleId ?: @"nil", (long)_slot);
             [self closeHandingBack:YES keepApplicationForeground:NO style:SLCloseStyleExpand];
@@ -2969,11 +3068,12 @@ static NSTimer *sSLDedupeTimer = nil;
     CGFloat gapBottom = sh - CGRectGetMaxY(cur);
     // v0.1.30 D2：自动吸附可在设置页关闭（靠角松手也按自由停留处理）
     BOOL autoDock = SLSettingBool(@"autoDock", YES);
-    BOOL nearRight = autoDock && gapRight <= 80.0 && gapBottom <= 100.0;
-    BOOL nearLeft  = autoDock && gapLeft <= 80.0 && gapBottom <= 100.0;
-    // v0.1.39：顶部两角也能悬挂（上缝 <=80 且靠左/右 <=80）
-    BOOL nearTopRight = autoDock && gapRight <= 80.0 && gapTop <= 80.0;
-    BOOL nearTopLeft  = autoDock && gapLeft <= 80.0 && gapTop <= 80.0;
+    // v0.1.75：必须明显偏向四边角落（侧缝 <=42 且顶/底缝 <=88）才悬挂，
+    // 顶部中间/中部贴边不再误触发；自由停留仍保留在原处。
+    BOOL nearRight = autoDock && gapRight <= SLCornerDockSideGap && gapBottom <= SLCornerDockVertGap;
+    BOOL nearLeft  = autoDock && gapLeft <= SLCornerDockSideGap && gapBottom <= SLCornerDockVertGap;
+    BOOL nearTopRight = autoDock && gapRight <= SLCornerDockSideGap && gapTop <= SLCornerDockVertGap;
+    BOOL nearTopLeft  = autoDock && gapLeft <= SLCornerDockSideGap && gapTop <= SLCornerDockVertGap;
     if (nearTopRight || nearTopLeft || nearRight || nearLeft) {
         SLWindowState st;
         NSString *corner;

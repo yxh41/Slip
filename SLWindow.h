@@ -16,6 +16,10 @@
 + (void)closeAllWindows;
 /// v0.1.48：SpringBoard 全局触摸入口（UIApplication sendEvent:）分发前的悬挂卡点按兜底
 + (BOOL)handleGlobalDockedTouchAtPoint:(CGPoint)point;
+/// v0.1.75：悬挂卡触摸状态机（系统手势仲裁层统一驱动：点按恢复浮卡 / 四向滑动切角）
++ (void)handleGlobalDockedTouchBeganAtPoint:(CGPoint)point;
++ (void)handleGlobalDockedTouchMovedToPoint:(CGPoint)point;
++ (void)handleGlobalDockedTouchEndedAtPoint:(CGPoint)point cancelled:(BOOL)cancelled;
 /// v0.1.54：只判断不触发——供 _UISystemGestureManager 识别器决定是否接管本根手指
 + (BOOL)hasDockedTapAtPoint:(CGPoint)point;
 /// v0.1.64：浮卡把手/圆弧/收纳细条命中区——供系统手势仲裁层抢在主屏手势之前放行，不吞触摸
