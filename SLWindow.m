@@ -1027,6 +1027,30 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     }
 }
 
+/// v0.1.69：同名 App 全屏去重 —— 用户从图标/多任务重新全屏打开某 App 时，关掉托管同一 App 的小窗
+/// （保留全屏，不交还）。开窗 2.5s 内系统过场也会对受保护 scene 发零降级调用
+/// （历史日志：+0.04s / +0.7s / +1.9s 均出现过），宽限期内只留痕不关窗。
++ (BOOL)closeWindowHostingScene:(id)scene {
+    if (!scene) return NO;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    for (NSInteger i = 0; i < SLMaxWindows; i++) {
+        SLWindow *w = [self windowForSlot:i];
+        if (!w->_open || w->_closing || !w->_session) continue;
+        if (![w->_session hostsScene:scene]) continue;
+        NSTimeInterval age = now - w->_openStamp;
+        if (age < 2.5) {
+            SLLog(@"[window] 去重 忽略宽限期（开窗 %.2fs） 槽=%ld 目标=%@",
+                  age, (long)i, w->_bundleId ?: @"nil");
+            return NO;
+        }
+        SLLog(@"[window] 去重 前台重建同名 App ⇒ 关闭小窗 槽=%ld 目标=%@（受保护 scene 收到零降级）",
+              (long)i, w->_bundleId ?: @"nil");
+        [w close];
+        return YES;
+    }
+    return NO;
+}
+
 - (instancetype)initWithSlot:(NSInteger)slot {
     UIWindowScene *scene = nil;
     for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {

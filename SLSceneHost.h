@@ -24,6 +24,8 @@
 @property (nonatomic, readonly) NSUInteger generation;
 - (void)openBundleId:(NSString *)bundleId;
 - (void)close;
+/// v0.1.69：本会话是否正托管这条 scene（用于「同名 App 全屏重开时关掉小窗」去重）。
+- (BOOL)hostsScene:(id)scene;
 /// 受保护 scene 被系统销毁时由管理器逐一询问：只处理「本会话 scene 已失效」的那一条。
 - (void)handleProtectedSceneDidDie;
 @end

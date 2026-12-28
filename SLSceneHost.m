@@ -408,6 +408,15 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
     [self probeForGeneration:gen];
 }
 
+/// v0.1.69：本会话是否正托管这条 scene（只认当前持有、未关闭的那条）。
+- (BOOL)hostsScene:(id)scene {
+    if (!scene || !_scene) return NO;
+    if ((id)_scene == scene) return YES;
+    NSString *a = [_scene respondsToSelector:@selector(identifier)] ? [_scene identifier] : nil;
+    NSString *b = [scene respondsToSelector:@selector(identifier)] ? [scene identifier] : nil;
+    return a.length > 0 && b.length > 0 && [a isEqualToString:b];
+}
+
 - (void)close {
     NSUInteger gen = ++_generation;
     _state = SLHostStateReleasing;
