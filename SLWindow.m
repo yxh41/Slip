@@ -180,9 +180,10 @@ static NSInteger sSLActiveSlot = -1;
 @property (nonatomic, strong) UILabel *loadingLabel;
 - (instancetype)initWithFrame:(CGRect)frame canvasSize:(CGSize)canvasSize;
 - (void)setLoading:(BOOL)loading;
+- (void)sl_syncCardLayer;
 @end
 
-/// v0.1.93：一圈柔和但不抢眼的浮窗阴影（强度 0~100%，0 = 无；默认 30% 极淡）
+/// v0.1.93b：一圈柔和但不抢眼的浮窗阴影（强度 0~100%，0 = 无；默认 30% 极淡）
 static void SLApplyCardShadowLevelToLayer(CALayer *layer, CGFloat level) {
     if (!layer) return;
     if (level <= SLCardShadowLevelMin) {
@@ -193,31 +194,67 @@ static void SLApplyCardShadowLevelToLayer(CALayer *layer, CGFloat level) {
     }
     CGFloat k = MAX(0.0, MIN(1.0, level / SLCardShadowLevelMax));
     layer.shadowColor = [UIColor blackColor].CGColor;
-    layer.shadowOpacity = 0.55 * k;
-    layer.shadowRadius = 8.0 + 22.0 * k;
-    layer.shadowOffset = CGSizeMake(0.0, 3.0 * k);
+    layer.shadowOpacity = 0.70 * k;
+    layer.shadowRadius = 10.0 + 24.0 * k;
+    layer.shadowOffset = CGSizeMake(0.0, 2.0 * k);
 }
+
+/// v0.1.93b：卡片层不再 masksToBounds（会裁掉同层外阴影）；圆角裁切交给内部画布层，
+/// 本层只负责背景/描边/外阴影，并在 cornerRadius/bounds 变化时同步 shadowPath 与画布圆角。
+@interface SLCardLayer : CALayer
+@property (nonatomic, weak) UIView *sl_contentClipView;
+- (void)sl_syncRoundedClipAndShadow;
+@end
+
+@implementation SLCardLayer
+- (void)setCornerRadius:(CGFloat)cornerRadius {
+    [super setCornerRadius:cornerRadius];
+    [self sl_syncRoundedClipAndShadow];
+}
+- (void)setBounds:(CGRect)bounds {
+    [super setBounds:bounds];
+    [self sl_syncRoundedClipAndShadow];
+}
+- (void)sl_syncRoundedClipAndShadow {
+    CGRect b = self.bounds;
+    CGFloat r = MAX(0.0, MIN(self.cornerRadius, MIN(CGRectGetWidth(b), CGRectGetHeight(b)) / 2.0));
+    self.shadowPath = [UIBezierPath bezierPathWithRoundedRect:b cornerRadius:r].CGPath;
+    UIView *clip = self.sl_contentClipView;
+    if (clip) {
+        CGFloat s = (CGRectGetWidth(b) > 1.0 && clip.bounds.size.width > 1.0)
+            ? CGRectGetWidth(b) / clip.bounds.size.width : 1.0;
+        clip.layer.cornerRadius = r / MAX(0.01, s);   // 画布自身被等比缩放，反算逻辑圆角
+        clip.layer.cornerCurve = kCACornerCurveContinuous;
+    }
+}
+@end
 
 @implementation SLCardView {
     BOOL _loading;
+}
+
++ (Class)layerClass {
+    return [SLCardLayer class];
 }
 
 - (instancetype)initWithFrame:(CGRect)frame canvasSize:(CGSize)canvasSize {
     self = [super initWithFrame:frame];
     if (self) {
         self.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.98];
+        // v0.1.93b：绝不设 clipsToBounds=YES —— 会把本层外阴影裁掉（这就是之前看不到阴影的根因）
+        self.clipsToBounds = NO;
         self.layer.cornerRadius = SLCardCornerRadius();   // v0.1.73：0~60 可调（默认 24）
         self.layer.cornerCurve = kCACornerCurveContinuous;
         self.layer.borderWidth = 0.5;
         self.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.22].CGColor;
         // v0.1.93：柔和阴影可在设置里调节（默认 30%，比原先 0.35/18/6 更淡更均匀）
         SLApplyCardShadowLevelToLayer(self.layer, SLCardShadowLevel());
-        self.clipsToBounds = YES;
 
         _sceneContainer = [[UIView alloc] initWithFrame:(CGRect){ CGPointZero, canvasSize }];
         _sceneContainer.backgroundColor = [UIColor blackColor];
-        _sceneContainer.clipsToBounds = YES;
+        _sceneContainer.clipsToBounds = YES;   // 真正裁切圆角内容的内层
         [self addSubview:_sceneContainer];
+        [self sl_syncCardLayer];
 
         // v0.1.5：冷启动等首批 layer 时给明确「正在打开」反馈，不再是一张黑卡让人以为坏了。
         _spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
@@ -253,10 +290,19 @@ static void SLApplyCardShadowLevelToLayer(CALayer *layer, CGFloat level) {
     _loadingLabel.hidden = !loading;
 }
 
+- (void)sl_syncCardLayer {
+    SLCardLayer *cl = (SLCardLayer *)self.layer;
+    if ([cl isKindOfClass:[SLCardLayer class]]) {
+        cl.sl_contentClipView = _sceneContainer;
+        [cl sl_syncRoundedClipAndShadow];
+    }
+}
+
 - (void)layoutSubviews {
     [super layoutSubviews];
     [self layoutCanvas];
     [self layoutLoading];
+    [self sl_syncCardLayer];
 }
 
 - (void)layoutLoading {
@@ -1422,6 +1468,7 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
         SLWindow *w = [self windowForSlot:i];
         if (!w->_open || w->_closing) continue;
         SLApplyCardShadowLevelToLayer(w->_card.layer, level);
+        [w->_card sl_syncCardLayer];
     }
     SLLog(@"[window] 浮窗阴影 刷新 ⇒ %.0f%%", level);
 }
@@ -2847,18 +2894,28 @@ static NSTimer *sSLDedupeTimer = nil;
     UIView *snap = [_card.sceneContainer snapshotViewAfterScreenUpdates:NO];
     if (!snap) snap = [_card snapshotViewAfterScreenUpdates:NO];
     if (!snap) return nil;
+    // v0.1.93b：外层不裁切（承载阴影），内层裁切圆角内容，否则阴影同样会被裁没
     UIView *wrapper = [[UIView alloc] initWithFrame:frame];
-    wrapper.backgroundColor = [UIColor blackColor];
+    wrapper.backgroundColor = [UIColor clearColor];
     wrapper.userInteractionEnabled = NO;
-    wrapper.clipsToBounds = YES;
+    wrapper.clipsToBounds = NO;
     wrapper.layer.cornerRadius = MAX(0.0, radius);
     wrapper.layer.cornerCurve = kCACornerCurveContinuous;
-    SLApplyCardShadowLevelToLayer(wrapper.layer, SLCardShadowLevel());   // v0.1.93：动画快照与卡片阴影一致
+    SLApplyCardShadowLevelToLayer(wrapper.layer, SLCardShadowLevel());
+    wrapper.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:wrapper.bounds
+                                                         cornerRadius:MAX(0.0, radius)].CGPath;
+    UIView *clip = [[UIView alloc] initWithFrame:wrapper.bounds];
+    clip.backgroundColor = [UIColor blackColor];
+    clip.clipsToBounds = YES;
+    clip.layer.cornerRadius = MAX(0.0, radius);
+    clip.layer.cornerCurve = kCACornerCurveContinuous;
+    clip.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     snap.transform = CGAffineTransformIdentity;
-    snap.frame = wrapper.bounds;
+    snap.frame = clip.bounds;
     snap.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     snap.userInteractionEnabled = NO;
-    [wrapper addSubview:snap];
+    [clip addSubview:snap];
+    [wrapper addSubview:clip];
     return wrapper;
 }
 
