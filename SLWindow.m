@@ -9,6 +9,7 @@
 #import <math.h>
 #import <stdlib.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 
 typedef NS_ENUM(NSInteger, SLWindowState) {
     SLWindowStateFloat = 0,
@@ -979,6 +980,70 @@ static void SLGlobalCtlSamplePoint(CGPoint p) {
 /// v0.1.92：当前这扇窗是否正由全局控制会话驱动（本地 pan/tap 此时必须让位）
 static BOOL SLGlobalControlOwnsWindow(SLWindow *w) {
     return w != nil && sSLGlobalCtlWindow == w && sSLGlobalCtlDownTime > 0.0 && !sSLGlobalCtlEnded;
+}
+
+/// v0.1.95：判断目标 App 此刻是否正占着系统全屏前台（桌面布局/前台轮询双判据）
+static BOOL SLTargetIsFullscreenForeground(NSString *bundleId) {
+    if (bundleId.length == 0 || [bundleId isEqualToString:@"com.apple.springboard"]) return NO;
+    if (SLFrontLayoutHasBundleId(bundleId)) return YES;
+    return [SLFrontmostAppBundleId() isEqualToString:bundleId];
+}
+
+/// v0.1.95：把当前全屏前台的目标 App 退回桌面，避免「全屏 + 浮窗」同时存在。
+/// 按可用私有入口依次降级，全部 respondsToSelector + @try 包裹；返回实际使用的入口名。
+static NSString *SLDismissFullscreenForSmallWindow(NSString *bundleId) {
+    UIApplication *sb = [UIApplication sharedApplication];
+    NSMutableArray<NSString *> *tried = [NSMutableArray array];
+
+    SEL deactSel = NSSelectorFromString(@"deactivateApplication:");
+    Class wsCls = NSClassFromString(@"SBMainWorkspace");
+    id ws = (wsCls && [wsCls respondsToSelector:NSSelectorFromString(@"sharedInstance")])
+        ? ((id (*)(id, SEL))objc_msgSend)(wsCls, NSSelectorFromString(@"sharedInstance")) : nil;
+    Class ctrlCls = NSClassFromString(@"SBApplicationController");
+    id ctrl = (ctrlCls && [ctrlCls respondsToSelector:NSSelectorFromString(@"sharedInstance")])
+        ? ((id (*)(id, SEL))objc_msgSend)(ctrlCls, NSSelectorFromString(@"sharedInstance")) : nil;
+    id sbApp = nil;
+    SEL appSel = NSSelectorFromString(@"applicationWithBundleIdentifier:");
+    if (ctrl && [ctrl respondsToSelector:appSel]) {
+        @try { sbApp = ((id (*)(id, SEL, id))objc_msgSend)(ctrl, appSel, bundleId); }
+        @catch (NSException *e) { [tried addObject:@"SBApplicationController异常"]; }
+    }
+    if (ws && sbApp && [ws respondsToSelector:deactSel]) {
+        @try {
+            ((void (*)(id, SEL, id))objc_msgSend)(ws, deactSel, sbApp);
+            return @"SBMainWorkspace.deactivateApplication:";
+        } @catch (NSException *e) {
+            [tried addObject:[NSString stringWithFormat:@"deactivateApplication异常:%@", e.reason]];
+        }
+    }
+    SEL homeShortcut = NSSelectorFromString(@"handleGotoHomeScreenShortcut:");
+    if ([sb respondsToSelector:homeShortcut]) {
+        @try {
+            ((void (*)(id, SEL, id))objc_msgSend)(sb, homeShortcut, nil);
+            return @"SpringBoard.handleGotoHomeScreenShortcut:";
+        } @catch (NSException *e) {
+            [tried addObject:[NSString stringWithFormat:@"homeShortcut异常:%@", e.reason]];
+        }
+    }
+    SEL simHome = NSSelectorFromString(@"_simulateHomeButtonPress");
+    if ([sb respondsToSelector:simHome]) {
+        @try {
+            ((void (*)(id, SEL))objc_msgSend)(sb, simHome);
+            return @"UIApplication._simulateHomeButtonPress";
+        } @catch (NSException *e) {
+            [tried addObject:[NSString stringWithFormat:@"simulateHome异常:%@", e.reason]];
+        }
+    }
+    SEL launchSel = @selector(launchApplicationWithIdentifier:suspended:);
+    if ([sb respondsToSelector:launchSel]) {
+        @try {
+            ((BOOL (*)(id, SEL, id, BOOL))objc_msgSend)(sb, launchSel, @"com.apple.springboard", NO);
+            return @"launchApplicationWithIdentifier:com.apple.springboard";
+        } @catch (NSException *e) {
+            [tried addObject:[NSString stringWithFormat:@"launchSpringBoard异常:%@", e.reason]];
+        }
+    }
+    return [NSString stringWithFormat:@"无可用入口(%@)", [tried componentsJoinedByString:@"|"]];
 }
 
 @implementation SLWindow {
@@ -2417,6 +2482,25 @@ static NSTimer *sSLDedupeTimer = nil;
 }
 
 - (void)openWithBundleId:(NSString *)bundleId {
+    if (bundleId.length == 0) return;
+    // v0.1.95：目标 App 正全屏前台（角落扇形/应用选择器/默认目标触发）⇒ 先退回桌面再开浮窗，
+    // 否则系统全屏宿主与我们的小窗会同时显示同一 App（此前只处理了「悬挂时从别处全屏重开」）。
+    // 上滑停驻系统转化路径已把 _dockHintWanted 置位，由系统自己收起全屏，跳过这里。
+    if (!_dockHintWanted && SLTargetIsFullscreenForeground(bundleId)) {
+        NSString *via = SLDismissFullscreenForSmallWindow(bundleId);
+        SLLog(@"[window] 全屏前台同名 App ⇒ 先退回桌面 0.30s 后开浮窗 目标=%@ 入口=%@", bundleId, via);
+        __weak SLWindow *weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.30 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [weakSelf sl_openWithBundleId:bundleId];
+        });
+        return;
+    }
+    [self sl_openWithBundleId:bundleId];
+}
+
+/// 实际开窗主体（与全屏退场分离，避免延迟路径递归触发退场判断）
+- (void)sl_openWithBundleId:(NSString *)bundleId {
     if (bundleId.length == 0) return;
     if (_open && !_closing && [_bundleId isEqualToString:bundleId]) {
         // 同一目标已开着时不再无声返回——收纳态恢复，挂靠态拉回居中浮卡，给出明确反馈。
