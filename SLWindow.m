@@ -1057,11 +1057,30 @@ static void SLProbeHomeSelectorsOnce(void) {
     }
 }
 
-/// v0.1.95 ~ v0.1.97：把当前全屏前台的目标 App 退回桌面，避免「全屏 + 浮窗」同时存在。
+/// v0.1.95 ~ v0.1.98：把当前全屏前台的目标 App 退回桌面，避免「全屏 + 浮窗」同时存在。
 /// 按可用私有入口依次降级，全部 respondsToSelector + @try 包裹；返回实际使用的入口名。
 static NSString *SLDismissFullscreenForSmallWindow(NSString *bundleId) {
     UIApplication *sb = [UIApplication sharedApplication];
     NSMutableArray<NSString *> *tried = [NSMutableArray array];
+
+    // 0) v0.1.98：参考 gracesplit gsSimulateHomePress —— iOS 16 真机可用的 Home 入口是
+    //    _simulateHomeButtonPressWithCompletion:（带 completion block，不是旧的 _simulateHomeButtonPress）。
+    //    同 gsScheduleHomePress 先切全局队列再回主线程，避开当前手势提交/SpringBoard 事务重入。
+    SEL homePressSel = NSSelectorFromString(@"_simulateHomeButtonPressWithCompletion:");
+    if ([sb respondsToSelector:homePressSel]) {
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            dispatch_async(dispatch_get_main_queue(), ^{
+                @try {
+                    ((void (*)(id, SEL, void (^)(void)))objc_msgSend)(sb, homePressSel, ^{
+                        SLLog(@"[window] 模拟 Home 回调完成");
+                    });
+                } @catch (NSException *e) {
+                    SLLog(@"[window] 模拟 Home 异常: %@", e.reason);
+                }
+            });
+        });
+        return @"SpringBoard._simulateHomeButtonPressWithCompletion:";
+    }
 
     // 1) SBUIController：iOS 16 上仍可能保留单击 Home 事件入口
     Class uiCls = NSClassFromString(@"SBUIController");
