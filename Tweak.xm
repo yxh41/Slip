@@ -7,6 +7,7 @@
 #import <objc/message.h>
 
 #import "SLConfig.h"
+#import "SLRadial.h"
 #import "SLWindow.h"
 #import "SLSceneHost.h"
 #import "SLAppSettings.h"
@@ -1008,6 +1009,20 @@ static void SLSlRegisterHomeSwipeSystemGesture(void) {
             SLSlRegisterSystemGesture();
             SLSlRegisterHomeSwipeSystemGesture();
         });
+
+        // v0.1.87：底角手势「场景屏蔽 · 拉起键盘」——SpringBoard 自己的键盘（搜索/输入）显隐
+        [[NSNotificationCenter defaultCenter] addObserverForName:UIKeyboardWillShowNotification
+                                                          object:nil
+                                                           queue:[NSOperationQueue mainQueue]
+                                                      usingBlock:^(NSNotification *note) {
+            SLRadialNoteKeyboard(YES);
+        }];
+        [[NSNotificationCenter defaultCenter] addObserverForName:UIKeyboardWillHideNotification
+                                                          object:nil
+                                                           queue:[NSOperationQueue mainQueue]
+                                                      usingBlock:^(NSNotification *note) {
+            SLRadialNoteKeyboard(NO);
+        }];
 
         int openToken = -1, closeToken = -1, settingsToken = -1;
         notify_register_dispatch(SL_OPEN_NOTIFICATION, &openToken, dispatch_get_main_queue(), ^(int token) {

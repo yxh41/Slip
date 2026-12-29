@@ -3,6 +3,8 @@
 #import "SLSceneHost.h"
 #import "SLAppPicker.h"
 #import "SLFanMenu.h"
+#import "SLRadial.h"
+#import "SLRadialGesture.h"
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
 #import <stdlib.h>
@@ -3485,17 +3487,15 @@ static NSTimer *sSLDedupeTimer = nil;
 
 @end
 
-#pragma mark - 左右下角 arc 弧带触发层（v0.1.83 Flyme 式扇形菜单）
+#pragma mark - 左右下角底角手势（v0.1.87 照抄 Hoerire/Free 的 CornerGestureEngine + RadialOverlay）
 
 @interface SLTriggerView () <UIGestureRecognizerDelegate>
 @end
 
 @implementation SLTriggerView {
-    UIPanGestureRecognizer *_pan;
+    SLRadialGestureRecognizer *_arc;
     __weak UIView *_recognizerHost;
     BOOL _fanActive;
-    BOOL _pendingLeft;
-    CGPoint _pendingCenter;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -3503,15 +3503,15 @@ static NSTimer *sSLDedupeTimer = nil;
     if (self) {
         self.backgroundColor = [UIColor clearColor];
         // 本视图只当几何标记（userInteractionEnabled=NO + hitTest 恒 nil），
-        // 识别器挂到主屏 window 上：子视图照常收触摸，pan 与主屏滚动/系统手势同时识别。
+        // 识别器挂到主屏 window 上：子视图照常收触摸，只有斜向拉出后才接管这次触摸。
         self.userInteractionEnabled = NO;
-        _pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleTriggerPan:)];
-        _pan.maximumNumberOfTouches = 1;
-        _pan.cancelsTouchesInView = NO;
-        _pan.delaysTouchesBegan = NO;
-        _pan.delaysTouchesEnded = NO;
-        _pan.delegate = self;
-        // v0.1.83：角落长按选择器已由「弧带扇形菜单」取代，不再注册长按识别器。
+        _arc = [[SLRadialGestureRecognizer alloc] initWithTarget:self action:@selector(handleArcGesture:)];
+        _arc.delegate = self;
+        // 保持挂起（RadialKeepOpen）下的点选由扇形菜单自己提交
+        [SLFanMenu shared].commitHandler = ^(NSString *bid, BOOL isMore) {
+            if (isMore) [[SLAppPicker shared] show];
+            else if (bid.length > 0) [SLWindow openOrFocusBundleId:bid];
+        };
     }
     return self;
 }
@@ -3519,8 +3519,8 @@ static NSTimer *sSLDedupeTimer = nil;
 - (void)attachRecognizerToHostView:(UIView *)hostView {
     UIView *target = hostView.window ?: hostView;
     if (!target || _recognizerHost == target) return;
-    if (_pan.view) [_pan.view removeGestureRecognizer:_pan];
-    [target addGestureRecognizer:_pan];
+    if (_arc.view) [_arc.view removeGestureRecognizer:_arc];
+    [target addGestureRecognizer:_arc];
     _recognizerHost = target;
 }
 
@@ -3531,27 +3531,9 @@ static NSTimer *sSLDedupeTimer = nil;
 #pragma mark - UIGestureRecognizerDelegate
 
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
-    if (g != _pan) return YES;
+    if (g != _arc) return YES;
     if (self.hidden || !self.window) return NO;
-    if (!SLSettingBool(@"arcGesture", YES)) return NO;
-    if (SLInteractionBlocked()) return NO;
-    CGPoint p = [g locationInView:self];
-    BOOL left = NO;
-    CGPoint c = CGPointZero;
-    CGFloat ang = 0.0;
-    if (!SLPointInTriggerArc(p, self.bounds.size, &left, &c, &ang)) return NO;
-    // v0.1.86：这里只判定、不展开——展开挪到 Began。以前在 shouldBegin 就 show，
-    // 一旦 pan 因「只是点了一下 / 没到位移阈值」而 Failed，就没人再通知我们收尾，
-    // 扇形只能挂着等 6s 看门狗（真机日志里 3/5 次是 `超时自动收起（未收到手势结束）`）。
-    // 放到 Began 之后：展开必然配对一个 Ended/Cancelled，残留彻底消失。
-    _pendingLeft = left;
-    _pendingCenter = [self convertPoint:c toView:nil];
-    // 起手即接管这次触摸，避免主屏图标/其他插件手势抢串。
-    _pan.cancelsTouchesInView = YES;
-    SLLog(@"[trigger] 弧带起手 (%.0f,%.0f) 角=%@ 圆心=(%.0f,%.0f) 弧角=%.0f° 半径=%.0fpt 弧长=%.0f°",
-          p.x, p.y, left ? @"左下" : @"右下", _pendingCenter.x, _pendingCenter.y, ang,
-          SLTriggerArcRadius(), SLTriggerArcLength());
-    return YES;
+    return SLRadialEnabled();
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
@@ -3560,43 +3542,71 @@ static NSTimer *sSLDedupeTimer = nil;
 
 #pragma mark - 扇形滑选
 
-- (void)endFanWithState:(UIGestureRecognizerState)st {
-    if (!_fanActive) return;
-    _fanActive = NO;
-    _pan.cancelsTouchesInView = NO;
-    NSString *bid = [[SLFanMenu shared] selectedBundleId];
-    BOOL isMore = [[SLFanMenu shared] selectedIsMore];
-    [[SLFanMenu shared] dismiss];
-    if (st == UIGestureRecognizerStateEnded && isMore) {
-        SLLog(@"[trigger] 扇形松手 ⇒ 更多（应用选择器）");
+- (void)commitBundleId:(NSString *)bid isMore:(BOOL)isMore {
+    if (isMore) {
         [[SLAppPicker shared] show];
-    } else if (st == UIGestureRecognizerStateEnded && bid.length > 0) {
-        SLLog(@"[trigger] 扇形松手 ⇒ 打开小窗 %@", bid);
+    } else if (bid.length > 0) {
         [SLWindow openOrFocusBundleId:bid];
-    } else {
-        SLLog(@"[trigger] 扇形松手 ⇒ 取消（未选中应用或手势被取消）");
     }
 }
 
-- (void)handleTriggerPan:(UIPanGestureRecognizer *)pan {
-    UIGestureRecognizerState st = pan.state;
-    if (st == UIGestureRecognizerStateBegan) {
-        if (_fanActive) return;
-        _fanActive = YES;
-        [[SLFanMenu shared] showLeftCorner:_pendingLeft center:_pendingCenter];
-        [[SLFanMenu shared] updateWithPoint:[pan locationInView:self]];
-        SLLog(@"[trigger] 扇形手势开始");
+/// 松手收尾（对齐 Free 的 RadialHitRules.gestureReleaseTarget / releaseTarget）：
+/// 入场未放行 + 保持挂起 ⇒ 只保留菜单不提交；没选中 ⇒ 保持挂起/收起；选中 ⇒ 提交。
+- (void)finishArcGesture:(BOOL)cancelled {
+    if (!_fanActive) return;
+    _fanActive = NO;
+    SLFanMenu *fan = [SLFanMenu shared];
+    if (cancelled) {
+        SLLog(@"[radial] 手势被取消 ⇒ 收起");
+        [fan retract];
         return;
     }
-    if (st == UIGestureRecognizerStateChanged) {
-        if (!_fanActive) return;
-        [[SLFanMenu shared] updateWithPoint:[pan locationInView:self]];
+    BOOL keepOpen = SLRadialKeepOpen();
+    if (!fan.entrySettled && keepOpen) {
+        SLLog(@"[radial] 松手 入场未放行 + 保持挂起 ⇒ 保留菜单（不提交）");
+        [fan holdOpenClearingSelection];
         return;
     }
-    if (st == UIGestureRecognizerStateEnded || st == UIGestureRecognizerStateCancelled
-        || st == UIGestureRecognizerStateFailed) {
-        [self endFanWithState:st];
+    NSInteger idx = fan.selectedIndex;
+    if (idx < 0) {
+        if (keepOpen) {
+            SLLog(@"[radial] 松手 未选中 + 保持挂起 ⇒ 保留菜单");
+            [fan holdOpenClearingSelection];
+        } else {
+            SLLog(@"[radial] 松手 未选中 ⇒ 收起");
+            [fan retract];
+        }
         return;
+    }
+    BOOL isMore = fan.selectedIsMore;
+    NSString *bid = fan.selectedBundleId;
+    if (isMore) SLLog(@"[radial] 松手 ⇒ 更多（应用选择器）");
+    else SLLog(@"[radial] 松手 ⇒ 打开小窗 %@", bid);
+    [fan retract];
+    [self commitBundleId:bid isMore:isMore];
+}
+
+- (void)handleArcGesture:(SLRadialGestureRecognizer *)g {
+    CGPoint p = [g locationInView:self];
+    switch (g.state) {
+        case UIGestureRecognizerStateBegan: {
+            _fanActive = YES;
+            [[SLFanMenu shared] showLeftCorner:g.leftCorner atPoint:p];
+            SLLog(@"[radial] 角手势开始 角=%@ 起点=(%.0f,%.0f)",
+                  g.leftCorner ? @"左下" : @"右下", g.downPoint.x, g.downPoint.y);
+            break;
+        }
+        case UIGestureRecognizerStateChanged:
+            if (_fanActive) [[SLFanMenu shared] updateWithPoint:p];
+            break;
+        case UIGestureRecognizerStateEnded:
+            [self finishArcGesture:NO];
+            break;
+        case UIGestureRecognizerStateCancelled:
+            [self finishArcGesture:YES];
+            break;
+        default:
+            break;
     }
 }
 

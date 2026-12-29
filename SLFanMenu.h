@@ -1,20 +1,35 @@
 #import <UIKit/UIKit.h>
 
-/// v0.1.83（Flyme 式）：左右下角同心弧带起手呼出的扇形应用菜单。
-/// 起手即展开，手指沿扇形滑选，松手以小窗打开选中应用。
+/// v0.1.87（照抄 Hoerire/Free 底角手势 / RadialOverlay + RadialGeometry + RadialIconGeometry）：
+/// 扇形菜单对外接口。
 @interface SLFanMenu : NSObject
 
 + (instancetype)shared;
 
-/// 展开扇形菜单。left=YES 为左下角，center 为该角屏幕物理圆角圆心（屏幕坐标）。
-- (void)showLeftCorner:(BOOL)left center:(CGPoint)center;
-/// 手指移动（屏幕坐标），更新高亮扇区，返回当前选中的 bundleID（可为 nil）。
-- (NSString *)updateWithPoint:(CGPoint)point;
-/// 当前高亮项；未选中为 nil。
-@property (nonatomic, strong, readonly) NSString *selectedBundleId;
-/// v0.1.85：当前高亮的是否为「更多」入口（三点圆盘）。
-@property (nonatomic, assign, readonly) BOOL selectedIsMore;
-/// 收起菜单（不打开应用）。
-- (void)dismiss;
+/// 在屏菜单的「保持挂起」点选提交回调（bid=nil 表示「更多」）
+@property (nonatomic, copy) void (^commitHandler)(NSString *bundleId, BOOL isMore);
+
+/// 展开菜单（手势 Began）：left=左下角；point=当前手指位置（立刻做一次命中判定）
+- (void)showLeftCorner:(BOOL)left atPoint:(CGPoint)point;
+/// 手势移动 ⇒ 更新选中格（Free: RadialGeometry.selection，环带 + 最近格）
+- (void)updateWithPoint:(CGPoint)point;
+
+/// 当前选中格（-1 = 未命中）
+@property (nonatomic, readonly) NSInteger selectedIndex;
+@property (nonatomic, readonly) BOOL selectedIsMore;
+@property (nonatomic, readonly) NSString *selectedBundleId;
+/// 入场是否已放行（progress ≥ 0.6）；保持挂起时用来判断松手要不要提交
+@property (nonatomic, readonly) BOOL entrySettled;
+/// 菜单是否在屏幕上（含收回动画中）
+@property (nonatomic, readonly) BOOL isShowing;
+/// 展开/收回动画进度（诊断用）
+@property (nonatomic, readonly) CGFloat progress;
+
+/// 保留菜单在屏幕上等待点选（Free: RadialKeepOpen），并清掉当前选中格
+- (void)holdOpenClearingSelection;
+/// 收回菜单（带动画）
+- (void)retract;
+/// 立刻收起（无动画，兜底用）
+- (void)dismissNow;
 
 @end

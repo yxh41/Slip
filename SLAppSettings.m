@@ -1,6 +1,8 @@
 #import "SLAppSettings.h"
 #import "SLConfig.h"
 #import "SLWindow.h"
+#import "SLRadial.h"
+#import "SLRadialSettings.h"
 
 #pragma mark - 公共
 
@@ -278,8 +280,8 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
     SLSettingsSectionTarget = 0,
     SLSettingsSectionOpenMode,
     SLSettingsSectionScale,     // v0.1.32（D3）：卡片大小 + 角落拉伸手柄
-    SLSettingsSectionGestures,
-    SLSettingsSectionFavorites,
+    SLSettingsSectionCardGestures,  // v0.1.87：卡片自身的 3 个开关
+    SLSettingsSectionRadial,        // v0.1.87：底角手势（照抄 Free 的整套设置项）
     SLSettingsSectionReset,
     SLSettingsSectionCount
 };
@@ -323,8 +325,8 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
         case SLSettingsSectionTarget: return @"打开目标";
         case SLSettingsSectionOpenMode: return @"打开形态";
         case SLSettingsSectionScale: return @"窗口大小";
-        case SLSettingsSectionGestures: return @"手势";
-        case SLSettingsSectionFavorites: return @"收藏";
+        case SLSettingsSectionCardGestures: return @"卡片手势";
+        case SLSettingsSectionRadial: return @"底角手势";
         case SLSettingsSectionReset: return nil;
         default: return nil;
     }
@@ -340,11 +342,11 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
     if (section == SLSettingsSectionScale) {
         return @"卡片圆角 0°~60°（默认 24°，最大 60°），改动立即作用到已打开的小窗；卡片大小也可拖右下角圆弧等比缩放（60%~135%），松手记住。";
     }
-    if (section == SLSettingsSectionGestures) {
-        return @"左右下角沿屏幕圆角起手即展开扇形菜单（Flyme 式），滑选应用松手以小窗打开；最后一格「更多」（三个圆点）打开应用选择器，在那里点 ☆ 收藏即固定到扇形；未收藏任何应用时只剩「更多」一格。";
+    if (section == SLSettingsSectionCardGestures) {
+        return @"卡片（小窗）自己的手势开关：与控制角落扇形菜单无关。";
     }
-    if (section == SLSettingsSectionFavorites) {
-        return @"前 5 个收藏进入角落扇形菜单，第 6 格固定为「更多」；顺序即收藏顺序。";
+    if (section == SLSettingsSectionRadial) {
+        return @"左右下角沿屏幕直角斜向拉出 ⇒ 扇形菜单（对齐 Free）：启用交互、保持挂起、底角应用、隐藏更多、触发位置、识别范围、场景屏蔽、外观细节。";
     }
     return nil;
 }
@@ -354,8 +356,8 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
         case SLSettingsSectionTarget: return 1;
         case SLSettingsSectionOpenMode: return 1;
         case SLSettingsSectionScale: return 3;
-        case SLSettingsSectionGestures: return 4;
-        case SLSettingsSectionFavorites: return 1;
+        case SLSettingsSectionCardGestures: return 3;
+        case SLSettingsSectionRadial: return 1;
         case SLSettingsSectionReset: return 1;
         default: return 0;
     }
@@ -391,7 +393,7 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
         return cell;
     }
 
-    if (indexPath.section == SLSettingsSectionGestures) {
+    if (indexPath.section == SLSettingsSectionCardGestures) {
         static NSString *gestureId = @"SLGestureCell";
         UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:gestureId];
         if (!cell) {
@@ -401,9 +403,8 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
             [sw addTarget:self action:@selector(switchChanged:) forControlEvents:UIControlEventValueChanged];
             cell.accessoryView = sw;
         }
-        NSArray<NSString *> *titles = @[ @"自动吸附", @"把手上/下滑快滑", @"点按把手切形态",
-                                         @"角落弧手势扇形菜单" ];
-        NSArray<NSString *> *keys = @[ @"autoDock", @"stowSwipe", @"tapToggle", @"arcGesture" ];
+        NSArray<NSString *> *titles = @[ @"自动吸附", @"把手上/下滑快滑", @"点按把手切形态" ];
+        NSArray<NSString *> *keys = @[ @"autoDock", @"stowSwipe", @"tapToggle" ];
         NSInteger row = indexPath.row;
         cell.textLabel.text = (row < (NSInteger)titles.count) ? titles[row] : @"";
         UISwitch *sw = (UISwitch *)cell.accessoryView;
@@ -449,9 +450,12 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
             break;
         }
-        case SLSettingsSectionFavorites: {
-            cell.textLabel.text = @"收藏管理";
-            cell.detailTextLabel.text = [NSString stringWithFormat:@"%lu 个收藏", (unsigned long)self.favorites.count];
+        case SLSettingsSectionRadial: {
+            cell.textLabel.text = @"底角手势";
+            cell.detailTextLabel.text = [NSString stringWithFormat:@"启用交互 %@ · 触发范围 %.0fpt · 总时长 %.0f/%.0fms · 默认组 %lu 项",
+                                         SLRadialEnabled() ? @"开" : @"关",
+                                         SLCornerTriggerRange(), SLRadialExpandMs(), SLRadialRetractMs(),
+                                         (unsigned long)SLRadialPins(1).count];
             cell.detailTextLabel.font = [UIFont systemFontOfSize:11.0];
             cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
@@ -470,7 +474,7 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
 }
 
 - (void)switchChanged:(UISwitch *)sw {
-    NSArray<NSString *> *keys = @[ @"autoDock", @"stowSwipe", @"tapToggle", @"arcGesture" ];
+    NSArray<NSString *> *keys = @[ @"autoDock", @"stowSwipe", @"tapToggle" ];
     NSInteger row = sw.tag - 200;
     if (row < 0 || row >= (NSInteger)keys.count) return;
     SLSetSettingBool(keys[row], sw.isOn);
@@ -610,10 +614,10 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
             if (indexPath.row == 0) [self pickCardScale];
             else if (indexPath.row == 1) [self pickCardCornerRadius];
             break;
-        case SLSettingsSectionFavorites: {
-            SLFavController *vc = [[SLFavController alloc] initWithStyle:UITableViewStylePlain];
-            vc.names = self.names;
-            [self.navigationController pushViewController:vc animated:YES];
+        case SLSettingsSectionCardGestures:
+            break;
+        case SLSettingsSectionRadial: {
+            [self.navigationController pushViewController:[SLRadialSettings rootController] animated:YES];
             break;
         }
         case SLSettingsSectionReset:

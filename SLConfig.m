@@ -402,67 +402,6 @@ CGFloat SLDockedWidth(void) {
     return 156.0;
 }
 
-/// v0.1.83：屏幕物理圆角半径（默认 56pt，可用 arcRadius 覆盖）
-CGFloat SLTriggerArcRadius(void) {
-    double r = [SLSettingString(@"arcRadius", @"56") doubleValue];
-    if (isnan(r) || r < 40.0) r = 40.0;
-    if (r > 72.0) r = 72.0;
-    return (CGFloat)r;
-}
-
-/// 弧带宽度（默认 44pt，32~64）
-CGFloat SLTriggerArcWidth(void) {
-    double w = [SLSettingString(@"arcWidth", @"44") doubleValue];
-    if (isnan(w) || w < 32.0) w = 32.0;
-    if (w > 64.0) w = 64.0;
-    return (CGFloat)w;
-}
-
-/// 弧长（默认 90°，60°~160°；超出圆角部分沿底边与侧边等量延伸）
-CGFloat SLTriggerArcLength(void) {
-    double a = [SLSettingString(@"arcLength", @"90") doubleValue];
-    if (isnan(a) || a < 60.0) a = 60.0;
-    if (a > 160.0) a = 160.0;
-    return (CGFloat)a;
-}
-
-CGFloat SLTriggerZoneWidth(void) {
-    CGFloat R = SLTriggerArcRadius();
-    CGFloat L = SLTriggerArcLength();
-    return R + (L > 90.0 ? R * (L - 90.0) * M_PI / 180.0 : 0.0);
-}
-
-CGFloat SLTriggerZoneHeight(void) {
-    return SLTriggerZoneWidth();
-}
-
-BOOL SLPointInTriggerArc(CGPoint p, CGSize size, BOOL *outLeft, CGPoint *outCenter, CGFloat *outAngle) {
-    CGFloat R = SLTriggerArcRadius();
-    CGFloat W = SLTriggerArcWidth();
-    CGFloat L = SLTriggerArcLength();
-    BOOL left = (p.x <= size.width / 2.0);
-    CGPoint c = CGPointMake(left ? R : (size.width - R), size.height - R);
-    // v0.1.86：起手区从「R-W..R 的细环」改成「角落整块方区 + 沿边延伸条」。
-    // 细环把物理角落本身（距圆心 > R）和最底边都排除在外，手指从最角落起手几乎必失手，
-    // 真机日志里多次只 touch 一下就收不到手势。改为整块后：角落 56×56 任意点都能起手。
-    CGFloat dx = left ? p.x : (size.width - p.x);   // 距侧边
-    CGFloat dy = size.height - p.y;                 // 距底边（向上为正）
-    CGFloat ang = atan2(MAX(dy, 0.0), MAX(dx, 0.0)) * 180.0 / M_PI;   // 0°=贴底边, 90°=贴侧边
-    CGFloat ext = (L > 90.0) ? R * (L - 90.0) * M_PI / 180.0 : 0.0;
-    BOOL hit = NO;
-    if (dx <= R && dy <= R) {
-        hit = YES;                                  // 角落方区：含物理角落与圆角内侧
-    } else if (ext > 0.0 && dy <= W && dx <= R + ext) {
-        hit = (dy >= 0.0);                          // 沿底边延伸条
-    } else if (ext > 0.0 && dx <= W && dy <= R + ext) {
-        hit = (dx >= 0.0);                          // 沿侧边延伸条
-    }
-    if (outLeft) *outLeft = left;
-    if (outCenter) *outCenter = c;
-    if (outAngle) *outAngle = ang;
-    return hit;
-}
-
 // v0.1.35（D4 双窗口）：托管集合从「单个 bundleID」升级为小列表，两个窗口各记一条，
 // 闸门对列表中任意一个前台 App 都放行（否则打开第二个窗口后触发层会失效）。
 #define SL_MAX_HOSTED 4
