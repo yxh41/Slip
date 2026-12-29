@@ -8,6 +8,7 @@
 
 #import "SLConfig.h"
 #import "SLRadial.h"
+#import "SLRadialGesture.h"
 #import "SLWindow.h"
 #import "SLSceneHost.h"
 #import "SLAppSettings.h"
@@ -138,6 +139,7 @@ static BOOL sSlDockClaimedInTrigger = NO;
 static NSUInteger sSlDockBlockSeq = 0;
 static NSUInteger sSlDockSwallowLogCount = 0;
 static NSUInteger sSlDockControlLogCount = 0;
+static NSUInteger sSlRadialPilferLogCount = 0;   // v0.1.88：底角手势抢流命中次数（日志限流）
 static BOOL sSlDockGestureDriving = NO;   // v0.1.75：系统手势已接管悬挂卡串（点击/四向滑动）
 
 static SLDockSystemGestureRecognizer *sSlDockSystemGesture = nil;
@@ -185,9 +187,17 @@ static void SLSlEndDockTapSuppression(void);
             }
             return;
         }
-        if ([SLWindow hasSlipControlAtPoint:p] && sSlDockControlLogCount < 8) {
-            sSlDockControlLogCount++;
-            SLLog(@"[window] 系统手势保护浮卡控制区 于=(%.0f,%.0f)", p.x, p.y);
+        if ([SLWindow hasSlipControlAtPoint:p]) {
+            // v0.1.88：底角手势触发区（等价 Free 抢流）—— 单独计数、单独打日志，便于真机确认是否命中
+            if (SLRadialEnabled() && SLRadialHitCorner(p, [UIScreen mainScreen].bounds.size, NULL)) {
+                if (sSlRadialPilferLogCount < 8) {
+                    sSlRadialPilferLogCount++;
+                    SLLog(@"[arc] 系统手势保护底角 于=(%.0f,%.0f)（压住主屏上滑，交给角手势）", p.x, p.y);
+                }
+            } else if (sSlDockControlLogCount < 8) {
+                sSlDockControlLogCount++;
+                SLLog(@"[window] 系统手势保护浮卡控制区 于=(%.0f,%.0f)", p.x, p.y);
+            }
         }
         return;
     }

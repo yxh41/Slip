@@ -1053,6 +1053,14 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
 /// 保护识别器先认领这一根手指，压住系统主屏手势，同时 cancelsTouchesInView=NO 不吞触摸，
 /// 把完整 Moved/Ended 交给我们自己的 _cornerPan / _topPan。
 + (BOOL)hasSlipControlAtPoint:(CGPoint)point {
+    // v0.1.88：底角手势触发区也交给系统手势保护识别器认领（等价 Free 的「抢流」）：
+    // 在前台 App 的底角起手时，系统主屏上滑手势会先一步吃掉这根手指，表现为「底角不好拉」。
+    // 认领后系统主屏手势被压住，我们的 SLRadialGestureRecognizer 照常收到完整 Moved/Ended
+    // （保护识别器的 cancelsTouchesInView 在控制区恒为 NO，不会吞掉自己的识别器）。
+    if (SLRadialEnabled() && !SLCornerGesturePaused(NULL, NULL)) {
+        CGSize screenSize = [UIScreen mainScreen].bounds.size;
+        if (SLRadialHitCorner(point, screenSize, NULL)) return YES;
+    }
     for (NSInteger slot = 0; slot < SLMaxWindows; slot++) {
         SLWindow *w = [self windowForSlot:slot];
         if (!w->_open || w->_closing || !w.cornerGripsVisible) continue;

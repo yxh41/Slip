@@ -19,6 +19,23 @@ static const CGFloat SLRadialOvershootDp = 6.0;         // HORIZONTAL_OVERSHOOT_
 static const NSTimeInterval SLRadialSelectSec = 0.2;    // SELECTION_DURATION_MILLIS
 static const CGFloat SLRadialSettleFraction = 0.6;      // RadialEntryTiming.SETTLE_FRACTION
 static const NSTimeInterval SLRadialGraceSec = 0.18;    // RadialHitRules.OPEN_GRACE_MS
+static const CGFloat SLRadialRetractStart = 0.88;       // RadialEntryTiming.RETRACT_START_PROGRESS
+
+// v0.1.88：手感增强（Free: RadialItemPlacement）—— 手指拉伸 + Dock 隆起
+static const CGFloat SLRadialDockReach = 2.2;           // DOCK_REACH（以图标直径为单位）
+static const CGFloat SLRadialDockLiftDp = 8.0;          // DOCK_LIFT_DP（最大外移 dp）
+static const CGFloat SLRadialDockGateStart = 0.85;      // DOCK_GATE_START_PROGRESS
+static const CGFloat SLRadialDockGateSpan = 0.15;       // DOCK_GATE_PROGRESS_SPAN
+static const CGFloat SLRadialStretchGlobal = 0.04;      // STRETCH_GLOBAL
+static const CGFloat SLRadialStretchDirectional = 0.06; // STRETCH_DIRECTIONAL
+static const CGFloat SLRadialStretchFalloff = 0.75;     // STRETCH_FALLOFF
+static const CGFloat SLRadialStretchMaxDp = 6.0;        // STRETCH_MAX_DP
+/// Dock 圆心跟随手指的弹簧（Free: spring(dampingRatio = 0.55, stiffness = 520)）
+static const CGFloat SLRadialDockStiffness = 520.0;
+static const CGFloat SLRadialDockDamping = 0.55;
+/// v0.1.88：命中滞回（Free 的 keepRadius 默认 0 ⇒ 手指停在环带边缘时「滑选/滑出」抖）；
+/// 取命中范围的 0.5 当保持圈：仍在这一格附近就不换不丢。
+static const CGFloat SLRadialKeepRangeFrac = 0.5;
 
 // 更多圆盘（ColorOS 17 工具栏溢出按钮的测量比例）
 static const CGFloat SLMoreDotRadiusFrac = 1.75 / 24.0 * 0.6;
@@ -63,9 +80,10 @@ static CGFloat SLEaseExpand(CGFloat t) {
     return SLCubicBezier(t, 0.30, 0.05, 0.62, 1.40);
 }
 
-/// 收回曲线：0.4/0/1/1（缓起快收）
-static CGFloat SLEaseRetract(CGFloat t) {
-    return SLCubicBezier(t, 0.40, 0.00, 1.00, 1.00);
+/// v0.1.88：图标缩放回弹曲线：0.25/1.32/0.5/1（Free: RadialEntryMotion.springEase）
+/// 中间控制点 1.32 ⇒ 采样值越过 1 再落回，起手 0.9 倍的小图标到末端轻微冲过头。
+static CGFloat SLEaseSpring(CGFloat t) {
+    return SLCubicBezier(t, 0.25, 1.32, 0.50, 1.00);
 }
 
 /// 选中曲线：0.32/0/0.22/1
@@ -165,38 +183,103 @@ static UIImage *SLFanIconForBundleId(NSString *bid) {
     return img;
 }
 
-#pragma mark - 绘制视图
+#pragma mark - 绘制视图：一帧形变与落位（Free: RadialRingDeformation / RadialItemPlacement）
+
+/// 一帧内整圈共用的形变参数：只取决于手指位置与展开进度，与具体哪一格无关。
+typedef struct {
+    CGFloat overshootPx;      // 入场横向过冲（sample 恒 0，保留字段与 Free 对齐）
+    CGFloat fingerAngle;      // 手指相对菜单原点的角度（弧度）
+    CGFloat proximity;        // 手指贴近圆弧的程度（0..1）
+    CGFloat globalStretch;    // 整圈共用的外扩比例
+    CGFloat dockInfluence;    // Dock 隆起影响半径（px）
+    CGFloat dockGate;         // 隆起闸门（0..1）：展开进度不足 85% 时恒 0
+    CGFloat px;               // 每 base-dp 折合点数
+    CGFloat maxStretchPx;     // 单格外扩硬上限（px）
+} SLRadialDeform;
+
+/// 一格落位：圆心、绘制缩放比例与缩放后的直径。
+typedef struct {
+    CGPoint center;
+    CGFloat scale;
+    CGFloat diameter;
+} SLRadialPose;
 
 @interface SLFanMenuView : UIView
 @property (nonatomic, strong) NSArray<NSDictionary *> *items;
 @property (nonatomic, assign) SLRadialLayout layout;
-@property (nonatomic, assign) CGFloat progress;          // 0..1（展开可略超 1 做回弹）
-@property (nonatomic, assign) NSInteger selectedIndex;   // -1 无
-@property (nonatomic, assign) CGFloat selectProgress;    // 0..1 选中反馈
-@property (nonatomic, assign) CGFloat shimmerAngle;      // 度
-- (CGPoint)centerForIndex:(NSInteger)index progress:(CGFloat)progress;
+@property (nonatomic, assign) CGFloat radialProgress;        // 展开半径进度（可略超 1 做回弹）
+@property (nonatomic, assign) CGFloat iconScale;             // 0.9 → 1（带回弹过冲）
+@property (nonatomic, assign) CGPoint finger;                // 原始手指位置（拉伸强度/方向）
+@property (nonatomic, assign) CGPoint dock;                  // 弹簧平滑后的手指位置（隆起圆心）
+@property (nonatomic, assign) BOOL fingerActive;             // 有没有手指在参与形变
+@property (nonatomic, strong) NSArray<NSNumber *> *rings;    // 每格选中进度 0..1（与控制器共用同一份可变数组，逐帧读）
+@property (nonatomic, assign) CGFloat shimmerAngle;          // 度
+- (SLRadialPose)poseForIndex:(NSInteger)index;
 @end
 
 @implementation SLFanMenuView
 
-- (CGPoint)centerForIndex:(NSInteger)index progress:(CGFloat)progress {
-    CGPoint cell = SLRadialCellCenter(self.layout, index);
-    CGFloat grow = progress;
-    if (grow < 0.0) grow = 0.0;
-    CGFloat dx = cell.x - self.layout.pivot.x;
-    CGFloat dy = cell.y - self.layout.pivot.y;
-    // 选中项沿半径向外顶（Free: selectedPush = ringProgress * iconDiameter * pushPercent/100）
-    CGFloat push = 0.0;
-    if (index == self.selectedIndex && self.selectProgress > 0.0) {
-        push = self.selectProgress * self.layout.iconDiameter * SLShimmerValue(SLShimmerSelectPush) / 100.0;
+- (SLRadialDeform)deformWithProgress:(CGFloat)rawProgress {
+    SLRadialDeform d;
+    memset(&d, 0, sizeof(d));
+    SLRadialLayout L = self.layout;
+    d.px = L.px;
+    CGFloat ring = MAX(L.radius, 1.0);
+    CGFloat fdx = self.finger.x - L.pivot.x;
+    CGFloat fdy = self.finger.y - L.pivot.y;
+    d.fingerAngle = atan2(fdy, fdx);
+    if (self.fingerActive) {
+        // 拉伸强度只看手指离圆弧有多近：落在弧线上最大，走向圆心或滑出圆环平滑收敛到 0
+        CGFloat dist = hypot(fdx, fdy);
+        CGFloat off = fabs(dist / ring - 1.0) / SLRadialStretchFalloff;
+        d.proximity = MIN(1.0, MAX(0.0, 1.0 - off));
+        d.dockGate = MIN(1.0, MAX(0.0, (rawProgress - SLRadialDockGateStart) / SLRadialDockGateSpan));
     }
-    CGFloat len = hypot(dx, dy);
-    CGFloat ux = len > 0.5 ? dx / len : 0.0;
-    CGFloat uy = len > 0.5 ? dy / len : 0.0;
-    // 回弹：整圈按展开进度横向外扩一点点（Free: horizontalOvershootPx）
-    CGFloat over = SLRadialOvershootDp * self.layout.px * MIN(1.0, MAX(0.0, grow));
-    return CGPointMake(self.layout.pivot.x + dx * grow + ux * push * grow + over,
-                       self.layout.pivot.y + dy * grow + uy * push * grow);
+    d.globalStretch = 1.0 + SLRadialStretchGlobal * d.proximity;
+    d.dockInfluence = L.iconDiameter * SLRadialDockReach;
+    d.maxStretchPx = SLRadialStretchMaxDp * L.px;
+    return d;
+}
+
+- (SLRadialPose)poseForIndex:(NSInteger)index {
+    SLRadialPose pose;
+    memset(&pose, 0, sizeof(pose));
+    SLRadialLayout L = self.layout;
+    if (L.radius <= 0.0 || index < 0 || index >= (NSInteger)self.items.count) return pose;
+    CGFloat raw = self.radialProgress;
+    SLRadialDeform d = [self deformWithProgress:raw];
+    CGFloat local = MIN(1.0, MAX(0.0, raw));
+    CGPoint cell = SLRadialCellCenter(L, index);
+    CGFloat ivx = cell.x - L.pivot.x;
+    CGFloat ivy = cell.y - L.pivot.y;
+    CGFloat itemRadius = MAX(hypot(ivx, ivy), 1.0);
+    // 拉伸：整圈按贴近程度外扩，正对手指的那一格再额外外推（观感是手指拉起一角，不是整块等比放大）
+    CGFloat itemAngle = atan2(ivy, ivx);
+    CGFloat facing = MAX(0.0, cos(itemAngle - d.fingerAngle));
+    CGFloat rawStretch = d.globalStretch * (1.0 + SLRadialStretchDirectional * facing * facing * d.proximity);
+    CGFloat extra = (rawStretch - 1.0) * itemRadius;
+    CGFloat stretch = (extra > d.maxStretchPx) ? (1.0 + d.maxStretchPx / itemRadius) : rawStretch;
+    CGFloat ux = ivx / itemRadius;
+    CGFloat uy = ivy / itemRadius;
+    // Dock 隆起：以弹簧平滑后的手指为圆心，越近抬得越高，弧两端保持不动
+    CGFloat dockDistance = hypot(cell.x - self.dock.x, cell.y - self.dock.y);
+    CGFloat dockFalloff = d.dockInfluence > 0.5
+        ? MIN(1.0, MAX(0.0, 1.0 - dockDistance / d.dockInfluence)) : 0.0;
+    CGFloat ringP = (index < (NSInteger)self.rings.count)
+        ? MIN(1.0, MAX(0.0, [self.rings[index] doubleValue])) : 0.0;
+    CGFloat emphasis = MAX(ringP, dockFalloff * dockFalloff);
+    CGFloat dockLift = SLRadialDockLiftDp * d.px * emphasis * d.dockGate;
+    // 选中项沿半径向外顶（比例由「选中外顶」设置控制，只有选中的那一格）
+    CGFloat push = ringP * L.iconDiameter * SLShimmerValue(SLShimmerSelectPush) / 100.0;
+    CGFloat radialOffset = push + dockLift;
+    pose.center = CGPointMake(
+        L.pivot.x + ivx * local * stretch + ux * radialOffset * local + d.overshootPx * local,
+        L.pivot.y + ivy * local * stretch + uy * radialOffset * local);
+    // 选中放大：只作用于被选中的那一格，邻格不放大
+    CGFloat emphasisScale = 1.0 + SLShimmerValue(SLShimmerSelectScale) / 100.0 * ringP;
+    pose.scale = self.iconScale * emphasisScale;
+    pose.diameter = L.iconDiameter * pose.scale;
+    return pose;
 }
 
 - (void)drawMorePlateAt:(CGPoint)c diameter:(CGFloat)diameter alpha:(CGFloat)alpha {
@@ -304,23 +387,21 @@ static UIImage *SLFanIconForBundleId(NSString *bid) {
 
 - (void)drawRect:(CGRect)rect {
     if (self.items.count == 0 || self.layout.radius <= 0.0) return;
-    CGFloat progress = MAX(0.0, self.progress);
-    CGFloat grow = MIN(1.0, progress);
-    if (grow <= 0.001) return;
-    CGFloat alpha = MIN(1.0, grow * 1.6);
+    if (self.radialProgress <= 0.001) return;
+    // v0.1.88：入场期间图标恒定不透明（Free: RadialOverlay 画布 —— 半透明叠高速位移会出残影）
+    CGFloat alpha = 1.0;
     BOOL shimmerOn = SLRadialShimmerEnabled();
 
     for (NSInteger i = 0; i < (NSInteger)self.items.count; i++) {
         NSDictionary *item = self.items[i];
         BOOL isMore = [item[@"kind"] isEqualToString:@"more"];
-        CGPoint c = [self centerForIndex:i progress:progress];
-        BOOL sel = (i == self.selectedIndex);
-        CGFloat ring = sel ? self.selectProgress : 0.0;
-        // 选中放大：只作用于被选中的那一格
-        CGFloat selScale = 1.0 + SLShimmerValue(SLShimmerSelectScale) / 100.0 * ring;
-        CGFloat diameter = self.layout.iconDiameter * selScale;
+        SLRadialPose pose = [self poseForIndex:i];
+        CGPoint c = pose.center;
+        CGFloat diameter = pose.diameter;
+        CGFloat ring = (i < (NSInteger)self.rings.count)
+            ? MIN(1.0, MAX(0.0, [self.rings[i] doubleValue])) : 0.0;
 
-        if (shimmerOn && sel && ring > 0.0) {
+        if (shimmerOn && ring > 0.0) {
             [self drawShimmerGlowCenter:c diameter:diameter ringProgress:ring alpha:alpha];
         }
         if (isMore) {
@@ -343,8 +424,8 @@ static UIImage *SLFanIconForBundleId(NSString *bid) {
                 [tile fill];
             }
         }
-        if (shimmerOn && sel && ring > 0.0) {
-            [self drawShimmerTrailCenter:c diameter:diameter scale:selScale ringProgress:ring alpha:alpha];
+        if (shimmerOn && ring > 0.0) {
+            [self drawShimmerTrailCenter:c diameter:diameter scale:pose.scale ringProgress:ring alpha:alpha];
         }
     }
 }
@@ -366,10 +447,23 @@ static UIImage *SLFanIconForBundleId(NSString *bid) {
     BOOL _heldOpen;
     CFTimeInterval _showStart;
     CFTimeInterval _retractStart;
-    CFTimeInterval _selectStart;
     CFTimeInterval _shownAt;
-    CGFloat _progress;
-    CGFloat _selectProgress;
+    CFTimeInterval _lastFrame;
+    // v0.1.88：入场拆成「线性进度」，绘制时再取半径曲线与缩放曲线（Free: RadialEntryMotion.sample）
+    CGFloat _linear;             // 线性入场/退场进度 0..1
+    CGFloat _retractFrom;        // 收起起播进度（跳过入场末段平尾）
+    CGFloat _progress;           // 半径径向进度（可略超 1 做回弹）
+    CGFloat _iconScale;          // 图标缩放 0.9 → 1（带回弹过冲）
+    // v0.1.88：手指形变（拉伸 + Dock 隆起）
+    CGPoint _finger;             // 原始手指位置
+    CGPoint _dock;               // 弹簧平滑后的手指位置
+    CGPoint _dockVel;            // 弹簧速度（pt/s）
+    BOOL _fingerActive;
+    // v0.1.88：逐格选中环（Free: itemRings 各自 200ms 过渡）
+    NSMutableArray<NSNumber *> *_rings;
+    NSMutableArray<NSNumber *> *_ringFrom;
+    NSMutableArray<NSNumber *> *_ringTarget;
+    CFTimeInterval _ringStart;
     NSInteger _selectedIndex;
     NSUInteger _generation;
     CADisplayLink *_link;
@@ -414,7 +508,6 @@ static UIImage *SLFanIconForBundleId(NSString *bid) {
 - (NSInteger)selectedIndex { return _selectedIndex; }
 - (BOOL)isShowing { return _showing; }
 - (CGFloat)progress { return _progress; }
-
 - (NSString *)selectedBundleId {
     if (_selectedIndex < 0 || _selectedIndex >= (NSInteger)_items.count) return nil;
     return _items[_selectedIndex][@"bid"];
@@ -428,7 +521,8 @@ static UIImage *SLFanIconForBundleId(NSString *bid) {
 - (BOOL)entrySettled {
     if (!_showing) return NO;
     if (_retracting) return NO;
-    return _progress >= SLRadialSettleFraction;
+    // v0.1.88：按线性入场进度判（Free: 时间预算走到 60% 就放行），不再拿半径曲线值凑
+    return _linear >= SLRadialSettleFraction;
 }
 
 #pragma mark - 展开 / 收回
@@ -482,7 +576,10 @@ static UIImage *SLFanIconForBundleId(NSString *bid) {
     _view.userInteractionEnabled = NO;
     _view.items = _items;
     _view.layout = _layout;
-    _view.selectedIndex = -1;
+    _view.radialProgress = 0.0;
+    _view.iconScale = 0.9;                 // Free: 起步 0.9 倍，末端回弹到 1
+    _view.rings = _rings;
+    _view.fingerActive = NO;
     [_window addSubview:_view];
     _window.hidden = NO;
 }
@@ -522,15 +619,32 @@ static UIImage *SLFanIconForBundleId(NSString *bid) {
     UIWindowScene *scene = [self activeScene];
     if (scene) size = scene.coordinateSpace.bounds.size;
     _layout = SLRadialMakeLayout(size, left, (NSInteger)_items.count);
-    [self ensureWindow:left size:size];
     _showing = YES;
     _retracting = NO;
     _heldOpen = NO;
+    _linear = 0.0;
+    _retractFrom = 1.0;
     _progress = 0.0;
-    _selectProgress = 0.0;
+    _iconScale = 0.9;
     _selectedIndex = -1;
+    // 手指形变：起点就是按下点，弹簧从静止起步
+    _finger = point;
+    _dock = point;
+    _dockVel = CGPointZero;
+    _fingerActive = YES;
+    _rings = [NSMutableArray array];
+    _ringFrom = [NSMutableArray array];
+    _ringTarget = [NSMutableArray array];
+    for (NSUInteger i = 0; i < _items.count; i++) {
+        [_rings addObject:@0.0];
+        [_ringFrom addObject:@0.0];
+        [_ringTarget addObject:@0.0];
+    }
+    [self ensureWindow:left size:size];
     _showStart = CACurrentMediaTime();
     _shownAt = _showStart;
+    _lastFrame = _showStart;
+    _ringStart = _showStart;
     [self startLink];
     [self applyBackdropForProgress:0.0];
     SLLog(@"[radial] 展开 角=%@ 半径=%.0fpt 图标=%.0fpt 命中=%.0fpt 项=%lu 位置=%.0f/%.0f 目标=%.0f%% 时长=%.0fms 遮罩=%ld 保持=%d 隐藏更多=%d",
@@ -545,9 +659,7 @@ static UIImage *SLFanIconForBundleId(NSString *bid) {
     if (!_showing) return;
     _heldOpen = YES;
     _selectedIndex = -1;
-    _selectProgress = 0.0;
-    _view.selectedIndex = -1;
-    _view.selectProgress = 0.0;
+    [self applySelectionRingsToIndex:-1];
     [_view setNeedsDisplay];
     _shownAt = CACurrentMediaTime();
     // 保持挂起：菜单窗口接管点选（点空白关闭，点图标提交）
@@ -592,6 +704,10 @@ static UIImage *SLFanIconForBundleId(NSString *bid) {
     _retracting = YES;
     _heldOpen = NO;
     _retractStart = CACurrentMediaTime();
+    // v0.1.88：跳过入场曲线末段的平尾（Free: RETRACT_START_PROGRESS = 0.88）——
+    // 从 1.0 起收时前一两百毫秒图标几乎不动，看起来像卡了一下才收。
+    _retractFrom = (_linear > SLRadialRetractStart) ? SLRadialRetractStart : _linear;
+    if (_retractFrom < 0.0) _retractFrom = 0.0;
     if (_tap && _tap.view) [_tap.view removeGestureRecognizer:_tap];
     _window.userInteractionEnabled = NO;
     _view.userInteractionEnabled = NO;
@@ -604,8 +720,12 @@ static UIImage *SLFanIconForBundleId(NSString *bid) {
     _retracting = NO;
     _heldOpen = NO;
     _selectedIndex = -1;
-    _selectProgress = 0.0;
+    _linear = 0.0;
     _progress = 0.0;
+    _iconScale = 0.9;
+    _rings = nil;
+    _ringFrom = nil;
+    _ringTarget = nil;
     [_link invalidate];
     _link = nil;
     if (_tap && _tap.view) [_tap.view removeGestureRecognizer:_tap];
@@ -617,6 +737,18 @@ static UIImage *SLFanIconForBundleId(NSString *bid) {
     _blurView = nil;
     _dimView = nil;
     _items = nil;
+}
+
+/// 逐格选中环：目标改变的格从当前值按选中曲线过渡到新目标（Free: CornerRadialSelectionRings，200ms）
+- (void)applySelectionRingsToIndex:(NSInteger)index {
+    if (_rings.count == 0) return;
+    for (NSInteger i = 0; i < (NSInteger)_rings.count; i++) {
+        CGFloat cur = [_rings[i] doubleValue];
+        _ringFrom[i] = @(cur);
+        _ringTarget[i] = @((i == index) ? 1.0 : 0.0);
+    }
+    _ringStart = CACurrentMediaTime();
+    [self startLink];
 }
 
 #pragma mark - 帧驱动
@@ -638,47 +770,86 @@ static UIImage *SLFanIconForBundleId(NSString *bid) {
         return;
     }
     CFTimeInterval now = CACurrentMediaTime();
+    CGFloat dt = now - _lastFrame;
+    if (dt < 0.0) dt = 0.0;
+    if (dt > 0.1) dt = 0.1;
+    _lastFrame = now;
     BOOL needsFrame = NO;
 
     if (_retracting) {
+        // 收起：把线性进度按「收回时长」线性退回 0，绘制再套入场曲线 ⇒ 沿各自轨迹缩回底角
+        // （Free: CornerRadialRetractAnimation，LinearEasing）
         CGFloat dur = SLRadialRetractMs() / 1000.0;
         CGFloat t = dur > 0.0 ? (CGFloat)((now - _retractStart) / dur) : 1.0;
         if (t >= 1.0) {
             [self dismissNow];
             return;
         }
-        _progress = 1.0 - SLEaseRetract(MIN(1.0, MAX(0.0, t)));
+        _linear = _retractFrom * (1.0 - MIN(1.0, MAX(0.0, t)));
         needsFrame = YES;
     } else {
+        // 入场：线性推进（Free 是 380ms 线性 tween，曲线交给绘制时采）
         CGFloat dur = SLRadialExpandMs() / 1000.0;
         CGFloat t = dur > 0.0 ? (CGFloat)((now - _showStart) / dur) : 1.0;
-        CGFloat eased = SLEaseExpand(MIN(1.0, MAX(0.0, t)));
-        if (eased > 1.15) eased = 1.15;
-        _progress = (t >= 1.0) ? 1.0 : eased;
+        _linear = (t >= 1.0) ? 1.0 : MIN(1.0, MAX(0.0, t));
         if (t < 1.0) needsFrame = YES;
     }
+    CGFloat clamped = MIN(1.0, MAX(0.0, _linear));
+    _progress = SLEaseExpand(clamped);                    // 半径展开进度（末段可越过 1 再落回）
+    _iconScale = 0.9 + 0.1 * SLEaseSpring(clamped);       // 图标 0.9 → 1（带回弹过冲）
 
-    // 选中反馈 0→1（200ms）
-    if (_selectedIndex >= 0 && _selectProgress < 1.0) {
-        CGFloat st = (CGFloat)((now - _selectStart) / SLRadialSelectSec);
-        _selectProgress = SLEaseSelect(MIN(1.0, MAX(0.0, st)));
-        needsFrame = YES;
-    } else if (_selectedIndex < 0 && _selectProgress > 0.0) {
-        _selectProgress = 0.0;
+    // Dock 隆起圆心：弹簧追手指（Free: spring(dampingRatio 0.55, stiffness 520)），
+    // 阻尼比小于 1 ⇒ 指针扫过时图标先过冲再回落。
+    if (_fingerActive) {
+        const CGFloat k = SLRadialDockStiffness;
+        const CGFloat c = 2.0 * SLRadialDockDamping * sqrt(SLRadialDockStiffness);
+        NSInteger steps = (NSInteger)ceil(dt * 240.0);
+        if (steps < 1) steps = 1;
+        if (steps > 12) steps = 12;
+        CGFloat h = dt / (CGFloat)steps;
+        for (NSInteger s = 0; s < steps; s++) {
+            CGFloat ax = -k * (_dock.x - _finger.x) - c * _dockVel.x;
+            CGFloat ay = -k * (_dock.y - _finger.y) - c * _dockVel.y;
+            _dockVel.x += ax * h;
+            _dockVel.y += ay * h;
+            _dock.x += _dockVel.x * h;
+            _dock.y += _dockVel.y * h;
+        }
+        if (fabs(_dock.x - _finger.x) > 0.05 || fabs(_dock.y - _finger.y) > 0.05 ||
+            fabs(_dockVel.x) > 0.5 || fabs(_dockVel.y) > 0.5) needsFrame = YES;
     }
 
-    // 流光相位（启用特效且选中时一直转）
-    BOOL shimmerActive = SLRadialShimmerEnabled() && _selectedIndex >= 0 && _selectProgress > 0.0;
+    // 逐格选中环（200ms，按选中曲线）
+    if (_rings.count > 0) {
+        CGFloat rt = (CGFloat)((now - _ringStart) / SLRadialSelectSec);
+        CGFloat e = SLEaseSelect(MIN(1.0, MAX(0.0, rt)));
+        for (NSInteger i = 0; i < (NSInteger)_rings.count; i++) {
+            CGFloat from = [_ringFrom[i] doubleValue];
+            CGFloat target = [_ringTarget[i] doubleValue];
+            _rings[i] = @(from + (target - from) * e);
+            if (rt < 1.0 && fabs(target - from) > 0.001) needsFrame = YES;
+        }
+    }
+
+    // 流光相位（启用特效且有一格亮着时一直转）
+    BOOL shimmerActive = NO;
+    if (SLRadialShimmerEnabled()) {
+        for (NSNumber *r in _rings) {
+            if (r.doubleValue > 0.01) { shimmerActive = YES; break; }
+        }
+    }
     if (shimmerActive) {
         NSInteger speed = SLShimmerValue(SLShimmerSpeed);
         _view.shimmerAngle = fmod(now * (double)speed, 360.0);
         needsFrame = YES;
     }
 
-    _view.progress = _progress;
-    _view.selectedIndex = _selectedIndex;
-    _view.selectProgress = _selectProgress;
-    [self applyBackdropForProgress:_progress];
+    _view.radialProgress = _progress;
+    _view.iconScale = _iconScale;
+    _view.finger = _finger;
+    _view.dock = _dock;
+    _view.fingerActive = _fingerActive;
+    [self applyBackdropForProgress:_linear];     // Free 取线性入场进度（曲线内部自己平滑）
     [_view setNeedsDisplay];
 
     // 全部收敛且没有流光在转 ⇒ 不再占用渲染循环（保持挂起时长期留着也不耗电）
@@ -691,6 +862,15 @@ static UIImage *SLFanIconForBundleId(NSString *bid) {
     if (_layout.radius <= 0.0 || _layout.count <= 0) return -1;
     CGFloat grow = MIN(1.0, MAX(0.0, progress));
     if (grow <= 0.0) return -1;
+    // v0.1.88：保持圈（Free 的 keepsPrevious，keepRadius 由 0 改成命中范围的 0.5）——
+    // 手里还按着的那一格附近不换不丢，消掉真机日志里「滑选 ⇄ 滑出扇区」的高频抖动。
+    if (_selectedIndex >= 0 && _selectedIndex < _layout.count) {
+        CGPoint prevCell = SLRadialCellCenter(_layout, _selectedIndex);
+        CGPoint prevDrawn = CGPointMake(_layout.pivot.x + (prevCell.x - _layout.pivot.x) * grow,
+                                        _layout.pivot.y + (prevCell.y - _layout.pivot.y) * grow);
+        CGFloat keepR = _layout.enterRadius * SLRadialKeepRangeFrac * grow;
+        if (hypot(p.x - prevDrawn.x, p.y - prevDrawn.y) <= keepR) return _selectedIndex;
+    }
     // 环带：距菜单原点落在「半径 ± 命中范围」内即命中（不要求滑到图标上）
     CGFloat offRing = hypot(p.x - _layout.pivot.x, p.y - _layout.pivot.y) - _layout.radius * grow;
     if (fabs(offRing) > _layout.enterRadius * grow) return -1;
@@ -707,24 +887,26 @@ static UIImage *SLFanIconForBundleId(NSString *bid) {
     return best;
 }
 
-- (void)updateWithPoint:(CGPoint)point {
+- (void)updateWithPoint:(CGPoint point) {
     if (!_showing || !_view || _items.count == 0) return;
+    // v0.1.88：手指位置驱动拉伸与 Dock 隆起（Free: updateGesture 里同步写 fingerX/Y）
+    _finger = point;
+    _fingerActive = YES;
+    [self startLink];
     NSInteger idx = [self selectionForPoint:point grow:_progress];
-    if (idx == _selectedIndex) return;
+    if (idx == _selectedIndex) {
+        [_view setNeedsDisplay];
+        return;
+    }
     _selectedIndex = idx;
+    [self applySelectionRingsToIndex:idx];
     if (idx >= 0) {
-        _selectStart = CACurrentMediaTime();
-        _selectProgress = 0.0;
-        [self startLink];
         BOOL isMore = [self selectedIsMore];
         SLLog(@"[radial] 滑选 %@ (%@) 槽=%ld", isMore ? @"更多" : (_items[idx][@"name"] ?: @"?"),
               [self selectedBundleId] ?: @"更多", (long)idx);
     } else {
-        _selectProgress = 0.0;
         SLLog(@"[radial] 滑出扇区 ⇒ 取消高亮");
     }
-    _view.selectedIndex = _selectedIndex;
-    _view.selectProgress = _selectProgress;
     [_view setNeedsDisplay];
 }
 

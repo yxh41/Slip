@@ -4,7 +4,7 @@
 ///
 /// 状态机与 Free 一一对应：
 ///   Idle → Armed（按下落在角区四分之一圆内，只记住起点/角侧，**不接管输入**）
-///        → Revealing（「斜向」拉出达到阈值：inward ≥ 14pt、upward ≥ 4pt、upward ∈ [0.25, 3]×inward）
+///        → Revealing（「斜向」拉出达到阈值：inward ≥ 10pt、upward ≥ 3pt、upward ∈ [0.18, 5]×inward）
 ///        → Selecting → Committing / Cancelling
 /// 纯垂直上滑（回桌面）与几乎水平的内向拖动（进度条/横滑列表）都不接管，交还系统。
 @interface SLRadialGestureRecognizer : UIGestureRecognizer
