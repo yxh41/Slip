@@ -51,11 +51,11 @@
 /// 画某一个角落的整套范围：① 屏幕两条边；② 橙色命中环带；③ 蓝色触发区四分之一圆；④ 图标落位。
 /// left=YES 画左下角（直角在视图左下）＝NO 画右下角。scale=1 即真实尺寸。
 - (void)drawCornerLeft:(BOOL)left
-                 size:(CGSize)b
-               screen:(CGSize)screen
-               corner:(CGPoint)corner
-                scale:(CGFloat)scale
-                  ctx:(CGContextRef)ctx {
+                bounds:(CGRect)b
+                screen:(CGSize)screen
+                corner:(CGPoint)corner
+                 scale:(CGFloat)scale
+                   ctx:(CGContextRef)ctx {
     if (scale <= 0.01) return;
     NSInteger count = [self previewCountLeft:left];
     CGFloat menuR = 0.0, iconD = 0.0, px = 1.0;
@@ -196,7 +196,7 @@
         CGFloat scale = box / need;
         CGPoint corner = left ? CGPointMake(12.0, b.size.height - 8.0)
                               : CGPointMake(12.0 + box, b.size.height - 8.0);
-        [self drawCornerLeft:left size:b screen:screen corner:corner scale:scale ctx:ctx];
+        [self drawCornerLeft:left bounds:b screen:screen corner:corner scale:scale ctx:ctx];
 
         NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
         ps.lineBreakMode = NSLineBreakByTruncatingTail;
@@ -247,7 +247,7 @@
     for (NSInteger i = 0; i < ns; i++) {
         BOOL left = sides[i];
         CGPoint corner = left ? CGPointMake(0.0, b.size.height) : CGPointMake(b.size.width, b.size.height);
-        [self drawCornerLeft:left size:b screen:screen corner:corner scale:1.0 ctx:ctx];
+        [self drawCornerLeft:left bounds:b screen:screen corner:corner scale:1.0 ctx:ctx];
     }
 
     CGFloat trigger = SLCornerTriggerRange();
