@@ -887,7 +887,7 @@ typedef struct {
     return best;
 }
 
-- (void)updateWithPoint:(CGPoint point) {
+- (void)updateWithPoint:(CGPoint)point {
     if (!_showing || !_view || _items.count == 0) return;
     // v0.1.88：手指位置驱动拉伸与 Dock 隆起（Free: updateGesture 里同步写 fingerX/Y）
     _finger = point;
