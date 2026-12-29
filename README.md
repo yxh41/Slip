@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.92）
+# 轻窗 Slip（PoC · v0.1.93）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -95,6 +95,11 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
   - **避免桌面双触发**：系统通道注册成功（`SLRadialSetSystemChannelActive(YES)`）后，主屏 window 上的本地 `SLRadialGestureRecognizer` 在 `gestureRecognizerShouldBegin:` 直接让位；注册失败仍自动回落到本地识别器。
   - **附件**：`SLFanMenu commitHandler` 在系统手势注册时兜底赋值（即使 `SLTriggerView` 尚未创建也能提交选中项）。
   - 日志新增：`[arc] 系统通道角区按下 于=(…) 角=… 触发范围=…pt`、`[arc] 系统通道 明显示意但未达标 inward=… upward=… ⇒ <原因>`、`[radial] 系统通道 角手势开始 角=… 起点=(…) inward=… upward=…`、`[arc] 系统通道 未达标就松手 …`、`[radial] 系统通道 松手 ⇒ 打开小窗 …`。
+- **v0.1.93**：浮窗外围一圈柔和阴影（可在设置里调节）
+  - **默认观感**：卡片四周一圈很淡的黑色柔光阴影（强度默认 **30%** ⇒ `opacity 0.165 / radius 14.6pt / offset (0, 0.9)`），比原先固定 `0.35 / 18 / 6` 的下沉硬阴影更轻、更均匀，不抢 App 内容。
+  - **可调强度**：`SLConfig` 新增 `SLCardShadowLevel()` / `SLSetCardShadowLevel()`，存 `com.yxh41.slip.settings` 键 `cardShadow`（0~100，默认 30；0 = 关闭）。映射：`opacity = 0.55 × k`、`radius = 8 + 22 × k`、`offset = (0, 3 × k)`，`k = level/100`。
+  - **设置入口**：设置 →「窗口大小」→「浮窗阴影」，提供 关闭 / 15%（极淡）/ 30%（默认·柔和）/ 50%（适中）/ 75%（较明显）/ 100%（最明显）六档；改动即调 `[SLWindow refreshCardShadow]` 作用到所有已打开的小窗，关窗/展开动画的快照卡片也用同一阴影，恢复默认设置会同步刷新。
+  - 日志：`[settings] 浮窗阴影 ⇒ %.0f%%`、`[window] 浮窗阴影 刷新 ⇒ %.0f%%`。
 - **v0.1.92**：浮窗「横条把手 / 圆弧」在 App 界面里也能操作（全局控制通道）
   - **根因**：浮窗的把手/圆弧交互（`_topPan`、`_topTap`、`_cornerPan`）挂在 `SLWindow.rootViewController.view` 上，靠窗口命中把触摸送进本窗的手势识别器；App 全屏时 SpringBoard 的 `_UISystemGestureManager` 系统手势层只把「认领过」的触摸放行，而 `SLDockSystemGestureDelegate` 对浮卡控制区（`hasSlipControlAtPoint:`）只在 `handleDockGesture:` 里打了一条 `系统手势保护浮卡控制区` 日志，**没有驱动任何状态机**——于是纯桌面时好使，切到 App 后把手只能偶尔蹭到、圆弧完全拉不动（v0.1.64 只保证了「认领不吞」，没保证「认领后有人接」）。
   - **修复（全局控制状态机）**：把把手拖动、把手单击（切形态 / 双击关闭 / 悬挂回浮卡 / 收纳恢复）、圆弧拉伸三套**已有处理体**从识别器回调里抽成共用方法（`sl_handleGrabberPanPhase:translation:velocity:location:`、`sl_handleGrabberTapAtPoint:`、`sl_handleCornerPanPhase:translation:location:`），本地 `UIPan/UIPan/Tap` 只做一层包装；系统手势通道在 `handleDockGesture:` 里用 `[SLWindow controlKindAtPoint:]` 认出按下点属于「横条把手 / 左下圆弧 / 右下圆弧 / 收纳细条」后：
@@ -1170,6 +1175,10 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
     - 浮卡出现时**看不到**两枚圆弧（不常显）；手指按到卡片左下/右下角的圆弧位置（约 40×40 命中框内）⇒ 圆弧亮出，日志 `[window] 角落手柄 碰到圆弧 ⇒ 显示（侧=左/右）`；按住不放一直显示；松手约 0.6s 后淡出（`[window] 角落手柄 松手 0.6s 后淡出隐藏（碰圆弧再出现）`）。
     - 按住圆弧拖动 ⇒ 照旧拉伸改变卡片大小；松手后 0.6s 圆弧淡出。
     - 抓横条把手拖动卡片 ⇒ 圆弧**不出现**（若正好在显示会立刻收起，日志 `[window] 角落手柄 把手移动中 ⇒ 收起不显示`）；松手停住后圆弧也不自动冒出来。
+26g. **v0.1.93 逐项验收（浮窗柔和阴影可调）**：
+    - 打开小窗后默认能看到卡片外围一圈很淡的柔和阴影（不突兀、四边均匀、不压住卡片内容）；日志 `[settings] 显示 … shadow=30%`。
+    - 设置 → 窗口大小 →「浮窗阴影」显示 `30%（默认·柔和）`；选 `关闭` ⇒ 已开小窗阴影立刻消失（日志 `[settings] 浮窗阴影 ⇒ 0%`、`[window] 浮窗阴影 刷新 ⇒ 0%`）；选 `15%` / `50%` / `100%` ⇒ 阴影随之渐淡/渐浓，无需重开小窗；再次进入设置页能看到勾选 `✓`。
+    - 上滑关闭 / 下滑全屏的过渡快照带同样强度的阴影，不会突然闪掉或变重；「恢复默认设置」后阴影回到 30% 且已开小窗立刻刷新。
 26f. **v0.1.92 逐项验收（App 界面内可操作把手与圆弧）**：
     - 打开任意全屏 App，让浮窗悬在屏幕中间：
       - **圆弧拉伸**：手指按在卡片左下/右下角圆弧处（圆弧原本是隐藏的，按下即亮出）⇒ 日志 `[window] 系统手势接管浮卡控制 于=(…) 类型=2/3` → `[window] 全局控制按下 右下圆弧/左下圆弧 于=(…)` → `[window] 角落手柄 碰到圆弧 ⇒ 显示（侧=…）` → 一动就 `[window] 拉伸开始 右下角/左下角 缩放=…%`，手指斜向外/内拖动卡片随手变大变小；松手 `[window] 拉伸结束 缩放=…% 槽=…`，圆弧 0.6s 后淡出。App 本身不应跟着滚动/点击。

@@ -182,6 +182,22 @@ static NSInteger sSLActiveSlot = -1;
 - (void)setLoading:(BOOL)loading;
 @end
 
+/// v0.1.93：一圈柔和但不抢眼的浮窗阴影（强度 0~100%，0 = 无；默认 30% 极淡）
+static void SLApplyCardShadowLevelToLayer(CALayer *layer, CGFloat level) {
+    if (!layer) return;
+    if (level <= SLCardShadowLevelMin) {
+        layer.shadowOpacity = 0.0;
+        layer.shadowRadius = 0.0;
+        layer.shadowOffset = CGSizeZero;
+        return;
+    }
+    CGFloat k = MAX(0.0, MIN(1.0, level / SLCardShadowLevelMax));
+    layer.shadowColor = [UIColor blackColor].CGColor;
+    layer.shadowOpacity = 0.55 * k;
+    layer.shadowRadius = 8.0 + 22.0 * k;
+    layer.shadowOffset = CGSizeMake(0.0, 3.0 * k);
+}
+
 @implementation SLCardView {
     BOOL _loading;
 }
@@ -194,10 +210,8 @@ static NSInteger sSLActiveSlot = -1;
         self.layer.cornerCurve = kCACornerCurveContinuous;
         self.layer.borderWidth = 0.5;
         self.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.22].CGColor;
-        self.layer.shadowColor = [UIColor blackColor].CGColor;
-        self.layer.shadowOpacity = 0.35;
-        self.layer.shadowRadius = 18.0;
-        self.layer.shadowOffset = CGSizeMake(0, 6);
+        // v0.1.93：柔和阴影可在设置里调节（默认 30%，比原先 0.35/18/6 更淡更均匀）
+        SLApplyCardShadowLevelToLayer(self.layer, SLCardShadowLevel());
         self.clipsToBounds = YES;
 
         _sceneContainer = [[UIView alloc] initWithFrame:(CGRect){ CGPointZero, canvasSize }];
@@ -1400,6 +1414,16 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
         w->_card.layer.cornerRadius = SLCardCornerRadius();
         [w syncChromeFrame];   // v0.1.75：圆角变化时圆弧手柄半径/位置同步刷新
     }
+}
+
++ (void)refreshCardShadow {
+    CGFloat level = SLCardShadowLevel();
+    for (NSInteger i = 0; i < SLMaxWindows; i++) {
+        SLWindow *w = [self windowForSlot:i];
+        if (!w->_open || w->_closing) continue;
+        SLApplyCardShadowLevelToLayer(w->_card.layer, level);
+    }
+    SLLog(@"[window] 浮窗阴影 刷新 ⇒ %.0f%%", level);
 }
 
 + (instancetype)shared {
@@ -2829,6 +2853,7 @@ static NSTimer *sSLDedupeTimer = nil;
     wrapper.clipsToBounds = YES;
     wrapper.layer.cornerRadius = MAX(0.0, radius);
     wrapper.layer.cornerCurve = kCACornerCurveContinuous;
+    SLApplyCardShadowLevelToLayer(wrapper.layer, SLCardShadowLevel());   // v0.1.93：动画快照与卡片阴影一致
     snap.transform = CGAffineTransformIdentity;
     snap.frame = wrapper.bounds;
     snap.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;

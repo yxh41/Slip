@@ -318,6 +318,26 @@ void SLSetCardCornerRadius(CGFloat radius) {
     SLSetSettingString(@"cornerRadius", [NSString stringWithFormat:@"%.1f", radius]);
 }
 
+// v0.1.93：浮窗外围柔和阴影强度 0~100%（默认 30%，0=关闭）。
+const CGFloat SLCardShadowLevelMin = 0.0;
+const CGFloat SLCardShadowLevelMax = 100.0;
+
+CGFloat SLCardShadowLevel(void) {
+    NSString *raw = SLSettingString(@"cardShadow", @"30");
+    double v = [raw doubleValue];
+    if (isnan(v) || v < 0.0) v = 30.0;
+    if (v < SLCardShadowLevelMin) v = SLCardShadowLevelMin;
+    if (v > SLCardShadowLevelMax) v = SLCardShadowLevelMax;
+    return (CGFloat)v;
+}
+
+void SLSetCardShadowLevel(CGFloat level) {
+    if (isnan(level) || level < 0.0) level = 30.0;
+    if (level < SLCardShadowLevelMin) level = SLCardShadowLevelMin;
+    if (level > SLCardShadowLevelMax) level = SLCardShadowLevelMax;
+    SLSetSettingString(@"cardShadow", [NSString stringWithFormat:@"%.0f", level]);
+}
+
 // v0.1.31（D3）：卡片自由缩放。0.60~1.35，非法/缺失值回退 1.0。
 const CGFloat SLCardScaleMin = 0.60;
 const CGFloat SLCardScaleMax = 1.35;

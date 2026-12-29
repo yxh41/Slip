@@ -50,6 +50,8 @@ typedef NS_ENUM(NSInteger, SLControlKind) {
 + (void)openFullscreenAppAsSmallWindow:(NSString *)bundleId dockedTopRight:(BOOL)dockTopRight fromCardRect:(CGRect)startRect;
 /// v0.1.73：设置页改「卡片圆角」后立即刷新已打开窗口
 + (void)refreshCardCornerRadius;
+/// v0.1.93：设置页改「浮窗阴影」后立即刷新已打开窗口
++ (void)refreshCardShadow;
 /// v0.1.60：系统原生上滑悬停时的右上角占位提示框（纯视觉、全穿透，不截系统手势）
 + (void)showTopRightDockHint:(BOOL)show hot:(BOOL)hot;
 /// v0.1.60：手指是否进入右上角占位提示框投放区（外扩 24pt）

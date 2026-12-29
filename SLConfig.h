@@ -5,7 +5,7 @@
 extern "C" {
 #endif
 
-#define SL_VERSION "0.1.92"
+#define SL_VERSION "0.1.93"
 
 /// 外部唤起通知名（可在越狱终端 `notifyutil -p com.yxh41.slip.open` 触发）
 #define SL_OPEN_NOTIFICATION "com.yxh41.slip.open"
@@ -70,6 +70,13 @@ extern const CGFloat SLCardCornerRadiusMin;
 extern const CGFloat SLCardCornerRadiusMax;
 CGFloat SLCardCornerRadius(void);
 void SLSetCardCornerRadius(CGFloat radius);
+
+/// v0.1.93：浮窗外围柔和阴影强度（0~100%，默认 30% = 不太显眼的一圈柔光阴影；0 = 关闭）。
+/// 存 com.yxh41.slip.settings 键 cardShadow，改动立即作用到已打开的小窗。
+extern const CGFloat SLCardShadowLevelMin;
+extern const CGFloat SLCardShadowLevelMax;
+CGFloat SLCardShadowLevel(void);
+void SLSetCardShadowLevel(CGFloat level);
 
 /// 场景逻辑画布尺寸：App 始终按整屏（竖屏 390x844）布局并渲染，
 /// 卡片只是等比缩放呈现面（v0.1.4：内容随小窗整体缩放，不再裁切错位）。

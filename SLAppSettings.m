@@ -341,7 +341,7 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
         return @"默认形态为居中浮卡时，首帧就绪 0.45s 后自动吸右下角（自动吸附关闭则停留浮卡）。";
     }
     if (section == SLSettingsSectionScale) {
-        return @"卡片圆角 0°~60°（默认 24°，最大 60°），改动立即作用到已打开的小窗；卡片大小也可拖右下角圆弧等比缩放（60%~135%），松手记住。";
+        return @"卡片圆角 0°~60°（默认 24°，最大 60°）、浮窗柔和阴影 0%~100%（默认 30%），改动立即作用到已打开的小窗；卡片大小也可拖右下角圆弧等比缩放（60%~135%），松手记住。";
     }
     if (section == SLSettingsSectionCardGestures) {
         return @"卡片（小窗）自己的手势开关：与控制角落扇形菜单无关。";
@@ -356,7 +356,7 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
     switch (section) {
         case SLSettingsSectionTarget: return 1;
         case SLSettingsSectionOpenMode: return 1;
-        case SLSettingsSectionScale: return 3;
+        case SLSettingsSectionScale: return 4;
         case SLSettingsSectionCardGestures: return 3;
         case SLSettingsSectionRadial: return 1;
         case SLSettingsSectionReset: return 1;
@@ -373,6 +373,22 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
         }
         cell.textLabel.text = @"卡片圆角";
         cell.detailTextLabel.text = [NSString stringWithFormat:@"%.0f°（0°~60°，最大 60°）", SLCardCornerRadius()];
+        cell.detailTextLabel.font = [UIFont systemFontOfSize:11.0];
+        cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
+
+    if (indexPath.section == SLSettingsSectionScale && indexPath.row == 3) {
+        static NSString *shadowId = @"SLShadowCell";
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:shadowId];
+        if (!cell) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:shadowId];
+        }
+        CGFloat lv = SLCardShadowLevel();
+        cell.textLabel.text = @"浮窗阴影";
+        cell.detailTextLabel.text = (lv <= 0.0) ? @"关闭" :
+            [NSString stringWithFormat:@"%.0f%%%@", lv, (fabs(lv - 30.0) < 0.5) ? @"（默认·柔和）" : @""];
         cell.detailTextLabel.font = [UIFont systemFontOfSize:11.0];
         cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
@@ -554,6 +570,40 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
     [self presentViewController:ac animated:YES completion:nil];
 }
 
+- (void)pickCardShadow {
+    CGFloat cur = SLCardShadowLevel();
+    NSArray<NSArray *> *opts = @[
+        @[ @0, @"关闭（无阴影）" ],
+        @[ @15, @"15%（极淡）" ],
+        @[ @30, @"30%（默认·柔和）" ],
+        @[ @50, @"50%（适中）" ],
+        @[ @75, @"75%（较明显）" ],
+        @[ @100, @"100%（最明显）" ],
+    ];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"浮窗阴影"
+                                                               message:@"卡片外围一圈柔和阴影，改动立即作用到已打开的小窗"
+                                                        preferredStyle:UIAlertControllerStyleActionSheet];
+    for (NSArray *o in opts) {
+        CGFloat v = [o[0] doubleValue];
+        NSString *title = (fabs(v - cur) < 0.5) ? [@"✓ " stringByAppendingString:o[1]] : o[1];
+        UIAlertAction *act = [UIAlertAction actionWithTitle:title
+                                                      style:UIAlertActionStyleDefault
+                                                    handler:^(UIAlertAction *a) {
+            SLSetCardShadowLevel(v);
+            [SLWindow refreshCardShadow];
+            SLLog(@"[settings] 浮窗阴影 ⇒ %.0f%%", v);
+            [self.tableView reloadData];
+        }];
+        [ac addAction:act];
+    }
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    if (ac.popoverPresentationController) {
+        ac.popoverPresentationController.sourceView = self.view;
+        ac.popoverPresentationController.sourceRect = self.view.bounds;
+    }
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
 - (void)pickOpenMode {
     NSString *cur = SLSettingString(@"openMode", @"float");
     NSArray<NSArray<NSString *> *> *opts = @[
@@ -588,10 +638,12 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
 
 - (void)confirmReset {
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"恢复默认设置？"
-                                                               message:@"将重置默认形态、卡片大小、卡片圆角与手势开关；收藏与默认目标保留。"
+                                                               message:@"将重置默认形态、卡片大小、卡片圆角、浮窗阴影与手势开关；收藏与默认目标保留。"
                                                         preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:@"恢复" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
         SLResetSettings();
+        [SLWindow refreshCardCornerRadius];
+        [SLWindow refreshCardShadow];
         [self.tableView reloadData];
     }]];
     [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
@@ -614,6 +666,7 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
         case SLSettingsSectionScale:
             if (indexPath.row == 0) [self pickCardScale];
             else if (indexPath.row == 1) [self pickCardCornerRadius];
+            else if (indexPath.row == 3) [self pickCardShadow];
             break;
         case SLSettingsSectionCardGestures:
             break;
@@ -668,12 +721,12 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
     UIWindow *prev = _window.isKeyWindow ? nil : (scene.keyWindow ?: [UIApplication sharedApplication].keyWindow);
     _previousKeyWindow = (prev && prev != _window) ? prev : nil;
     [_window makeKeyAndVisible];
-    SLLog(@"[settings] 显示 目标=%@ openMode=%@ scale=%.0f%% corner=%d autoDock=%d stow=%d tap=%d arcGesture=%d radius=%.0f° 收藏=%lu",
+    SLLog(@"[settings] 显示 目标=%@ openMode=%@ scale=%.0f%% corner=%d autoDock=%d stow=%d tap=%d arcGesture=%d radius=%.0f° shadow=%.0f%% 收藏=%lu",
           SLTargetBundleId(), SLSettingString(@"openMode", @"float"), SLCardScale() * 100.0,
           SLSettingBool(@"cornerResize", YES), SLSettingBool(@"autoDock", YES),
           SLSettingBool(@"stowSwipe", YES), SLSettingBool(@"tapToggle", YES),
           SLSettingBool(@"arcGesture", YES),
-          SLCardCornerRadius(), (unsigned long)SLFavorites().count);
+          SLCardCornerRadius(), SLCardShadowLevel(), (unsigned long)SLFavorites().count);
 }
 
 - (void)hide {
