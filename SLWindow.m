@@ -3559,7 +3559,9 @@ static NSTimer *sSLDedupeTimer = nil;
 - (void)handleTriggerPan:(UIPanGestureRecognizer *)pan {
     UIGestureRecognizerState st = pan.state;
     if (st == UIGestureRecognizerStateBegan) {
-        _fanActive = NO;
+        // v0.1.84：Began 绝不能清 _fanActive —— 扇形在 shouldBegin 里就已展开，
+        // 清掉会导致后续 Changed/Ended 全被挡掉，扇形停在屏幕上收不回去。
+        if (_fanActive) SLLog(@"[trigger] 扇形手势开始");
         return;
     }
     if (st == UIGestureRecognizerStateChanged) {

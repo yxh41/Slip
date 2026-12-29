@@ -5,7 +5,7 @@
 extern "C" {
 #endif
 
-#define SL_VERSION "0.1.83"
+#define SL_VERSION "0.1.84"
 
 /// 外部唤起通知名（可在越狱终端 `notifyutil -p com.yxh41.slip.open` 触发）
 #define SL_OPEN_NOTIFICATION "com.yxh41.slip.open"
@@ -38,6 +38,10 @@ NSString *SLLastTargetBundleId(void);
 NSArray<NSString *> *SLFavorites(void);
 BOOL SLToggleFavorite(NSString *bundleId);
 NSArray<NSDictionary *> *SLInstalledApps(void);
+/// v0.1.84：按 bundleID 取显示名（含系统 App，不走 User 过滤）；取不到返回 nil
+NSString *SLAppNameForBundleId(NSString *bundleId);
+/// v0.1.84：全部应用（含系统 App，按名称排序），收藏添加页用
+NSArray<NSDictionary *> *SLAllApps(void);
 
 /// v0.1.30（D2）：设置项键值存储（com.yxh41.slip.settings，纯文本 key=value）
 NSString *SLSettingString(NSString *key, NSString *fallback);

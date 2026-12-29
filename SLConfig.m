@@ -172,6 +172,55 @@ NSArray<NSDictionary *> *SLInstalledApps(void) {
     return out;
 }
 
+/// v0.1.84：按 bundleID 直接问 LSApplicationProxy 要显示名（含系统 App，且不扫全表，扇形弹出不卡）。
+NSString *SLAppNameForBundleId(NSString *bundleId) {
+    if (bundleId.length == 0) return nil;
+    Class proxyCls = NSClassFromString(@"LSApplicationProxy");
+    SEL proxySel = NSSelectorFromString(@"applicationProxyForIdentifier:");
+    id proxy = (proxyCls && [proxyCls respondsToSelector:proxySel])
+        ? ((id (*)(id, SEL, id))objc_msgSend)(proxyCls, proxySel, bundleId) : nil;
+    if (!proxy) return nil;
+    NSString *name = nil;
+    @try {
+        if ([proxy respondsToSelector:@selector(localizedName)]) {
+            name = ((id (*)(id, SEL))objc_msgSend)(proxy, @selector(localizedName));
+        }
+    } @catch (NSException *e) {}
+    if (![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
+    return name;
+}
+
+/// v0.1.84：全部应用（含系统 App），收藏添加页用；扇形菜单只用上面的单点查询，不扫全表。
+NSArray<NSDictionary *> *SLAllApps(void) {
+    Class cls = NSClassFromString(@"LSApplicationWorkspace");
+    id ws = (cls && [cls respondsToSelector:@selector(defaultWorkspace)])
+        ? ((id (*)(id, SEL))objc_msgSend)(cls, @selector(defaultWorkspace)) : nil;
+    if (!ws || ![ws respondsToSelector:@selector(allApplications)]) return @[];
+    NSArray *apps = ((id (*)(id, SEL))objc_msgSend)(ws, @selector(allApplications));
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
+    NSMutableSet *seen = [NSMutableSet set];
+    for (id proxy in apps) {
+        @try {
+            SEL bidSel = @selector(bundleIdentifier);
+            if (![proxy respondsToSelector:bidSel]) continue;
+            NSString *bid = ((id (*)(id, SEL))objc_msgSend)(proxy, bidSel);
+            if (![bid isKindOfClass:[NSString class]] || !SLValidBundleId(bid) || [seen containsObject:bid]) continue;
+            NSString *name = nil;
+            if ([proxy respondsToSelector:@selector(localizedName)]) {
+                name = ((id (*)(id, SEL))objc_msgSend)(proxy, @selector(localizedName));
+            }
+            if (![name isKindOfClass:[NSString class]] || name.length == 0) name = bid;
+            [seen addObject:bid];
+            [out addObject:@{ @"bid": bid, @"name": name }];
+        } @catch (NSException *e) {}
+    }
+    [out sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [a[@"name"] localizedCaseInsensitiveCompare:b[@"name"]];
+    }];
+    SLLog(@"[config] 全部 App 列表 count=%lu", (unsigned long)out.count);
+    return out;
+}
+
 #pragma mark - v0.1.30（D2）设置项存储
 
 /// 设置文件：纯文本 key=value，每行一项；缺省由各读取点的 fallback 决定。

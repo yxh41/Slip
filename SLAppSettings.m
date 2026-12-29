@@ -137,7 +137,7 @@ static NSDictionary<NSString *, NSString *> *SLNameMapFromApps(NSArray<NSDiction
     self.searchBar.autocorrectionType = UITextAutocorrectionTypeNo;
     self.searchBar.delegate = self;
     self.tableView.tableHeaderView = self.searchBar;
-    self.allApps = SLInstalledApps();
+    self.allApps = SLAllApps();   // v0.1.84：含系统 App（设置/相机/Safari 等也能收藏进扇形）
     [self filterApps];
 }
 
