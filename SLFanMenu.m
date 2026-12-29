@@ -23,6 +23,13 @@ static UIImage *SLFanIconForBundleId(NSString *bid) {
     if ([UIImage respondsToSelector:sel]) {
         img = ((id (*)(id, SEL, id, int, CGFloat))objc_msgSend)([UIImage class], sel, bid, 3, 0.0);
     }
+    if (![img isKindOfClass:[UIImage class]]) {
+        // 旧式两参数重载兜底（个别系统版本只留这个）
+        SEL sel2 = NSSelectorFromString(@"_applicationIconImageForBundleIdentifier:format:");
+        if ([UIImage respondsToSelector:sel2]) {
+            img = ((id (*)(id, SEL, id, int))objc_msgSend)([UIImage class], sel2, bid, 3);
+        }
+    }
     if (![img isKindOfClass:[UIImage class]]) img = nil;
     if (img) sCache[bid] = img;
     return img;
