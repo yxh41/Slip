@@ -27,9 +27,10 @@ static BOOL SLWindowStateIsTopDocked(SLWindowState st) {
 
 /// v0.1.72：关窗退场动画风格（把手快滑用；普通关闭仍为淡出）。
 typedef NS_ENUM(NSInteger, SLCloseStyle) {
-    SLCloseStyleFade = 0,   // 普通关闭：0.22s 缩小淡出（原行为）
-    SLCloseStyleFlyUp,      // v0.1.73：把手上滑关闭（OPPO 小窗式）——卡片跟手上移缩小淡出
+    SLCloseStyleFade = 0,   // 旧版普通关闭：0.22s 缩小淡出
+    SLCloseStyleFlyUp,      // v0.1.73：把手上滑关闭（OPPO 小窗式）
     SLCloseStyleExpand,     // v0.1.73：把手下滑全屏（OPPO 小窗式）——卡片等比放大到整屏、圆角归零、交还系统全屏
+    SLCloseStyleDissolve,   // v0.1.80：细沙尘粒子消散（上滑关闭 + 悬挂窗关闭统一使用）
 };
 
 // v0.1.26：回归卡外悬浮胶囊。
@@ -50,14 +51,22 @@ static const CGFloat SLHandleHitPad = 16.0;   // v0.1.63：12→16，把手命�
 static const CGFloat SLHandleLineWidth = 60.0;
 static const CGFloat SLHandleLineHeight = 4.5;
 static const CGFloat SLHandleFlipBottomMargin = 36.0;   // v0.1.74：96→36，只有卡片底边距屏底 <36pt（几乎贴底）才翻到卡片上方
-// v0.1.79：把手上滑关闭/下滑全屏只认「按住横条快速甩出松手」——大幅收紧入口与完成门槛，慢速拖动一律弹回
-static const CGFloat SLSwipeMorphMinTranslation = 56.0;
-static const CGFloat SLSwipeMorphMaxEntryTranslation = 140.0;
-static const CGFloat SLSwipeMorphMinVelocity = 1000.0;
-static const CGFloat SLSwipeMorphMinRatio = 2.2;
+// v0.1.80：上滑关闭保持利落快滑，下滑全屏改为「明显下拖即可」——放宽入口/完成门槛，且交还不再依赖动画 completion
+static const CGFloat SLSwipeMorphMinTranslation = 56.0;          // 上滑入口最小位移
+static const CGFloat SLSwipeMorphMaxEntryTranslation = 180.0;    // 上滑入口最大位移
+static const CGFloat SLSwipeMorphMinVelocity = 900.0;            // 上滑入口最小速度
+static const CGFloat SLSwipeMorphMinRatio = 2.0;
 static const CGFloat SLSwipeMorphUpDistance = 130.0;
-static const NSTimeInterval SLSwipeMorphEntryWindow = 0.22;
-static const NSTimeInterval SLSwipeMorphMaxDuration = 0.55;
+static const NSTimeInterval SLSwipeMorphEntryWindow = 0.30;
+static const NSTimeInterval SLSwipeMorphMaxDuration = 0.70;
+// 下滑全屏（v0.1.80 放宽）
+static const CGFloat SLSwipeMorphDownMinTranslation = 32.0;
+static const CGFloat SLSwipeMorphDownMaxEntryTranslation = 260.0;
+static const CGFloat SLSwipeMorphDownMinVelocity = 360.0;
+static const CGFloat SLSwipeMorphDownMinRatio = 1.35;
+static const NSTimeInterval SLSwipeMorphDownEntryWindow = 0.60;
+static const NSTimeInterval SLSwipeMorphDownMaxDuration = 1.00;
+static const CGFloat SLSwipeMorphDownCompleteDrag = 96.0;        // 累计下拖 >=96pt 即完成
 // v0.1.75：角落吸附必须明显偏向四边角（侧缝 <=42、上下缝 <=88），顶部中间不再误触发悬挂
 static const CGFloat SLCornerDockSideGap = 42.0;
 static const CGFloat SLCornerDockVertGap = 88.0;
@@ -136,6 +145,8 @@ static NSInteger sSLActiveSlot = -1;
 - (void)sl_bounceBackSwipeMorphWithReason:(NSString *)reason progress:(CGFloat)p;
 - (void)sl_waitFullscreenHandoffBundle:(NSString *)bundle ghost:(UIView *)ghost
                                 finish:(void (^)(BOOL finished))finish attempts:(NSInteger)attempts;
+- (void)sl_dustDissolveTarget:(UIView *)target frame:(CGRect)frame
+                       reason:(NSString *)reason finish:(void (^)(BOOL finished))finish;
 @end
 
 #pragma mark - 卡片（整屏画布等比缩放呈现面）
@@ -841,6 +852,7 @@ static void SLEnsureTopRightHintWindow(void) {
     CGRect _swipeMorphBaseFrame;
     CGFloat _swipeMorphBaseRadius;
     UIView *_morphBackdrop;
+    BOOL _expandHandoffSent;  // v0.1.80：交还全屏只发一次（定时器与动画 completion 共用守卫）
     // v0.1.73：上滑停驻松手于右上角占位框 ⇒ 开窗时从系统卡片矩形弹簧缩到悬挂位
     CGRect _dockAnimStartRect;
 }
@@ -2177,21 +2189,21 @@ static NSTimer *sSLDedupeTimer = nil;
 }
 
 - (void)close {
-    [self closeHandingBack:NO];
+    [self closeHandingBack:NO keepApplicationForeground:NO style:SLCloseStyleDissolve];
 }
 
 /// v0.1.70：去重关窗 —— 不交还全屏、也不把托管 scene 改回后台（同名 App 已被系统全屏激活）。
 - (void)closeKeepingApplicationForeground {
-    [self closeHandingBack:NO keepApplicationForeground:YES];
+    [self closeHandingBack:NO keepApplicationForeground:YES style:SLCloseStyleDissolve];
 }
 
 /// handBack=YES：关窗后把该 App 交还全屏（上滑收起用）。
 - (void)closeHandingBack:(BOOL)handBack {
-    [self closeHandingBack:handBack keepApplicationForeground:NO style:SLCloseStyleFade];
+    [self closeHandingBack:handBack keepApplicationForeground:NO style:SLCloseStyleDissolve];
 }
 
 - (void)closeHandingBack:(BOOL)handBack keepApplicationForeground:(BOOL)keep {
-    [self closeHandingBack:handBack keepApplicationForeground:keep style:SLCloseStyleFade];
+    [self closeHandingBack:handBack keepApplicationForeground:keep style:SLCloseStyleDissolve];
 }
 
 /// v0.1.73：OPPO 小窗式退场动画（把手快滑/跟手变形收尾共用）。
@@ -2202,6 +2214,7 @@ static NSTimer *sSLDedupeTimer = nil;
 - (void)closeHandingBack:(BOOL)handBack keepApplicationForeground:(BOOL)keep style:(SLCloseStyle)style {
     if (!_open || _closing) return;
     _closing = YES;
+    _expandHandoffSent = NO;
     _dedupeArmed = NO;
     _dedupeArmLogged = NO;
     _gripsIdleHidden = NO;
@@ -2264,7 +2277,9 @@ static NSTimer *sSLDedupeTimer = nil;
     NSString *closingBundle = [_bundleId copy];
     NSString *handBackBundle = handBack ? closingBundle : nil;
     SLLog(@"[window] close 槽=%ld 目标=%@ 动画=%@", (long)_slot, closingBundle ?: @"nil",
-          style == SLCloseStyleFlyUp ? @"上滑收拢" : (style == SLCloseStyleExpand ? @"展开全屏" : @"淡出"));
+          style == SLCloseStyleFlyUp ? @"上滑收拢" :
+          (style == SLCloseStyleExpand ? @"展开全屏" :
+           (style == SLCloseStyleDissolve ? @"粒子消散" : @"淡出")));
     SLHostedRemoveBundleId(closingBundle);
     // v0.1.79：把手下滑交还全屏时不再把场景设回后台（否则系统二次激活重播动画），
     // 只释放 presenter / 解除保护，保持 foreground=YES 让快照展开与真实全屏无缝衔接
@@ -2277,8 +2292,11 @@ static NSTimer *sSLDedupeTimer = nil;
     // 避免 0.08s 时真实全屏提前盖住尚未展开完的小窗造成闪断
     CGFloat cur = hypot(_card.transform.a, _card.transform.c);
     if (cur < 0.01) cur = 1.0;
+    __block BOOL finishDone = NO;
     void (^finish)(BOOL) = ^(BOOL finished) {
         (void)finished;
+        if (finishDone) return;
+        finishDone = YES;
         if (ghost) [ghost removeFromSuperview];
         if (self->_morphBackdrop) {
             self->_morphBackdrop.hidden = YES;
@@ -2337,9 +2355,10 @@ static NSTimer *sSLDedupeTimer = nil;
         // v0.1.36（P0-1/P0-7）：本窗关了 ⇒ 另一窗若还挂着同侧，回到底部（避让解除）
         [SLWindow relayoutDockedWindows];
     };
-    if (style == SLCloseStyleFlyUp) {
-        // v0.1.79：上滑关闭改「粒子消散」——180 枚内容色粒子从下往上解体飘散，快照同步淡出
-        [self sl_particleDissolveTarget:(ghost ?: _card) frame:visFrame finish:finish];
+    if (style == SLCloseStyleFlyUp || style == SLCloseStyleDissolve) {
+        // v0.1.80：上滑关闭 + 悬挂窗关闭统一细沙尘粒子消散（对齐参考视频）
+        [self sl_dustDissolveTarget:(ghost ?: _card) frame:visFrame
+                             reason:(style == SLCloseStyleFlyUp ? @"上滑关闭" : @"悬挂窗关闭") finish:finish];
         return;
     }
     if (style == SLCloseStyleExpand) {
@@ -2367,6 +2386,19 @@ static NSTimer *sSLDedupeTimer = nil;
             } completion:finish];
             return;
         }
+        // v0.1.80：交还全屏脱钩动画 completion（真机偶发 completion 不回调 ⇒ 从没交还全屏，用户看到「触发了也没全屏」）。
+        // 独立 0.32s 定时器必发一次交还，0.90s 兜底收尾；动画 completion 只在未交还时补位。
+        NSString *hb = handBackBundle.length > 0 ? handBackBundle : SLFrontmostAppBundleId();
+        __weak SLWindow *weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.32 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            SLWindow *ss = weakSelf;
+            if (!ss || !ss->_closing) return;
+            [ss sl_waitFullscreenHandoffBundle:hb ghost:ghost finish:finish attempts:0];
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.90 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            SLWindow *ss = weakSelf;
+            if (ss && ss->_closing) finish(YES);
+        });
         // v0.1.76：单次 0.38s spring 从当前跟手进度连续放大到整屏，frame/圆角/黑垫同一曲线，无分段顿挫
         if (ghost) {
             [UIView animateWithDuration:0.38
@@ -2381,7 +2413,9 @@ static NSTimer *sSLDedupeTimer = nil;
                 if (self->_morphBackdrop) self->_morphBackdrop.alpha = 1.0;
             } completion:^(BOOL finished) {
                 (void)finished;
-                [self sl_waitFullscreenHandoffBundle:handBackBundle ghost:ghost finish:finish attempts:0];
+                if (!self->_expandHandoffSent) {
+                    [self sl_waitFullscreenHandoffBundle:hb ghost:ghost finish:finish attempts:0];
+                }
             }];
         } else {
             [UIView animateWithDuration:0.38
@@ -2398,7 +2432,9 @@ static NSTimer *sSLDedupeTimer = nil;
                 if (self->_morphBackdrop) self->_morphBackdrop.alpha = 1.0;
             } completion:^(BOOL finished) {
                 (void)finished;
-                [self sl_waitFullscreenHandoffBundle:handBackBundle ghost:nil finish:finish attempts:0];
+                if (!self->_expandHandoffSent) {
+                    [self sl_waitFullscreenHandoffBundle:hb ghost:nil finish:finish attempts:0];
+                }
             }];
         }
         return;
@@ -2433,15 +2469,87 @@ static NSTimer *sSLDedupeTimer = nil;
     return wrapper;
 }
 
-/// v0.1.79：上滑关闭「粒子消散」——按卡片内容采样颜色（10x18 格），生成 180 枚圆角发光粒子，
-/// 从下往上逐行解体、带上飘与横向散开、缩小淡出；快照 0.16s 同步淡出，单次动画不再上飞缩放。
-- (void)sl_particleDissolveTarget:(UIView *)target frame:(CGRect)frame finish:(void (^)(BOOL finished))finish {
+/// v0.1.80：细沙尘粒子场——单次 CADisplayLink 绘制 1400 枚 0.7~2.1pt 细粒，
+/// 带初速抛散 + 湍流 + 轻微重力 + 逐粒错峰淡出，对齐参考视频的「整卡化为细沙飘散」质感。
+typedef struct {
+    CGFloat x, y;
+    CGFloat vx, vy;
+    CGFloat size;
+    CGFloat delay;
+    CGFloat life;
+    CGFloat turbAmp;
+    CGFloat turbFreq;
+    CGFloat phase;
+    CGFloat alpha;
+    CGFloat r, g, b;
+} SLDustParticle;
+
+@interface SLDustField : UIView
+@property (nonatomic, assign) NSInteger count;
+@property (nonatomic, assign) SLDustParticle *particles;
+@property (nonatomic, strong) CADisplayLink *link;
+@property (nonatomic, assign) CFAbsoluteTime beganAt;
+@property (nonatomic, assign) CFAbsoluteTime total;
+@property (nonatomic, copy) void (^finish)(BOOL finished);
+- (void)start;
+@end
+
+@implementation SLDustField
+- (void)dealloc {
+    [_link invalidate];
+    if (_particles) free(_particles);
+}
+- (void)start {
+    _beganAt = CFAbsoluteTimeGetCurrent();
+    _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(slTick)];
+    [_link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+}
+- (void)slTick {
+    CFAbsoluteTime t = CFAbsoluteTimeGetCurrent() - _beganAt;
+    if (t >= _total) {
+        [_link invalidate];
+        _link = nil;
+        void (^cb)(BOOL) = _finish;
+        _finish = nil;
+        if (cb) cb(YES);
+        return;
+    }
+    [self setNeedsDisplay];
+}
+- (void)drawRect:(CGRect)rect {
+    (void)rect;
+    CFAbsoluteTime t = CFAbsoluteTimeGetCurrent() - _beganAt;
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    if (!ctx) return;
+    CGContextSetAllowsAntialiasing(ctx, YES);
+    for (NSInteger i = 0; i < _count; i++) {
+        const SLDustParticle *p = &_particles[i];
+        CGFloat lt = t - p->delay;
+        if (lt < 0.0 || lt > p->life) continue;
+        CGFloat u = lt / p->life;
+        CGFloat x = p->x + p->vx * lt + sinf((float)(lt * p->turbFreq + p->phase)) * p->turbAmp * u;
+        CGFloat y = p->y + p->vy * lt + 24.0 * lt * lt
+                  + cosf((float)(lt * p->turbFreq * 0.8 + p->phase)) * p->turbAmp * 0.6 * u;
+        CGFloat a = p->alpha * powf((float)(1.0 - u), 1.35f) * MIN(1.0, lt / 0.04);
+        if (a <= 0.005) continue;
+        CGFloat sz = p->size * (1.0 - 0.25 * u);
+        CGContextSetRGBFillColor(ctx, p->r, p->g, p->b, a);
+        CGContextFillEllipseInRect(ctx, CGRectMake(x - sz / 2.0, y - sz / 2.0, sz, sz));
+    }
+}
+@end
+
+/// v0.1.80：从卡片内容采样颜色（48x96 位图），生成 1400 枚细沙尘粒，从下往上错峰解体、向外上抛散并淡出。
+- (void)sl_dustDissolveTarget:(UIView *)target frame:(CGRect)frame
+                       reason:(NSString *)reason finish:(void (^)(BOOL finished))finish {
     UIView *root = self.rootViewController.view;
-    UIView *field = [[UIView alloc] initWithFrame:root.bounds];
+    SLDustField *field = [[SLDustField alloc] initWithFrame:root.bounds];
     field.userInteractionEnabled = NO;
+    field.backgroundColor = [UIColor clearColor];
     [root addSubview:field];
 
-    const int cols = 10, rows = 18;
+    const int cols = 48, rows = 96;
+    const NSInteger count = 1400;
     CGContextRef sample = NULL;
     BOOL sampled = NO;
     @try {
@@ -2469,109 +2577,85 @@ static NSTimer *sSLDedupeTimer = nil;
         sampled = NO;
     }
 
-    CGFloat cw = frame.size.width / (CGFloat)cols;
-    CGFloat ch = frame.size.height / (CGFloat)rows;
-    for (int ry = 0; ry < rows; ry++) {
-        for (int rx = 0; rx < cols; rx++) {
-            UIColor *col = [UIColor colorWithWhite:1.0 alpha:0.92];
-            if (sample) {
-                const unsigned char *data = CGBitmapContextGetData(sample);
-                int sy = rows - 1 - ry; // CGImage 原点在左下
-                long off = (long)sy * CGBitmapContextGetBytesPerRow(sample) + (long)rx * 4;
-                CGFloat r = data[off] / 255.0, g = data[off + 1] / 255.0, b = data[off + 2] / 255.0;
-                col = [UIColor colorWithRed:MIN(1.0, r * 0.75 + 0.30)
-                                      green:MIN(1.0, g * 0.75 + 0.30)
-                                       blue:MIN(1.0, b * 0.75 + 0.30) alpha:0.95];
-            }
-            if (arc4random_uniform(5) == 0) col = [UIColor colorWithWhite:1.0 alpha:0.96];
-            CGFloat sz = 2.4 + (CGFloat)arc4random_uniform(28) / 10.0; // 2.4~5.2pt
-            CALayer *p = [CALayer layer];
-            p.contentsScale = [UIScreen mainScreen].scale;
-            p.backgroundColor = col.CGColor;
-            p.cornerRadius = sz / 2.0;
-            p.shadowColor = [UIColor colorWithWhite:1.0 alpha:0.55].CGColor;
-            p.shadowRadius = 1.6;
-            p.shadowOpacity = 0.45;
-            CGFloat jx = ((CGFloat)arc4random_uniform(1000) / 1000.0 - 0.5) * cw * 0.65;
-            CGFloat jy = ((CGFloat)arc4random_uniform(1000) / 1000.0 - 0.5) * ch * 0.65;
-            CGPoint from = CGPointMake(frame.origin.x + (rx + 0.5) * cw + jx,
-                                       frame.origin.y + (ry + 0.5) * ch + jy);
-            p.bounds = CGRectMake(0, 0, sz, sz);
-            p.position = from;
-            p.opacity = 0.0;
-            [field.layer addSublayer:p];
-
-            CGFloat yf = (CGFloat)(rows - ry) / (CGFloat)rows; // 底部先行解体
-            CFTimeInterval delay = yf * 0.10 + (CGFloat)arc4random_uniform(60) / 1000.0;
-            CFTimeInterval dur = 0.30 + (CGFloat)arc4random_uniform(18) / 100.0;
-            CGFloat dx = ((CGFloat)arc4random_uniform(1000) / 1000.0 - 0.5) * 44.0;
-            CGFloat dy = -(28.0 + (CGFloat)arc4random_uniform(90)); // 随上滑向上飘散
-            CFTimeInterval now = CACurrentMediaTime();
-
-            CABasicAnimation *pos = [CABasicAnimation animationWithKeyPath:@"position"];
-            pos.fromValue = [NSValue valueWithCGPoint:from];
-            pos.toValue = [NSValue valueWithCGPoint:CGPointMake(from.x + dx, from.y + dy)];
-            pos.beginTime = now + delay;
-            pos.duration = dur;
-            pos.fillMode = kCAFillModeForwards;
-            pos.removedOnCompletion = NO;
-            pos.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
-            [p addAnimation:pos forKey:@"slParticlePos"];
-
-            CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
-            fade.fromValue = @0.95;
-            fade.toValue = @0.0;
-            fade.beginTime = now + delay;
-            fade.duration = dur;
-            fade.fillMode = kCAFillModeForwards;
-            fade.removedOnCompletion = NO;
-            [p addAnimation:fade forKey:@"slParticleFade"];
-
-            CABasicAnimation *sc = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
-            sc.fromValue = @1.0;
-            sc.toValue = @0.18;
-            sc.beginTime = now + delay;
-            sc.duration = dur;
-            sc.fillMode = kCAFillModeForwards;
-            sc.removedOnCompletion = NO;
-            [p addAnimation:sc forKey:@"slParticleScale"];
+    SLDustParticle *ps = (SLDustParticle *)calloc((size_t)count, sizeof(SLDustParticle));
+    CGFloat cx = CGRectGetMidX(frame), cy = CGRectGetMidY(frame);
+    CGFloat hw = MAX(1.0, frame.size.width / 2.0), hh = MAX(1.0, frame.size.height / 2.0);
+    for (NSInteger i = 0; i < count; i++) {
+        SLDustParticle *p = &ps[i];
+        p->x = frame.origin.x + (CGFloat)arc4random_uniform(10000) / 10000.0 * frame.size.width;
+        p->y = frame.origin.y + (CGFloat)arc4random_uniform(10000) / 10000.0 * frame.size.height;
+        CGFloat nx = (p->x - cx) / hw, ny = (p->y - cy) / hh;
+        p->vx = nx * 42.0 + ((CGFloat)arc4random_uniform(1000) / 1000.0 - 0.5) * 76.0;
+        p->vy = -(32.0 + (CGFloat)arc4random_uniform(95)) + ny * 22.0;
+        p->size = 0.7 + (CGFloat)arc4random_uniform(15) / 10.0;   // 0.7~2.2pt 细粒
+        p->delay = (1.0 - (p->y - frame.origin.y) / MAX(1.0, frame.size.height)) * 0.12
+                 + (CGFloat)arc4random_uniform(80) / 1000.0;
+        p->life = 0.52 + (CGFloat)arc4random_uniform(60) / 100.0;
+        p->turbAmp = 6.0 + (CGFloat)arc4random_uniform(18);
+        p->turbFreq = 3.5 + (CGFloat)arc4random_uniform(65) / 10.0;
+        p->phase = (CGFloat)arc4random_uniform(1000) / 1000.0 * 6.28318;
+        p->alpha = 0.62 + (CGFloat)arc4random_uniform(36) / 100.0;
+        p->r = 0.88; p->g = 0.93; p->b = 0.96;
+        if (sample) {
+            int sx = MIN(cols - 1, MAX(0, (int)((p->x - frame.origin.x) / MAX(1.0, frame.size.width) * cols)));
+            int sy = MIN(rows - 1, MAX(0, (int)((p->y - frame.origin.y) / MAX(1.0, frame.size.height) * rows)));
+            long off = (long)(rows - 1 - sy) * CGBitmapContextGetBytesPerRow(sample) + (long)sx * 4;
+            const unsigned char *data = CGBitmapContextGetData(sample);
+            // 银白/青灰提亮，贴近参考视频的细沙质感
+            p->r = MIN(1.0, data[off] / 255.0 * 0.62 + 0.36);
+            p->g = MIN(1.0, data[off + 1] / 255.0 * 0.62 + 0.38);
+            p->b = MIN(1.0, data[off + 2] / 255.0 * 0.62 + 0.41);
         }
+        if (arc4random_uniform(6) == 0) { p->r = 0.98; p->g = 0.99; p->b = 1.0; p->alpha = 0.96; }
     }
     if (sample) CGContextRelease(sample);
+    field.particles = ps;
+    field.count = count;
+    field.total = 1.28;
 
     if (target) {
-        [UIView animateWithDuration:0.16
+        [UIView animateWithDuration:0.14
                               delay:0
                             options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut
                          animations:^{
             target.alpha = 0.0;
-            target.transform = CGAffineTransformScale(target.transform, 0.94, 0.94);
         } completion:nil];
     }
-    SLLog(@"[window] 上滑关闭 粒子消散 粒子=%d 色彩采样=%@ 槽=%ld", cols * rows, sampled ? @"已采样" : @"纯白", (long)_slot);
-    __weak SLWindow *weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.52 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        SLWindow *strongSelf = weakSelf;
-        if (strongSelf) [field removeFromSuperview];
-        if (finish) finish(YES);
-    });
+    SLLog(@"[window] %@ 粒子消散 粒子=%ld 色彩采样=%@ 槽=%ld",
+          reason ?: @"关闭", (long)count, sampled ? @"已采样" : @"银白", (long)_slot);
+    __weak SLDustField *weakField = field;
+    field.finish = ^(BOOL finished) {
+        [weakField removeFromSuperview];
+        if (finish) finish(finished);
+    };
+    [field start];
 }
 
-/// v0.1.79：只在「按住把手 0.22s 内 + 快速竖直甩出（>=56pt、|v.y|>=1000、同向、横向小）」才进入跟手变形；
-/// 普通移动窗口不会被误判成关闭/全屏。
+/// v0.1.80：上滑关闭仍认利落快滑；下滑全屏放宽为「按住把手明显下拖（>=32pt）即可进入跟手」，
+/// 普通横向移动窗口不会误触，但不再要求 1000pt/s 的爆发速度。
 - (void)sl_swipeMorphBeginIfNeeded:(CGPoint)t velocity:(CGPoint)v {
     if (_swipeMorphMode != 0) return;
     if (!_open || _closing || _dockHintActive) return;
     if (!SLSettingBool(@"stowSwipe", YES)) return;
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-    if (now - _grabPanBeganAt > SLSwipeMorphEntryWindow) return;
+    BOOL down = (t.y > 0.0);
     CGFloat ay = fabs(t.y), ax = fabs(t.x), vy = fabs(v.y);
-    if (ay < SLSwipeMorphMinTranslation || ay > SLSwipeMorphMaxEntryTranslation) return;
-    if (ay <= ax * SLSwipeMorphMinRatio) return;
-    if (vy < SLSwipeMorphMinVelocity) return;
-    if (t.y * v.y <= 0.0) return;                 // 速度与位移必须同向
-    if (fabs(v.x) > vy * 0.60) return;            // 横向甩动不算快滑
-    _swipeMorphMode = (t.y < 0.0) ? 1 : 2;
+    if (down) {
+        if (now - _grabPanBeganAt > SLSwipeMorphDownEntryWindow) return;
+        if (ay < SLSwipeMorphDownMinTranslation || ay > SLSwipeMorphDownMaxEntryTranslation) return;
+        if (ay <= ax * SLSwipeMorphDownMinRatio) return;
+        if (vy < SLSwipeMorphDownMinVelocity && ay < 64.0) return;
+        if (v.y < 0.0 && ay < 64.0) return;
+        if (fabs(v.x) > MAX(160.0, vy * 0.90) && ay < 64.0) return;
+    } else {
+        if (now - _grabPanBeganAt > SLSwipeMorphEntryWindow) return;
+        if (ay < SLSwipeMorphMinTranslation || ay > SLSwipeMorphMaxEntryTranslation) return;
+        if (ay <= ax * SLSwipeMorphMinRatio) return;
+        if (vy < SLSwipeMorphMinVelocity) return;
+        if (t.y * v.y <= 0.0) return;                 // 速度与位移必须同向
+        if (fabs(v.x) > vy * 0.60) return;            // 横向甩动不算快滑
+    }
+    _swipeMorphMode = down ? 2 : 1;
     _swipeMorphDir = (t.y < 0.0) ? -1.0 : 1.0;
     _swipeTriggerY = t.y;
     _swipeMorphTriggerX = t.x;
@@ -2614,7 +2698,8 @@ static NSTimer *sSLDedupeTimer = nil;
     }
     if (p < 0.0) p = 0.0;
     if (p > 1.0) p = 1.0;
-    if (CFAbsoluteTimeGetCurrent() - _swipeMorphBeganAt > SLSwipeMorphMaxDuration && p < 0.75) {
+    NSTimeInterval maxDur = (_swipeMorphMode == 2) ? SLSwipeMorphDownMaxDuration : SLSwipeMorphMaxDuration;
+    if (CFAbsoluteTimeGetCurrent() - _swipeMorphBeganAt > maxDur && p < 0.75) {
         [self sl_bounceBackSwipeMorphWithReason:@"非快滑超时" progress:p];
         return;
     }
@@ -2661,17 +2746,24 @@ static NSTimer *sSLDedupeTimer = nil;
 }
 
 - (void)sl_swipeMorphFinish:(CGPoint)t velocity:(CGPoint)v cancelled:(BOOL)cancelled {
-    (void)t;
     if (_swipeMorphMode == 0) return;
     NSInteger mode = _swipeMorphMode;
     CGFloat p = _swipeMorphProgress;
     BOOL up = (mode == 1);
     CGFloat dirVel = up ? -v.y : v.y;
-    BOOL dirVelOk = dirVel >= SLSwipeMorphMinVelocity;
-    BOOL tooLong = (CFAbsoluteTimeGetCurrent() - _swipeMorphBeganAt) > SLSwipeMorphMaxDuration;
-    // v0.1.79：只认「按住横条快速甩出松手」——松手速度必须 >=1000pt/s 且跟手进度 >=55%（或 >=35% 且 >=1400pt/s）
-    BOOL complete = !cancelled && dirVelOk &&
-                    (tooLong ? (p >= 0.75) : (p >= 0.55 || (p >= 0.35 && dirVel >= 1400.0)));
+    BOOL complete = NO;
+    if (!cancelled) {
+        if (up) {
+            BOOL tooLong = (CFAbsoluteTimeGetCurrent() - _swipeMorphBeganAt) > SLSwipeMorphMaxDuration;
+            complete = dirVel >= SLSwipeMorphMinVelocity &&
+                       (tooLong ? (p >= 0.65) : (p >= 0.45 || (p >= 0.30 && dirVel >= 1300.0)));
+        } else {
+            // v0.1.80：下拖累计 >=96pt，或 进度 >=22% 且带向下速度 ⇒ 展开全屏
+            complete = (t.y >= SLSwipeMorphDownCompleteDrag) ||
+                       (dirVel >= SLSwipeMorphDownMinVelocity && p >= 0.22) ||
+                       (p >= 0.55 && dirVel >= -120.0);
+        }
+    }
     if (complete) _swipeMorphUsedInPan = YES;
     if (complete && up) {
         SLLog(@"[window] 把手跟手上滑 ⇒ 松手关闭小窗 %@ 进度=%.0f%% 槽=%ld",
@@ -2724,23 +2816,26 @@ static NSTimer *sSLDedupeTimer = nil;
           up ? @"上滑" : @"下滑", reason, p * 100.0, (long)_slot);
 }
 
-/// v0.1.79：展开铺满后只交还一次全屏，轮询到真实全屏已接管就直接撤快照（不再播第二段淡出动画）。
+/// v0.1.80：交还全屏只发一次 + 真机未激活时重试，轮询到真实全屏已接管就直接撤快照。
 - (void)sl_waitFullscreenHandoffBundle:(NSString *)bundle ghost:(UIView *)ghost
                                 finish:(void (^)(BOOL finished))finish attempts:(NSInteger)attempts {
     (void)ghost;
     BOOL frontOk = YES;
     if (bundle.length > 0) {
-        if (attempts == 0) {
-            // v0.1.76：展开已铺满全屏，此刻才交还真实全屏 App（只发一次，避免重复激活播多次动画）
+        if (!_expandHandoffSent) {
+            _expandHandoffSent = YES;
             SLLog(@"[window] 展开铺满 ⇒ 交还全屏 %@", bundle);
+            SLBringBundleToForeground(bundle);
+        } else if (attempts == 4 || attempts == 9) {
+            SLLog(@"[window] 展开交还重试 ⇒ 再次激活 %@", bundle);
             SLBringBundleToForeground(bundle);
         }
         NSString *front = SLFrontmostAppBundleId();
         frontOk = (front.length > 0 && [front isEqualToString:bundle]) || SLFrontLayoutHasBundleId(bundle);
     }
-    if (!frontOk && attempts < 10) {
+    if (!frontOk && attempts < 14) {
         __weak SLWindow *weakSelf = self;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.03 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.04 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             SLWindow *strongSelf = weakSelf;
             if (!strongSelf) {
                 if (finish) finish(YES);
@@ -3189,15 +3284,17 @@ static NSTimer *sSLDedupeTimer = nil;
     // v0.1.71：把手上/下滑快滑（受「把手上/下滑快滑」开关 stowSwipe 控制，兼容旧键名）：
     //   快速上滑离手 ⇒ 纯关闭小窗（不交还全屏）；快速下滑离手 ⇒ 交还该 App 全屏。
     if (SLSettingBool(@"stowSwipe", YES) && pan.state == UIGestureRecognizerStateEnded &&
-        !_swipeMorphUsedInPan &&
-        fabs(t.x) < fabs(t.y) / SLSwipeMorphMinRatio && fabs(v.x) < fabs(v.y) * 0.60) {
-        if (t.y < -60 && v.y < -SLSwipeMorphMinVelocity) {
-            SLLog(@"[window] 把手快速上滑 ⇒ 收拢淡出关闭小窗 %@ 槽=%ld（卡片上移缩小+淡出 0.26s）",
+        !_swipeMorphUsedInPan) {
+        BOOL upShape = fabs(t.x) < fabs(t.y) / SLSwipeMorphMinRatio && fabs(v.x) < fabs(v.y) * 0.60;
+        BOOL downShape = fabs(t.x) < fabs(t.y) / SLSwipeMorphDownMinRatio &&
+                         fabs(v.x) < MAX(180.0, fabs(v.y) * 0.90);
+        if (upShape && t.y < -60 && v.y < -SLSwipeMorphMinVelocity) {
+            SLLog(@"[window] 把手快速上滑 ⇒ 粒子消散关闭小窗 %@ 槽=%ld",
                   _bundleId ?: @"nil", (long)_slot);
             [self closeHandingBack:NO keepApplicationForeground:NO style:SLCloseStyleFlyUp];
             return;
         }
-        if (t.y > 60 && v.y > SLSwipeMorphMinVelocity) {
+        if (downShape && t.y > 48 && (v.y > SLSwipeMorphDownMinVelocity || t.y > 96.0)) {
             SLLog(@"[window] 把手快速下滑 ⇒ 展开全屏动画 %@ 槽=%ld（卡片等比放大至全屏+圆角归零 0.38s spring）",
                   _bundleId ?: @"nil", (long)_slot);
             [self closeHandingBack:YES keepApplicationForeground:YES style:SLCloseStyleExpand];
