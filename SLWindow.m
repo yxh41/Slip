@@ -70,9 +70,10 @@ static const CGFloat SLSwipeMorphDownMinRatio = 1.35;
 static const NSTimeInterval SLSwipeMorphDownEntryWindow = 0.60;
 static const NSTimeInterval SLSwipeMorphDownMaxDuration = 1.00;
 static const CGFloat SLSwipeMorphDownCompleteDrag = 96.0;        // 累计下拖 >=96pt 即完成
-// v0.1.75：角落吸附必须明显偏向四边角（侧缝 <=42、上下缝 <=88），顶部中间不再误触发悬挂
-static const CGFloat SLCornerDockSideGap = 42.0;
-static const CGFloat SLCornerDockVertGap = 88.0;
+// v0.1.89：悬挂触发条件从「缝隙阈值（侧<=42 / 上下<=88）」改成「卡片真的有两边贴到屏幕边缘」。
+// 例：要挂左上角 ⇒ 必须同时贴左边缘 + 贴顶边缘；只贴一边（靠左边停在屏幕中段）按自由停留处理。
+// 拖动时卡片中心被夹在屏幕内（handleGrabberPan: 里夹取），缝隙能到 0；这里留 1pt 容差吃掉缩放/浮点误差。
+static const CGFloat SLCornerDockTouchSlop = 1.0;
 // v0.1.75：悬挂卡主体四向滑动切角门槛
 static const CGFloat SLDockSlideMinDistance = 36.0;
 // v0.1.37：角落拉伸手柄 ⇒ 移到卡片外侧、左右两个底角都有、L 形改圆弧（90° 圆弧包住卡片角）
@@ -3397,12 +3398,17 @@ static NSTimer *sSLDedupeTimer = nil;
     CGFloat gapBottom = sh - CGRectGetMaxY(cur);
     // v0.1.30 D2：自动吸附可在设置页关闭（靠角松手也按自由停留处理）
     BOOL autoDock = SLSettingBool(@"autoDock", YES);
-    // v0.1.75：必须明显偏向四边角落（侧缝 <=42 且顶/底缝 <=88）才悬挂，
-    // 顶部中间/中部贴边不再误触发；自由停留仍保留在原处。
-    BOOL nearRight = autoDock && gapRight <= SLCornerDockSideGap && gapBottom <= SLCornerDockVertGap;
-    BOOL nearLeft  = autoDock && gapLeft <= SLCornerDockSideGap && gapBottom <= SLCornerDockVertGap;
-    BOOL nearTopRight = autoDock && gapRight <= SLCornerDockSideGap && gapTop <= SLCornerDockVertGap;
-    BOOL nearTopLeft  = autoDock && gapLeft <= SLCornerDockSideGap && gapTop <= SLCornerDockVertGap;
+    // v0.1.89：必须「有两边贴到屏幕边缘」才悬挂 —— 四个角各对应两条边：
+    //   右下 = 贴右 + 贴底；左下 = 贴左 + 贴底；右上 = 贴右 + 贴顶；左上 = 贴左 + 贴顶。
+    // 只贴一边（例如只靠左边缘停在屏幕中段）不悬挂，照旧按自由停留留在原处。
+    BOOL touchLeft   = gapLeft   <= SLCornerDockTouchSlop;
+    BOOL touchRight  = gapRight  <= SLCornerDockTouchSlop;
+    BOOL touchTop    = gapTop    <= SLCornerDockTouchSlop;
+    BOOL touchBottom = gapBottom <= SLCornerDockTouchSlop;
+    BOOL nearRight = autoDock && touchRight && touchBottom;
+    BOOL nearLeft  = autoDock && touchLeft && touchBottom;
+    BOOL nearTopRight = autoDock && touchRight && touchTop;
+    BOOL nearTopLeft  = autoDock && touchLeft && touchTop;
     if (nearTopRight || nearTopLeft || nearRight || nearLeft) {
         SLWindowState st;
         NSString *corner;
@@ -3419,6 +3425,10 @@ static NSTimer *sSLDedupeTimer = nil;
         [self animateCardToFrame:[self floatFrameAtCenter:curMid] state:SLWindowStateFloat];
         if (moved) SLLog(@"[window] 松手自由停留 缝=(左%.0f 右%.0f 底%.0f) 槽=%ld",
                          gapLeft, gapRight, gapBottom, (long)_slot);
+        if (moved && autoDock && (touchLeft || touchRight || touchTop || touchBottom)) {
+            SLLog(@"[window] 只贴一边不悬挂 贴=(左%d 右%d 顶%d 底%d) 需两边同时贴边 槽=%ld",
+                  (int)touchLeft, (int)touchRight, (int)touchTop, (int)touchBottom, (long)_slot);
+        }
     }
 }
 

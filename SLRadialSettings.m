@@ -1,5 +1,6 @@
 #import "SLRadialSettings.h"
 #import "SLRadial.h"
+#import "SLRadialPreview.h"
 #import "SLConfig.h"
 #import <UIKit/UIKit.h>
 
@@ -81,6 +82,10 @@
 @property (nonatomic, copy) NSString *pageTitle;
 @property (nonatomic, copy) NSString *footer;
 @property (nonatomic, strong) NSArray<SLSliderRow *> *rows;
+/// v0.1.89：自定义表头（「识别范围」页放实时示意图）
+@property (nonatomic, strong) UIView *headerView;
+/// v0.1.89：任一滑条改动后回调（参数是行号），给表头示意图实时重画用
+@property (nonatomic, copy) void (^onChange)(NSInteger row);
 @end
 
 @implementation SLSliderListController
@@ -90,6 +95,23 @@
     self.title = self.pageTitle;
     self.tableView.rowHeight = 84.0;
     self.tableView.separatorStyle = UITableViewCellSeparatorStyleNone;
+    if (self.headerView) self.tableView.tableHeaderView = self.headerView;
+}
+
+/// v0.1.89：屏幕宽度变化（横竖屏/分屏）时把表头拉回表格宽度
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    UIView *h = self.tableView.tableHeaderView;
+    if (!h) return;
+    CGFloat w = self.tableView.bounds.size.width;
+    CGFloat dw = h.bounds.size.width - w;
+    if (w > 1.0 && (dw > 0.5 || dw < -0.5)) {
+        CGRect f = h.frame;
+        f.size.width = w;
+        h.frame = f;
+        self.tableView.tableHeaderView = h;
+        [h setNeedsDisplay];
+    }
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
@@ -132,6 +154,35 @@
     SLSliderCell *cell = (SLSliderCell *)[self.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:row inSection:0]];
     if (cell) cell.valueLabel.text = r.formatter ? r.formatter(v) : [NSString stringWithFormat:@"%.0f", v];
     if (r.setter) r.setter(v);
+    if (self.onChange) self.onChange(row);
+}
+
+@end
+
+#pragma mark - v0.1.89 全屏实际尺寸（1:1）范围预览
+
+/// 「识别范围」页表头点一下弹这个：整屏按 1:1 画触发区四分之一圆 + 命中环带 + 图标落位，
+/// 点任意处关闭。数值实时读设置，所以跟滑条改到的值永远一致。
+@interface SLRadialFullPreviewController : UIViewController
+@end
+
+@implementation SLRadialFullPreviewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor clearColor];
+    SLRadialRangePreviewView *pv = [[SLRadialRangePreviewView alloc] initWithFrame:self.view.bounds];
+    pv.fullScreen = YES;
+    pv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    __weak SLRadialFullPreviewController *weakSelf = self;
+    pv.tapHandler = ^{
+        [weakSelf dismissViewControllerAnimated:YES completion:nil];
+    };
+    [self.view addSubview:pv];
+}
+
+- (BOOL)prefersStatusBarHidden {
+    return YES;
 }
 
 @end
@@ -616,7 +667,29 @@
         hit.setter = ^(double v) { SLSetSettingString(@"hitRange", [NSString stringWithFormat:@"%.0f", v]); };
         hit.formatter = ^NSString *(double v) { return [NSString stringWithFormat:@"%.0f pt", v]; };
         vc.rows = @[ trigger, hit ];
+        // v0.1.89：表头放实时示意图 —— 蓝＝触发区四分之一圆、橙＝命中环带、圆点＝菜单终态图标落位；
+        // 滑条一动就 refresh 重画，点一下弹全屏 1:1 实际尺寸预览。
+        SLRadialRangePreviewView *pv = [[SLRadialRangePreviewView alloc]
+            initWithFrame:CGRectMake(0.0, 0.0, UIScreen.mainScreen.bounds.size.width, 168.0)];
+        __weak SLSliderListController *weakVC = vc;
+        __weak SLRadialRangePreviewView *weakPV = pv;
+        pv.tapHandler = ^{
+            SLSliderListController *svc = weakVC;
+            if (!svc) return;
+            SLLog(@"[settings] 打开识别范围全屏预览 触发=%.0f 命中=%.0f",
+                  SLCornerTriggerRange(), SLRadialHitRange());
+            SLRadialFullPreviewController *pc = [[SLRadialFullPreviewController alloc] init];
+            pc.modalPresentationStyle = UIModalPresentationOverFullScreen;
+            pc.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
+            [svc presentViewController:pc animated:YES completion:nil];
+        };
+        vc.onChange = ^(NSInteger changedRow) {
+            (void)changedRow;
+            [weakPV refresh];
+        };
+        vc.headerView = pv;
         [self.navigationController pushViewController:vc animated:YES];
+        SLLog(@"[settings] 识别范围页 表头示意图已挂载（点表头弹全屏 1:1 预览）");
         return;
     }
     if (row == 6) {

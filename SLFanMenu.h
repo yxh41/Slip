@@ -33,3 +33,9 @@
 - (void)dismissNow;
 
 @end
+
+/// v0.1.89：给设置页「识别范围」示意图用的几何快照——与真实菜单同一套算法（不另写一份），
+/// 便于滑条拖动时实时重绘。outCenters 为屏幕坐标（左上原点），按 index 顺序填 count 个格心。
+void SLRadialPreviewGeometry(BOOL left, NSInteger count, CGSize screen,
+                             CGFloat *outRadius, CGFloat *outIconDiameter, CGFloat *outPx,
+                             CGPoint *outCenters, NSInteger maxCenters);

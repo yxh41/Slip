@@ -157,6 +157,19 @@ static CGPoint SLRadialCellCenter(SLRadialLayout L, NSInteger index) {
     return CGPointMake(L.pivot.x + cos(rad) * L.radius, L.pivot.y + sin(rad) * L.radius);
 }
 
+/// v0.1.89：设置页预览用几何快照（复用上面的布局算法，设置改了立刻反映）
+void SLRadialPreviewGeometry(BOOL left, NSInteger count, CGSize screen,
+                             CGFloat *outRadius, CGFloat *outIconDiameter, CGFloat *outPx,
+                             CGPoint *outCenters, NSInteger maxCenters) {
+    SLRadialLayout L = SLRadialMakeLayout(screen, left, count);
+    if (outRadius) *outRadius = L.radius;
+    if (outIconDiameter) *outIconDiameter = L.iconDiameter;
+    if (outPx) *outPx = L.px;
+    for (NSInteger i = 0; outCenters && i < maxCenters && i < L.count; i++) {
+        outCenters[i] = SLRadialCellCenter(L, i);
+    }
+}
+
 #pragma mark - 图标
 
 /// v0.1.85：真实 App 图标（私有 API + 两参数重载兜底），结果按 bundleID 缓存。
