@@ -810,7 +810,7 @@ static CGImageRef SLDustMakeSoftDot(CGFloat r, CGFloat g, CGFloat b) {
 - (void)dealloc {
     [_link invalidate];
     if (_particles) free(_particles);
-    for (int i = 0; i < 4; i++) if (_dots[i]) CGImageRelease(_dots[i]);
+    for (int i = 0; i < 4; i++) if (dots[i]) CGImageRelease(dots[i]);
 }
 - (void)start {
     _beganAt = CFAbsoluteTimeGetCurrent();
@@ -848,7 +848,7 @@ static CGImageRef SLDustMakeSoftDot(CGFloat r, CGFloat g, CGFloat b) {
                   + cosf((float)(w * 0.85)) * p->turbAmp * 0.75 * u;
         CGFloat a = p->alpha * powf((float)(1.0 - u), 1.55f) * MIN(1.0, lt / 0.08);
         if (a <= 0.004) continue;
-        CGImageRef dot = _dots[p->tint];
+        CGImageRef dot = dots[p->tint];
         CGFloat sz = p->size * (1.0 - 0.20 * u);
         if (dot) {
             CGContextSetAlpha(ctx, a);
