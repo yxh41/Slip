@@ -5,7 +5,7 @@
 extern "C" {
 #endif
 
-#define SL_VERSION "0.1.82"
+#define SL_VERSION "0.1.83"
 
 /// 外部唤起通知名（可在越狱终端 `notifyutil -p com.yxh41.slip.open` 触发）
 #define SL_OPEN_NOTIFICATION "com.yxh41.slip.open"
@@ -34,6 +34,7 @@ NSString *SLFrontLayoutSummary(void);
 
 /// v0.1.24（C 批）：记住最近一次打开的目标；收藏与已安装 App 列表
 void SLRememberTarget(NSString *bundleId);
+NSString *SLLastTargetBundleId(void);
 NSArray<NSString *> *SLFavorites(void);
 BOOL SLToggleFavorite(NSString *bundleId);
 NSArray<NSDictionary *> *SLInstalledApps(void);
@@ -75,9 +76,17 @@ CGSize SLCardFloatSize(void);
 /// 挂靠态宽度（右下角，高按画布比例推）
 CGFloat SLDockedWidth(void);
 
-/// 左右下角触发区尺寸
+/// 左右下角触发区尺寸（v0.1.83 起为弧带外接框，兼容旧引用）
 CGFloat SLTriggerZoneWidth(void);
 CGFloat SLTriggerZoneHeight(void);
+
+/// v0.1.83（Flyme 式 arc）：沿屏幕物理圆角的同心窄弧触发带。
+/// 弧带参数可由设置覆盖：arcRadius / arcWidth / arcLength（度）。
+CGFloat SLTriggerArcRadius(void);
+CGFloat SLTriggerArcWidth(void);
+CGFloat SLTriggerArcLength(void);
+/// 起手点是否落在左右下角弧带内；同时给出所属左右侧与弧带圆心（屏幕坐标）。
+BOOL SLPointInTriggerArc(CGPoint p, CGSize size, BOOL *outLeft, CGPoint *outCenter, CGFloat *outAngle);
 
 /// 安全闸门：锁屏可见 / 前台不是 SpringBoard 且不是 Slip 自己托管的 App 时返回 YES
 BOOL SLInteractionBlocked(void);

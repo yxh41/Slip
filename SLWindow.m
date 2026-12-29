@@ -2,6 +2,7 @@
 #import "SLConfig.h"
 #import "SLSceneHost.h"
 #import "SLAppPicker.h"
+#import "SLFanMenu.h"
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
 #import <stdlib.h>
@@ -3484,49 +3485,31 @@ static NSTimer *sSLDedupeTimer = nil;
 
 @end
 
-#pragma mark - 左右下角触发层
-
-static BOOL SLPointInTriggerCorner(CGPoint p, CGSize size) {
-    CGFloat w = SLTriggerZoneWidth();
-    CGFloat h = SLTriggerZoneHeight();
-    BOOL left  = (p.x >= 0.0 && p.x <= w && p.y >= size.height - h && p.y <= size.height);
-    BOOL right = (p.x >= size.width - w && p.x <= size.width && p.y >= size.height - h && p.y <= size.height);
-    return left || right;
-}
+#pragma mark - 左右下角 arc 弧带触发层（v0.1.83 Flyme 式扇形菜单）
 
 @interface SLTriggerView () <UIGestureRecognizerDelegate>
 @end
 
 @implementation SLTriggerView {
     UIPanGestureRecognizer *_pan;
-    UILongPressGestureRecognizer *_cornerLongPress;
     __weak UIView *_recognizerHost;
-    BOOL _fired;
+    BOOL _fanActive;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
     if (self) {
         self.backgroundColor = [UIColor clearColor];
-        // 🔴 v0.1.2：旧版靠满屏视图 hitTest 抢下角触摸，会吞掉 Dock 图标点击，也容易被上层/别的手势压住。
-        // 现在本视图只当几何标记（userInteractionEnabled=NO + hitTest 恒 nil），
-        // 识别器挂到主屏 window 上：子视图照常收触摸，pan 与主屏滚动/系统/其他插件手势同时识别。
+        // 本视图只当几何标记（userInteractionEnabled=NO + hitTest 恒 nil），
+        // 识别器挂到主屏 window 上：子视图照常收触摸，pan 与主屏滚动/系统手势同时识别。
         self.userInteractionEnabled = NO;
         _pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleTriggerPan:)];
         _pan.maximumNumberOfTouches = 1;
         _pan.cancelsTouchesInView = NO;
+        _pan.delaysTouchesBegan = NO;
         _pan.delaysTouchesEnded = NO;
         _pan.delegate = self;
-
-        // v0.1.24（C 批）：左右下角长按 0.45s 唤出应用选择器（收藏/搜索/记住上次目标）
-        _cornerLongPress = [[UILongPressGestureRecognizer alloc] initWithTarget:self
-                                                                         action:@selector(handleCornerLongPress:)];
-        // v0.1.25：0.45→0.28s，抢在主屏图标长按（~0.5s）之前识别，避免图标进编辑模式抖动
-        _cornerLongPress.minimumPressDuration = 0.28;
-        _cornerLongPress.allowableMovement = 12.0;
-        // v0.1.25：识别成功后取消该次触摸的后续传递，彻底拦掉主屏图标的长按抖动
-        _cornerLongPress.cancelsTouchesInView = YES;
-        _cornerLongPress.delegate = self;
+        // v0.1.83：角落长按选择器已由「弧带扇形菜单」取代，不再注册长按识别器。
     }
     return self;
 }
@@ -3535,9 +3518,7 @@ static BOOL SLPointInTriggerCorner(CGPoint p, CGSize size) {
     UIView *target = hostView.window ?: hostView;
     if (!target || _recognizerHost == target) return;
     if (_pan.view) [_pan.view removeGestureRecognizer:_pan];
-    if (_cornerLongPress.view) [_cornerLongPress.view removeGestureRecognizer:_cornerLongPress];
     [target addGestureRecognizer:_pan];
-    [target addGestureRecognizer:_cornerLongPress];
     _recognizerHost = target;
 }
 
@@ -3548,73 +3529,56 @@ static BOOL SLPointInTriggerCorner(CGPoint p, CGSize size) {
 #pragma mark - UIGestureRecognizerDelegate
 
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
-    if (g != _pan && g != _cornerLongPress) return YES;
+    if (g != _pan) return YES;
     if (self.hidden || !self.window) return NO;
+    if (!SLSettingBool(@"arcGesture", YES)) return NO;
+    if (SLInteractionBlocked()) return NO;
     CGPoint p = [g locationInView:self];
-    if (!SLPointInTriggerCorner(p, self.bounds.size)) return NO;
-    if (g == _pan) {
-        _fired = NO;
-        SLLog(@"[trigger] 下角触摸落脚 (%.0f, %.0f) 区=%.0fx%.0f", p.x, p.y, SLTriggerZoneWidth(), SLTriggerZoneHeight());
-    } else if (!SLSettingBool(@"cornerLongPress", YES)) {
-        // v0.1.82：快捷面板已有「Slip 设置」按钮时可在设置里关掉角落长按，避免误触设置
-        return NO;
-    }
+    BOOL left = NO;
+    CGPoint c = CGPointZero;
+    CGFloat ang = 0.0;
+    if (!SLPointInTriggerArc(p, self.bounds.size, &left, &c, &ang)) return NO;
+    _fanActive = YES;
+    // 弧带起手即接管这次触摸，避免主屏图标/其他插件手势抢串。
+    _pan.cancelsTouchesInView = YES;
+    CGPoint screenC = [self convertPoint:c toView:nil];
+    SLLog(@"[trigger] 弧带起手 (%.0f,%.0f) 角=%@ 圆心=(%.0f,%.0f) 弧角=%.0f° 半径=%.0fpt 带宽=%.0fpt 弧长=%.0f° 提示=%@",
+          p.x, p.y, left ? @"左下" : @"右下", screenC.x, screenC.y, ang,
+          SLTriggerArcRadius(), SLTriggerArcWidth(), SLTriggerArcLength(),
+          SLSettingBool(@"arcHint", YES) ? @"开" : @"关");
+    [[SLFanMenu shared] showLeftCorner:left center:screenC];
     return YES;
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
-    // v0.1.25：上滑 pan 仍允许同时识别；长按选择器绝不与主屏图标长按共存（否则图标抖动）。
-    if (g == _cornerLongPress) return NO;
     return YES;
 }
 
-- (void)handleCornerLongPress:(UILongPressGestureRecognizer *)g {
-    if (g.state != UIGestureRecognizerStateBegan) return;
-    if (!SLSettingBool(@"cornerLongPress", YES)) return;
-    if (SLInteractionBlocked()) {
-        SLLog(@"[trigger] 下角长按被闸门阻塞");
-        return;
-    }
-    SLLog(@"[trigger] 下角长按 ⇒ 应用选择器");
-    [[SLAppPicker shared] show];
-}
-
-#pragma mark - 上滑判定
+#pragma mark - 扇形滑选
 
 - (void)handleTriggerPan:(UIPanGestureRecognizer *)pan {
     UIGestureRecognizerState st = pan.state;
     if (st == UIGestureRecognizerStateBegan) {
-        _fired = NO;
+        _fanActive = NO;
         return;
     }
-    if (st != UIGestureRecognizerStateChanged && st != UIGestureRecognizerStateEnded &&
-        st != UIGestureRecognizerStateCancelled) return;
-    if (_fired) return;
-    if (SLInteractionBlocked()) {
-        if (st != UIGestureRecognizerStateChanged) {
-            SLLog(@"[trigger] 闸门阻塞（前台非主屏且非 Slip 托管 App / 锁屏）state=%ld", (long)st);
-        }
+    if (st == UIGestureRecognizerStateChanged) {
+        if (!_fanActive) return;
+        [[SLFanMenu shared] updateWithPoint:[pan locationInView:self]];
         return;
     }
-    CGPoint t = [pan translationInView:self];
-    CGPoint v = [pan velocityInView:self];
-    // 0.1.2 放宽 + 提前判定：手指还在屏上（Changed）满足也算命中，不必等 Ended（等 Ended 常已被系统手势 cancel）。
-    // 0.1.10 补快速轻扫：高速向上但位移不大（如 t.y=-36, v.y=-736）也算命中，避免「滑了没反应」。
-    // 0.1.13 补「短距中速」：v0.1.12 日志里 11:07:23 首次上滑 t=(-17,-30) v=(-156,-248) 被拒
-    // （t.y>-28 且 v.y>-450 ⇒ fastFlick 不中；t.y>-48 ⇒ 第二条也不中），只差在「手指抬得早」。
-    BOOL fastFlick = (t.y < -28.0 && v.y < -450.0 && fabs(t.x) < fabs(t.y) * 1.8);
-    BOOL shortPush = (t.y < -26.0 && v.y < -180.0 && fabs(t.x) < fabs(t.y) * 1.8);
-    BOOL upEnough = fastFlick || shortPush || (t.y < -48.0 && v.y < -120.0) || (t.y < -72.0 && fabs(t.x) < fabs(t.y) * 1.5);
-    if (!upEnough) {
-        if (st != UIGestureRecognizerStateChanged) {
-            SLLog(@"[trigger] 未达阈值 state=%ld translation=(%.0f, %.0f) v=(%.0f, %.0f)", (long)st, t.x, t.y, v.x, v.y);
-        }
-        return;
+    if (st != UIGestureRecognizerStateEnded && st != UIGestureRecognizerStateCancelled) return;
+    if (!_fanActive) return;
+    _fanActive = NO;
+    _pan.cancelsTouchesInView = NO;
+    NSString *bid = [[SLFanMenu shared] selectedBundleId];
+    [[SLFanMenu shared] dismiss];
+    if (st == UIGestureRecognizerStateEnded && bid.length > 0) {
+        SLLog(@"[trigger] 扇形松手 ⇒ 打开小窗 %@", bid);
+        [SLWindow openOrFocusBundleId:bid];
+    } else {
+        SLLog(@"[trigger] 扇形松手 ⇒ 取消（未选中应用或手势被取消）");
     }
-    _fired = YES;
-    SLLog(@"[trigger] 下角上滑命中 translation=(%.0f, %.0f) v=(%.0f, %.0f) state=%ld",
-          t.x, t.y, v.x, v.y, (long)st);
-    [SLWindow triggerOpenWithBundleId:SLTargetBundleId()];
 }
 
 @end

@@ -95,6 +95,13 @@ void SLRememberTarget(NSString *bundleId) {
     else SLLog(@"[config] 记住目标 %@", bundleId);
 }
 
+NSString *SLLastTargetBundleId(void) {
+    NSString *raw = [NSString stringWithContentsOfFile:SLPrefsFile("com.yxh41.slip.last")
+                                              encoding:NSUTF8StringEncoding error:nil];
+    NSString *bid = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    return SLValidBundleId(bid) ? bid : nil;
+}
+
 NSArray<NSString *> *SLFavorites(void) {
     NSString *path = SLPrefsFile("com.yxh41.slip.favorites");
     NSError *err = nil;
@@ -346,12 +353,74 @@ CGFloat SLDockedWidth(void) {
     return 156.0;
 }
 
+/// v0.1.83：屏幕物理圆角半径（默认 56pt，可用 arcRadius 覆盖）
+CGFloat SLTriggerArcRadius(void) {
+    double r = [SLSettingString(@"arcRadius", @"56") doubleValue];
+    if (isnan(r) || r < 40.0) r = 40.0;
+    if (r > 72.0) r = 72.0;
+    return (CGFloat)r;
+}
+
+/// 弧带宽度（默认 44pt，32~64）
+CGFloat SLTriggerArcWidth(void) {
+    double w = [SLSettingString(@"arcWidth", @"44") doubleValue];
+    if (isnan(w) || w < 32.0) w = 32.0;
+    if (w > 64.0) w = 64.0;
+    return (CGFloat)w;
+}
+
+/// 弧长（默认 90°，60°~160°；超出圆角部分沿底边与侧边等量延伸）
+CGFloat SLTriggerArcLength(void) {
+    double a = [SLSettingString(@"arcLength", @"90") doubleValue];
+    if (isnan(a) || a < 60.0) a = 60.0;
+    if (a > 160.0) a = 160.0;
+    return (CGFloat)a;
+}
+
 CGFloat SLTriggerZoneWidth(void) {
-    return 64.0;
+    CGFloat R = SLTriggerArcRadius();
+    CGFloat L = SLTriggerArcLength();
+    return R + (L > 90.0 ? R * (L - 90.0) * M_PI / 180.0 : 0.0);
 }
 
 CGFloat SLTriggerZoneHeight(void) {
-    return 80.0;
+    return SLTriggerZoneWidth();
+}
+
+BOOL SLPointInTriggerArc(CGPoint p, CGSize size, BOOL *outLeft, CGPoint *outCenter, CGFloat *outAngle) {
+    CGFloat R = SLTriggerArcRadius();
+    CGFloat W = SLTriggerArcWidth();
+    CGFloat L = SLTriggerArcLength();
+    BOOL left = (p.x <= size.width / 2.0);
+    CGPoint c = CGPointMake(left ? R : (size.width - R), size.height - R);
+    CGFloat dx = p.x - c.x;
+    CGFloat dy = c.y - p.y;   // 向上为正
+    CGFloat adx = fabs(dx);
+    BOOL hit = NO;
+    CGFloat ang = 0.0;
+
+    if (dy <= 0.0 && ((left && dx <= 0.0) || (!left && dx >= 0.0))) {
+        // 圆角象限：距圆心落在 [R-W, R] 的窄环内
+        CGFloat dist = hypot(dx, dy);
+        ang = atan2(adx, -dy) * 180.0 / M_PI;
+        hit = (dist >= R - W && dist <= R && ang <= MIN(90.0, L));
+    } else if (dy <= 0.0 && L > 90.0) {
+        // 沿底边延伸段
+        CGFloat ext = R * (L - 90.0) * M_PI / 180.0;
+        BOOL inward = left ? (dx > 0.0) : (dx < 0.0);
+        hit = (inward && adx <= ext && -dy >= R - W && -dy <= R);
+        ang = 90.0 + atan2(adx, R) * 180.0 / M_PI;
+    } else if (dy > 0.0 && L > 90.0) {
+        // 沿侧边延伸段
+        CGFloat ext = R * (L - 90.0) * M_PI / 180.0;
+        BOOL side = left ? (dx < 0.0) : (dx > 0.0);
+        hit = (side && dy <= ext && adx >= R - W && adx <= R);
+        ang = 90.0 + atan2(dy, R) * 180.0 / M_PI;
+    }
+    if (outLeft) *outLeft = left;
+    if (outCenter) *outCenter = c;
+    if (outAngle) *outAngle = ang;
+    return hit;
 }
 
 // v0.1.35（D4 双窗口）：托管集合从「单个 bundleID」升级为小列表，两个窗口各记一条，

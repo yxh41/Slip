@@ -117,7 +117,86 @@ static NSDictionary<NSString *, NSString *> *SLNameMapFromApps(NSArray<NSDiction
 
 @end
 
-#pragma mark - 收藏管理
+#pragma mark - 收藏管理（v0.1.83：扇形菜单取代长按选择器后，可在此添加收藏）
+
+@interface SLFavAddController : UITableViewController <UISearchBarDelegate>
+@property (nonatomic, strong) NSArray<NSDictionary *> *allApps;
+@property (nonatomic, strong) NSArray<NSDictionary *> *shownApps;
+@property (nonatomic, strong) NSSet<NSString *> *favorites;
+@property (nonatomic, strong) UISearchBar *searchBar;
+@end
+
+@implementation SLFavAddController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"添加收藏";
+    self.tableView.rowHeight = 52.0;
+    self.searchBar = [[UISearchBar alloc] initWithFrame:CGRectMake(0, 0, 0, 44.0)];
+    self.searchBar.placeholder = @"搜索应用（前 6 个收藏进入扇形菜单）";
+    self.searchBar.autocorrectionType = UITextAutocorrectionTypeNo;
+    self.searchBar.delegate = self;
+    self.tableView.tableHeaderView = self.searchBar;
+    self.allApps = SLInstalledApps();
+    [self filterApps];
+}
+
+- (void)filterApps {
+    NSString *q = [self.searchBar.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].lowercaseString;
+    self.favorites = [NSSet setWithArray:SLFavorites()];
+    if (q.length == 0) {
+        self.shownApps = self.allApps;
+    } else {
+        NSMutableArray *hit = [NSMutableArray array];
+        for (NSDictionary *app in self.allApps) {
+            if ([app[@"name"] localizedCaseInsensitiveContainsString:q] ||
+                [app[@"bid"] localizedCaseInsensitiveContainsString:q]) [hit addObject:app];
+        }
+        self.shownApps = hit;
+    }
+    [self.tableView reloadData];
+}
+
+- (void)searchBar:(UISearchBar *)searchBar textDidChange:(NSString *)searchText {
+    [self filterApps];
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return (NSInteger)self.shownApps.count;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    static NSString *cellId = @"SLFavAddCell";
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cellId];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cellId];
+        UIButton *star = [UIButton buttonWithType:UIButtonTypeCustom];
+        star.frame = CGRectMake(0, 0, 44.0, 44.0);
+        star.titleLabel.font = [UIFont systemFontOfSize:20.0];
+        [star addTarget:self action:@selector(toggleStar:) forControlEvents:UIControlEventTouchUpInside];
+        cell.accessoryView = star;
+    }
+    NSDictionary *app = self.shownApps[indexPath.row];
+    cell.textLabel.text = app[@"name"] ?: app[@"bid"];
+    cell.detailTextLabel.text = app[@"bid"];
+    cell.detailTextLabel.font = [UIFont systemFontOfSize:11.0];
+    cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+    BOOL fav = [self.favorites containsObject:app[@"bid"]];
+    UIButton *star = (UIButton *)cell.accessoryView;
+    star.tag = indexPath.row;
+    [star setTitle:(fav ? @"★" : @"☆") forState:UIControlStateNormal];
+    [star setTitleColor:(fav ? [UIColor systemBlueColor] : [UIColor tertiaryLabelColor]) forState:UIControlStateNormal];
+    return cell;
+}
+
+- (void)toggleStar:(UIButton *)sender {
+    if (sender.tag < 0 || sender.tag >= (NSInteger)self.shownApps.count) return;
+    NSString *bid = self.shownApps[sender.tag][@"bid"];
+    SLToggleFavorite(bid);
+    [self filterApps];
+}
+
+@end
 
 @interface SLFavController : UITableViewController
 @property (nonatomic, strong) NSArray<NSString *> *favorites;
@@ -130,6 +209,14 @@ static NSDictionary<NSString *, NSString *> *SLNameMapFromApps(NSArray<NSDiction
     [super viewDidLoad];
     self.title = @"收藏管理";
     self.tableView.rowHeight = 56.0;
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
+        initWithBarButtonSystemItem:UIBarButtonSystemItemAdd
+                             target:self action:@selector(addFavorite)];
+}
+
+- (void)addFavorite {
+    SLFavAddController *vc = [[SLFavAddController alloc] initWithStyle:UITableViewStylePlain];
+    [self.navigationController pushViewController:vc animated:YES];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -143,7 +230,7 @@ static NSDictionary<NSString *, NSString *> *SLNameMapFromApps(NSArray<NSDiction
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    return self.favorites.count == 0 ? @"暂无收藏：在应用选择器的应用行右侧点 ☆ 即可收藏" : nil;
+    return self.favorites.count == 0 ? @"暂无收藏：点右上角 + 添加；前 6 个收藏会进入角落扇形菜单" : nil;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -245,7 +332,7 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == SLSettingsSectionTarget) {
-        return @"下角上滑打开此目标；在应用选择器里选别的会临时替换默认目标。";
+        return @"左右下角沿屏幕圆角划弧 ⇒ 扇形菜单选应用；此目标用于外部通知直接打开。";
     }
     if (section == SLSettingsSectionOpenMode) {
         return @"默认形态为居中浮卡时，首帧就绪 0.45s 后自动吸右下角（自动吸附关闭则停留浮卡）。";
@@ -254,7 +341,7 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
         return @"卡片圆角 0°~60°（默认 24°，最大 60°），改动立即作用到已打开的小窗；卡片大小也可拖右下角圆弧等比缩放（60%~135%），松手记住。";
     }
     if (section == SLSettingsSectionGestures) {
-        return @"改动立即生效；「把手上/下滑快滑」控制把手上滑关闭/下滑全屏；「角落长按打开设置」关闭后角落长按不再唤出选择器（可改用快捷面板的「Slip 设置」按钮）。";
+        return @"左右下角沿屏幕圆角起手即展开扇形菜单（Flyme 式），滑选应用松手以小窗打开；「亮弧提示」默认开；设置入口在快捷面板的「Slip 设置」按钮。";
     }
     return nil;
 }
@@ -264,7 +351,7 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
         case SLSettingsSectionTarget: return 1;
         case SLSettingsSectionOpenMode: return 1;
         case SLSettingsSectionScale: return 3;
-        case SLSettingsSectionGestures: return 4;
+        case SLSettingsSectionGestures: return 5;
         case SLSettingsSectionFavorites: return 1;
         case SLSettingsSectionReset: return 1;
         default: return 0;
@@ -311,8 +398,9 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
             [sw addTarget:self action:@selector(switchChanged:) forControlEvents:UIControlEventValueChanged];
             cell.accessoryView = sw;
         }
-        NSArray<NSString *> *titles = @[ @"自动吸附", @"把手上/下滑快滑", @"点按把手切形态", @"角落长按打开设置" ];
-        NSArray<NSString *> *keys = @[ @"autoDock", @"stowSwipe", @"tapToggle", @"cornerLongPress" ];
+        NSArray<NSString *> *titles = @[ @"自动吸附", @"把手上/下滑快滑", @"点按把手切形态",
+                                         @"角落弧手势扇形菜单", @"弧手势亮弧提示" ];
+        NSArray<NSString *> *keys = @[ @"autoDock", @"stowSwipe", @"tapToggle", @"arcGesture", @"arcHint" ];
         NSInteger row = indexPath.row;
         cell.textLabel.text = (row < (NSInteger)titles.count) ? titles[row] : @"";
         UISwitch *sw = (UISwitch *)cell.accessoryView;
@@ -379,7 +467,7 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
 }
 
 - (void)switchChanged:(UISwitch *)sw {
-    NSArray<NSString *> *keys = @[ @"autoDock", @"stowSwipe", @"tapToggle", @"cornerLongPress" ];
+    NSArray<NSString *> *keys = @[ @"autoDock", @"stowSwipe", @"tapToggle", @"arcGesture", @"arcHint" ];
     NSInteger row = sw.tag - 200;
     if (row < 0 || row >= (NSInteger)keys.count) return;
     SLSetSettingBool(keys[row], sw.isOn);
@@ -572,11 +660,12 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
     UIWindow *prev = _window.isKeyWindow ? nil : (scene.keyWindow ?: [UIApplication sharedApplication].keyWindow);
     _previousKeyWindow = (prev && prev != _window) ? prev : nil;
     [_window makeKeyAndVisible];
-    SLLog(@"[settings] 显示 目标=%@ openMode=%@ scale=%.0f%% corner=%d autoDock=%d stow=%d tap=%d cornerLongPress=%d radius=%.0f° 收藏=%lu",
+    SLLog(@"[settings] 显示 目标=%@ openMode=%@ scale=%.0f%% corner=%d autoDock=%d stow=%d tap=%d arcGesture=%d arcHint=%d radius=%.0f° 收藏=%lu",
           SLTargetBundleId(), SLSettingString(@"openMode", @"float"), SLCardScale() * 100.0,
           SLSettingBool(@"cornerResize", YES), SLSettingBool(@"autoDock", YES),
           SLSettingBool(@"stowSwipe", YES), SLSettingBool(@"tapToggle", YES),
-          SLSettingBool(@"cornerLongPress", YES), SLCardCornerRadius(), (unsigned long)SLFavorites().count);
+          SLSettingBool(@"arcGesture", YES), SLSettingBool(@"arcHint", YES),
+          SLCardCornerRadius(), (unsigned long)SLFavorites().count);
 }
 
 - (void)hide {
