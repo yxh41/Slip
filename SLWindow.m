@@ -759,8 +759,7 @@ static void SLEnsureTopRightHintWindow(void) {
     sSLTopRightHintView = hint;
 }
 
-/// v0.1.80：细沙尘粒子场——单次 CADisplayLink 绘制 1400 枚 0.7~2.1pt 细粒，
-/// 带初速抛散 + 湍流 + 轻微重力 + 逐粒错峰淡出，对齐参考视频的「整卡化为细沙飘散」质感。
+/// v0.1.81：细腻沙尘粒子场——2800 枚羽状簇分布的软点纹理细粒，双频湍流慢速上浮飘散。
 typedef struct {
     CGFloat x, y;
     CGFloat vx, vy;
@@ -771,10 +770,33 @@ typedef struct {
     CGFloat turbFreq;
     CGFloat phase;
     CGFloat alpha;
-    CGFloat r, g, b;
+    int tint;
 } SLDustParticle;
 
-@interface SLDustField : UIView
+static CGImageRef SLDustMakeSoftDot(CGFloat r, CGFloat g, CGFloat b) {
+    const int dim = 12;
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(NULL, dim, dim, 8, dim * 4, cs,
+                                             kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    if (!ctx) { CGColorSpaceRelease(cs); return NULL; }
+    CGFloat comps[8] = { r, g, b, 0.95, r, g, b, 0.0 };
+    CGFloat locs[2] = { 0.0, 1.0 };
+    CGGradientRef grad = CGGradientCreateWithColorComponents(cs, comps, locs, 2);
+    if (grad) {
+        CGContextDrawRadialGradient(ctx, grad, CGPointMake(dim / 2.0, dim / 2.0), 0.0,
+                                    CGPointMake(dim / 2.0, dim / 2.0), dim / 2.0, 0);
+        CGGradientRelease(grad);
+    }
+    CGImageRef img = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    CGColorSpaceRelease(cs);
+    return img;
+}
+
+@interface SLDustField : UIView {
+@public
+    CGImageRef dots[4];
+}
 @property (nonatomic, assign) NSInteger count;
 @property (nonatomic, assign) SLDustParticle *particles;
 @property (nonatomic, strong) CADisplayLink *link;
@@ -788,6 +810,7 @@ typedef struct {
 - (void)dealloc {
     [_link invalidate];
     if (_particles) free(_particles);
+    for (int i = 0; i < 4; i++) if (_dots[i]) CGImageRelease(_dots[i]);
 }
 - (void)start {
     _beganAt = CFAbsoluteTimeGetCurrent();
@@ -796,11 +819,12 @@ typedef struct {
 }
 - (void)slTick {
     CFAbsoluteTime t = CFAbsoluteTimeGetCurrent() - _beganAt;
-    if (t >= _total) {
+    if (t >= _total || !self.window) {
         [_link invalidate];
         _link = nil;
         void (^cb)(BOOL) = _finish;
         _finish = nil;
+        [self removeFromSuperview];
         if (cb) cb(YES);
         return;
     }
@@ -811,21 +835,30 @@ typedef struct {
     CFAbsoluteTime t = CFAbsoluteTimeGetCurrent() - _beganAt;
     CGContextRef ctx = UIGraphicsGetCurrentContext();
     if (!ctx) return;
-    CGContextSetAllowsAntialiasing(ctx, YES);
     for (NSInteger i = 0; i < _count; i++) {
         const SLDustParticle *p = &_particles[i];
         CGFloat lt = t - p->delay;
         if (lt < 0.0 || lt > p->life) continue;
         CGFloat u = lt / p->life;
-        CGFloat x = p->x + p->vx * lt + sinf((float)(lt * p->turbFreq + p->phase)) * p->turbAmp * u;
-        CGFloat y = p->y + p->vy * lt + 24.0 * lt * lt
-                  + cosf((float)(lt * p->turbFreq * 0.8 + p->phase)) * p->turbAmp * 0.6 * u;
-        CGFloat a = p->alpha * powf((float)(1.0 - u), 1.35f) * MIN(1.0, lt / 0.04);
-        if (a <= 0.005) continue;
-        CGFloat sz = p->size * (1.0 - 0.25 * u);
-        CGContextSetRGBFillColor(ctx, p->r, p->g, p->b, a);
-        CGContextFillEllipseInRect(ctx, CGRectMake(x - sz / 2.0, y - sz / 2.0, sz, sz));
+        CGFloat w = lt * p->turbFreq + p->phase;
+        CGFloat x = p->x + p->vx * lt
+                  + sinf((float)w) * p->turbAmp * u
+                  + cosf((float)(w * 2.1 + p->phase)) * p->turbAmp * 0.35 * u;
+        CGFloat y = p->y + p->vy * lt + 14.0 * lt * lt
+                  + cosf((float)(w * 0.85)) * p->turbAmp * 0.75 * u;
+        CGFloat a = p->alpha * powf((float)(1.0 - u), 1.55f) * MIN(1.0, lt / 0.08);
+        if (a <= 0.004) continue;
+        CGImageRef dot = _dots[p->tint];
+        CGFloat sz = p->size * (1.0 - 0.20 * u);
+        if (dot) {
+            CGContextSetAlpha(ctx, a);
+            CGContextDrawImage(ctx, CGRectMake(x - sz / 2.0, y - sz / 2.0, sz, sz), dot);
+        } else {
+            CGContextSetRGBFillColor(ctx, 0.93, 0.97, 1.0, a);
+            CGContextFillEllipseInRect(ctx, CGRectMake(x - sz / 2.0, y - sz / 2.0, sz, sz));
+        }
     }
+    CGContextSetAlpha(ctx, 1.0);
 }
 @end
 
@@ -2539,7 +2572,7 @@ static NSTimer *sSLDedupeTimer = nil;
     return wrapper;
 }
 
-/// v0.1.80：从卡片内容采样颜色（48x96 位图），生成 1400 枚细沙尘粒，从下往上错峰解体、向外上抛散并淡出。
+/// v0.1.81：从卡片内容采样 4 档银白/青灰软点纹理，生成 2800 枚羽状簇细沙尘粒，慢速上浮湍流飘散。
 - (void)sl_dustDissolveTarget:(UIView *)target frame:(CGRect)frame
                        reason:(NSString *)reason finish:(void (^)(BOOL finished))finish {
     UIView *root = self.rootViewController.view;
@@ -2549,7 +2582,7 @@ static NSTimer *sSLDedupeTimer = nil;
     [root addSubview:field];
 
     const int cols = 48, rows = 96;
-    const NSInteger count = 1400;
+    const NSInteger count = 2800;
     CGContextRef sample = NULL;
     BOOL sampled = NO;
     @try {
@@ -2577,44 +2610,79 @@ static NSTimer *sSLDedupeTimer = nil;
         sampled = NO;
     }
 
+    // 采样卡片内容 4 档代表色，预渲染成中心亮、边缘羽化的软点纹理
+    CGFloat avg[3] = {0, 0, 0};
+    if (sample) {
+        const unsigned char *data = CGBitmapContextGetData(sample);
+        long bytesPerRow = CGBitmapContextGetBytesPerRow(sample);
+        for (int sy = 0; sy < rows; sy += 2) {
+            for (int sx = 0; sx < cols; sx += 2) {
+                long off = (long)sy * bytesPerRow + (long)sx * 4;
+                avg[0] += data[off] / 255.0;
+                avg[1] += data[off + 1] / 255.0;
+                avg[2] += data[off + 2] / 255.0;
+            }
+        }
+        CGFloat n = (CGFloat)(((rows + 1) / 2) * ((cols + 1) / 2));
+        avg[0] /= n; avg[1] /= n; avg[2] /= n;
+    }
+    field->dots[0] = SLDustMakeSoftDot(0.98, 0.99, 1.00);
+    field->dots[1] = SLDustMakeSoftDot(MIN(1.0, avg[0] * 0.55 + 0.44),
+                                       MIN(1.0, avg[1] * 0.55 + 0.46),
+                                       MIN(1.0, avg[2] * 0.55 + 0.49));
+    field->dots[2] = SLDustMakeSoftDot(MIN(1.0, avg[0] * 0.75 + 0.28),
+                                       MIN(1.0, avg[1] * 0.75 + 0.30),
+                                       MIN(1.0, avg[2] * 0.75 + 0.34));
+    field->dots[3] = SLDustMakeSoftDot(0.80, 0.89, 0.96);
+
+    // 羽状簇中心：72% 粒子聚成 6 团云絮，28% 均匀铺满，避免规则点阵感
+    const int plumeCount = 6;
+    CGPoint plumes[plumeCount];
+    for (int k = 0; k < plumeCount; k++) {
+        plumes[k] = CGPointMake(frame.origin.x + (CGFloat)arc4random_uniform(10000) / 10000.0 * frame.size.width,
+                                frame.origin.y + (CGFloat)arc4random_uniform(10000) / 10000.0 * frame.size.height);
+    }
     SLDustParticle *ps = (SLDustParticle *)calloc((size_t)count, sizeof(SLDustParticle));
     CGFloat cx = CGRectGetMidX(frame), cy = CGRectGetMidY(frame);
     CGFloat hw = MAX(1.0, frame.size.width / 2.0), hh = MAX(1.0, frame.size.height / 2.0);
     for (NSInteger i = 0; i < count; i++) {
         SLDustParticle *p = &ps[i];
-        p->x = frame.origin.x + (CGFloat)arc4random_uniform(10000) / 10000.0 * frame.size.width;
-        p->y = frame.origin.y + (CGFloat)arc4random_uniform(10000) / 10000.0 * frame.size.height;
-        CGFloat nx = (p->x - cx) / hw, ny = (p->y - cy) / hh;
-        p->vx = nx * 42.0 + ((CGFloat)arc4random_uniform(1000) / 1000.0 - 0.5) * 76.0;
-        p->vy = -(32.0 + (CGFloat)arc4random_uniform(95)) + ny * 22.0;
-        p->size = 0.7 + (CGFloat)arc4random_uniform(15) / 10.0;   // 0.7~2.2pt 细粒
-        p->delay = (1.0 - (p->y - frame.origin.y) / MAX(1.0, frame.size.height)) * 0.12
-                 + (CGFloat)arc4random_uniform(80) / 1000.0;
-        p->life = 0.52 + (CGFloat)arc4random_uniform(60) / 100.0;
-        p->turbAmp = 6.0 + (CGFloat)arc4random_uniform(18);
-        p->turbFreq = 3.5 + (CGFloat)arc4random_uniform(65) / 10.0;
-        p->phase = (CGFloat)arc4random_uniform(1000) / 1000.0 * 6.28318;
-        p->alpha = 0.62 + (CGFloat)arc4random_uniform(36) / 100.0;
-        p->r = 0.88; p->g = 0.93; p->b = 0.96;
-        if (sample) {
-            int sx = MIN(cols - 1, MAX(0, (int)((p->x - frame.origin.x) / MAX(1.0, frame.size.width) * cols)));
-            int sy = MIN(rows - 1, MAX(0, (int)((p->y - frame.origin.y) / MAX(1.0, frame.size.height) * rows)));
-            long off = (long)(rows - 1 - sy) * CGBitmapContextGetBytesPerRow(sample) + (long)sx * 4;
-            const unsigned char *data = CGBitmapContextGetData(sample);
-            // 银白/青灰提亮，贴近参考视频的细沙质感
-            p->r = MIN(1.0, data[off] / 255.0 * 0.62 + 0.36);
-            p->g = MIN(1.0, data[off + 1] / 255.0 * 0.62 + 0.38);
-            p->b = MIN(1.0, data[off + 2] / 255.0 * 0.62 + 0.41);
+        if (arc4random_uniform(100) < 72) {
+            CGPoint c = plumes[arc4random_uniform(plumeCount)];
+            CGFloat sx = ((CGFloat)arc4random_uniform(1000) / 1000.0
+                        + (CGFloat)arc4random_uniform(1000) / 1000.0
+                        + (CGFloat)arc4random_uniform(1000) / 1000.0 - 1.5) * frame.size.width * 0.22;
+            CGFloat sy = ((CGFloat)arc4random_uniform(1000) / 1000.0
+                        + (CGFloat)arc4random_uniform(1000) / 1000.0
+                        + (CGFloat)arc4random_uniform(1000) / 1000.0 - 1.5) * frame.size.height * 0.18;
+            p->x = MIN(MAX(c.x + sx, frame.origin.x), CGRectGetMaxX(frame));
+            p->y = MIN(MAX(c.y + sy, frame.origin.y), CGRectGetMaxY(frame));
+        } else {
+            p->x = frame.origin.x + (CGFloat)arc4random_uniform(10000) / 10000.0 * frame.size.width;
+            p->y = frame.origin.y + (CGFloat)arc4random_uniform(10000) / 10000.0 * frame.size.height;
         }
-        if (arc4random_uniform(6) == 0) { p->r = 0.98; p->g = 0.99; p->b = 1.0; p->alpha = 0.96; }
+        CGFloat nx = (p->x - cx) / hw, ny = (p->y - cy) / hh;
+        p->vx = nx * 20.0 + ((CGFloat)arc4random_uniform(1000) / 1000.0 - 0.5) * 34.0;
+        p->vy = -(20.0 + (CGFloat)arc4random_uniform(60)) + ny * 12.0;
+        p->size = 1.3 + (CGFloat)arc4random_uniform(22) / 10.0;  // 羽化软点 1.3~3.5pt，实芯约 0.5~1.5pt
+        p->delay = (1.0 - (p->y - frame.origin.y) / MAX(1.0, frame.size.height)) * 0.20
+                 + (CGFloat)arc4random_uniform(140) / 1000.0;
+        p->life = 0.85 + (CGFloat)arc4random_uniform(105) / 100.0;
+        p->turbAmp = 8.0 + (CGFloat)arc4random_uniform(22);
+        p->turbFreq = 2.2 + (CGFloat)arc4random_uniform(40) / 10.0;
+        p->phase = (CGFloat)arc4random_uniform(1000) / 1000.0 * 6.28318;
+        p->alpha = 0.30 + (CGFloat)arc4random_uniform(55) / 100.0;
+        p->tint = (int)arc4random_uniform(4);
+        if (arc4random_uniform(10) == 0) { p->tint = 0; p->alpha = 0.90; }
+        (void)sample;
     }
     if (sample) CGContextRelease(sample);
     field.particles = ps;
     field.count = count;
-    field.total = 1.28;
+    field.total = 2.30;
 
     if (target) {
-        [UIView animateWithDuration:0.14
+        [UIView animateWithDuration:0.20
                               delay:0
                             options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut
                          animations:^{
@@ -2774,7 +2842,7 @@ static NSTimer *sSLDedupeTimer = nil;
     if (complete && !up) {
         SLLog(@"[window] 把手跟手下滑 ⇒ 松手展开全屏 %@ 进度=%.0f%% 槽=%ld",
               _bundleId ?: @"nil", p * 100.0, (long)_slot);
-        [self closeHandingBack:YES keepApplicationForeground:YES style:SLCloseStyleExpand];
+        [self closeHandingBack:YES keepApplicationForeground:NO style:SLCloseStyleExpand];
         return;
     }
     [self sl_bounceBackSwipeMorphWithReason:(cancelled ? @"手势取消" : @"未达快滑阈值") progress:p];
@@ -3297,7 +3365,7 @@ static NSTimer *sSLDedupeTimer = nil;
         if (downShape && t.y > 48 && (v.y > SLSwipeMorphDownMinVelocity || t.y > 96.0)) {
             SLLog(@"[window] 把手快速下滑 ⇒ 展开全屏动画 %@ 槽=%ld（卡片等比放大至全屏+圆角归零 0.38s spring）",
                   _bundleId ?: @"nil", (long)_slot);
-            [self closeHandingBack:YES keepApplicationForeground:YES style:SLCloseStyleExpand];
+            [self closeHandingBack:YES keepApplicationForeground:NO style:SLCloseStyleExpand];
             return;
         }
     }
