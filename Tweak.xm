@@ -156,16 +156,20 @@ static void SLSlEndDockTapSuppression(void);
     CGPoint p = [touch locationInView:nil];
     BOOL dock = [SLWindow hasDockedTapAtPoint:p];
     BOOL ctrl = [SLWindow hasSlipControlAtPoint:p];
+    // v0.1.88：底角手势触发区也认领这根手指（抢流）。悬挂卡命中时让位给吞串路径，
+    // 否则 docked 卡落在底角时 cancelsTouchesInView 会被算成 NO，点按会漏进卡内 App。
+    BOOL radial = !dock && [SLWindow hasRadialCornerAtPoint:p];
     g.cancelsTouchesInView = dock && !ctrl;
-    return dock || ctrl;
+    return dock || ctrl || radial;
 }
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
     if (g != sSlDockSystemGesture) return NO;
     CGPoint p = [g locationInView:nil];
     BOOL dock = [SLWindow hasDockedTapAtPoint:p];
     BOOL ctrl = [SLWindow hasSlipControlAtPoint:p];
+    BOOL radial = !dock && [SLWindow hasRadialCornerAtPoint:p];
     g.cancelsTouchesInView = dock && !ctrl;
-    return dock || ctrl;
+    return dock || ctrl || radial;
 }
 - (void)handleDockGesture:(UILongPressGestureRecognizer *)g {
     if (g != sSlDockSystemGesture) return;
@@ -187,17 +191,15 @@ static void SLSlEndDockTapSuppression(void);
             }
             return;
         }
-        if ([SLWindow hasSlipControlAtPoint:p]) {
-            // v0.1.88：底角手势触发区（等价 Free 抢流）—— 单独计数、单独打日志，便于真机确认是否命中
-            if (SLRadialEnabled() && SLRadialHitCorner(p, [UIScreen mainScreen].bounds.size, NULL)) {
-                if (sSlRadialPilferLogCount < 8) {
-                    sSlRadialPilferLogCount++;
-                    SLLog(@"[arc] 系统手势保护底角 于=(%.0f,%.0f)（压住主屏上滑，交给角手势）", p.x, p.y);
-                }
-            } else if (sSlDockControlLogCount < 8) {
-                sSlDockControlLogCount++;
-                SLLog(@"[window] 系统手势保护浮卡控制区 于=(%.0f,%.0f)", p.x, p.y);
+        // v0.1.88：底角手势触发区（等价 Free 抢流）—— 单独计数、单独打日志，便于真机确认是否命中
+        if ([SLWindow hasRadialCornerAtPoint:p]) {
+            if (sSlRadialPilferLogCount < 8) {
+                sSlRadialPilferLogCount++;
+                SLLog(@"[arc] 系统手势保护底角 于=(%.0f,%.0f)（压住主屏上滑，交给角手势）", p.x, p.y);
             }
+        } else if ([SLWindow hasSlipControlAtPoint:p] && sSlDockControlLogCount < 8) {
+            sSlDockControlLogCount++;
+            SLLog(@"[window] 系统手势保护浮卡控制区 于=(%.0f,%.0f)", p.x, p.y);
         }
         return;
     }
