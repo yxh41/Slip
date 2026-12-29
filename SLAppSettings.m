@@ -3,6 +3,7 @@
 #import "SLWindow.h"
 #import "SLRadial.h"
 #import "SLRadialSettings.h"
+#import "SLRadialCornerOverlay.h"
 
 #pragma mark - 公共
 
@@ -676,6 +677,8 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
 }
 
 - (void)hide {
+    // v0.1.90：关设置窗时把「真实角落范围叠加层」一并撤掉（免得残留在屏幕上）
+    [[SLRadialCornerOverlay shared] hide];
     if (!_window) return;
     _window.hidden = YES;
     UIWindow *prev = _previousKeyWindow;

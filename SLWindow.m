@@ -101,7 +101,9 @@ static const CGFloat SLCornerGripThick = 5.0;    // 弧线线粗（更粗更 Q�
 static const CGFloat SLCornerGripHitIn = 12.0;   // 命中区向卡片内延伸 12pt
 static const CGFloat SLCornerGripHitOut = 28.0;  // 命中区向卡片外延伸 28pt ⇒ 命中 40x40
 static const CGFloat SLCornerGripEdgeDist = 20.0; // v0.1.70：44→20，贴得更近才隐藏（近侧隐藏/近底两弧隐藏）
-static const NSTimeInterval SLCornerGripIdleHide = 3.0; // v0.1.70：浮卡静置 3s 无触摸 ⇒ 两枚圆弧自动隐藏，触摸再出现
+// v0.1.90：圆弧改成「碰到才显示」——平时不显示，手指按到圆弧命中区才亮出来；
+// 松手后这么久淡出收回（v0.1.70 的「静置 3s 自动隐藏 + 任意触摸唤醒」已撤）
+static const NSTimeInterval SLCornerGripIdleHide = 0.6;
 // v0.1.39：挂靠顶部两角的纵向起点（状态栏/刘海下方）+ 贴底时两枚圆弧都隐藏
 static const CGFloat SLDockTopInset = 52.0;
 // v0.1.40：挂靠（悬挂）更小的固定尺寸比例：156 × 0.46 ≈ 72 宽、72 × 844/390 ≈ 156 高（只作缩略图，不操作内容）
@@ -136,7 +138,9 @@ static NSInteger sSLActiveSlot = -1;
 - (void)closeKeepingApplicationForeground;
 - (void)closeHandingBack:(BOOL)handBack keepApplicationForeground:(BOOL)keep;
 - (void)closeHandingBack:(BOOL)handBack keepApplicationForeground:(BOOL)keep style:(SLCloseStyle)style;
-- (void)sl_noteGripsActivity;
+- (void)sl_revealGripsAtPoint:(CGPoint)p;
+- (void)sl_hideGripsForMove;
+- (void)sl_noteGripsRelease;
 - (void)sl_armGripsIdleTimer;
 - (void)sl_gripsIdleTick;
 - (void)sl_fadeOutGrips;
@@ -940,10 +944,11 @@ static CGImageRef SLDustMakeSoftDot(CGFloat r, CGFloat g, CGFloat b) {
     // v0.1.70：同 App 全屏去重监控（先观察到前台不是目标 App，之后目标 App 再成为前台 ⇒ 关小窗保留全屏）
     BOOL _dedupeArmed;
     BOOL _dedupeArmLogged;   // v0.1.71：就绪日志只打一次（目标离开系统全屏布局）
-    // v0.1.70：圆弧手柄静置 3s 自动隐藏 / 触摸唤醒
+    // v0.1.70：圆弧手柄隐藏状态；v0.1.90 起语义改成「没碰到圆弧就隐藏」（默认 YES）
     BOOL _gripsIdleHidden;
     BOOL _gripsIdleTimerArmed;
     NSTimeInterval _gripsLastActivity;
+    BOOL _gripsTouching;        // v0.1.90：手指正按在圆弧命中区里（松手后 0.6s 淡出）
     CGFloat _gripScaleLogged;   // v0.1.72：上次打印的圆弧缩放比例（变化 ≥4% 才打日志）
     CGFloat _gripRadiusLogged;  // v0.1.75：上次打印的卡片圆角（变化时同步日志）
     // v0.1.73：把手竖向快滑跟手变形（1=上滑收拢关闭 / 2=下滑展开全屏）与展开黑垫
@@ -1532,9 +1537,19 @@ static NSTimer *sSLDedupeTimer = nil;
                       SLHandleWidth, SLHandleHeight);
 }
 
-/// v0.1.70：浮卡静置 3s 无触摸 ⇒ 圆弧自动隐藏；再次触摸浮卡/把手/圆弧立即重新出现并重新计时。
-- (void)sl_noteGripsActivity {
+/// v0.1.90：圆弧「碰到才显示」——手指按下必须落在圆弧命中框里（左右两侧按贴边规则）才亮出来。
+/// 平时（开窗、静置、点卡片内容、拖把手移动）都不显示，只有真的要拉大小才出现。
+- (void)sl_revealGripsAtPoint:(CGPoint)p {
     if (!_open || _closing || ![self cornerGripsVisible]) return;
+    // 用横条把手拖动/移动卡片时一律不显示圆弧
+    if (_topPan.state == UIGestureRecognizerStateBegan || _topPan.state == UIGestureRecognizerStateChanged) return;
+    CGRect cf = [self visualCardFrame];
+    BOOL inR = [self cornerGripRightVisibleForCardFrame:cf] &&
+               CGRectContainsPoint([self cornerHitFrameForCardFrame:cf right:YES], p);
+    BOOL inL = [self cornerGripLeftVisibleForCardFrame:cf] &&
+               CGRectContainsPoint([self cornerHitFrameForCardFrame:cf right:NO], p);
+    if (!inR && !inL) return;
+    _gripsTouching = YES;
     _gripsLastActivity = [NSDate timeIntervalSinceReferenceDate];
     if (_gripsIdleHidden) {
         _gripsIdleHidden = NO;
@@ -1550,9 +1565,28 @@ static NSTimer *sSLDedupeTimer = nil;
         _cornerGripR.hidden = NO;
         _cornerGripL.hidden = NO;
         [self syncChromeFrame];
-        SLLog(@"[window] 角落手柄 触摸唤醒（重新显示） 槽=%ld", (long)_slot);
+        SLLog(@"[window] 角落手柄 碰到圆弧 ⇒ 显示（侧=%@） 槽=%ld",
+              inR && inL ? @"双" : (inR ? @"右" : @"左"), (long)_slot);
     }
     [self sl_armGripsIdleTimer];
+}
+
+/// v0.1.90：用横条把手拖动/移动卡片时把两枚圆弧收起来（哪怕刚碰过还没淡出）
+- (void)sl_hideGripsForMove {
+    if (!_open || _closing || ![self cornerGripsVisible]) return;
+    _gripsTouching = NO;
+    if (_gripsIdleHidden) return;
+    _gripsIdleHidden = YES;
+    _gripsIdleTimerArmed = NO;
+    [self sl_fadeOutGrips];
+    SLLog(@"[window] 角落手柄 把手移动中 ⇒ 收起不显示 槽=%ld", (long)_slot);
+}
+
+/// v0.1.90：松开圆弧上的手指 ⇒ 0.6s 后淡出（手指还按着时一直显示）
+- (void)sl_noteGripsRelease {
+    _gripsTouching = NO;
+    _gripsLastActivity = [NSDate timeIntervalSinceReferenceDate];
+    if (_open && !_closing && !_gripsIdleHidden) [self sl_armGripsIdleTimer];
 }
 
 - (void)sl_armGripsIdleTimer {
@@ -1579,7 +1613,7 @@ static NSTimer *sSLDedupeTimer = nil;
         });
         return;
     }
-    if (_resizeActive ||
+    if (_gripsTouching || _resizeActive ||
         _topPan.state == UIGestureRecognizerStateBegan || _topPan.state == UIGestureRecognizerStateChanged ||
         _cornerPan.state == UIGestureRecognizerStateBegan || _cornerPan.state == UIGestureRecognizerStateChanged) {
         _gripsLastActivity = [NSDate timeIntervalSinceReferenceDate];
@@ -1590,11 +1624,11 @@ static NSTimer *sSLDedupeTimer = nil;
     if (_gripsIdleHidden) return;
     _gripsIdleHidden = YES;
     [self sl_fadeOutGrips];   // v0.1.71：先淡出+缩小过渡，完成后再 hidden（不再瞬间消失）
-    SLLog(@"[window] 角落手柄 静置 %.0fs 自动淡出隐藏（触摸浮卡再出现） 槽=%ld",
+    SLLog(@"[window] 角落手柄 松手 %.1fs 后淡出隐藏（碰圆弧再出现） 槽=%ld",
           SLCornerGripIdleHide, (long)_slot);
 }
 
-/// v0.1.71：静置隐藏过渡——0.28s 淡出并缩到 0.72，完成后才 hidden；期间触摸会打断并复位（见 sl_noteGripsActivity）。
+/// v0.1.71：隐藏过渡——0.28s 淡出并缩到 0.72，完成后才 hidden；期间碰到圆弧会打断并复位（见 sl_revealGripsAtPoint）。
 - (void)sl_fadeOutGrips {
     if (_cornerGripR.hidden && _cornerGripL.hidden) return;
     _gripsShown = NO;
@@ -1757,7 +1791,8 @@ static NSTimer *sSLDedupeTimer = nil;
     // v0.1.34：角落手柄显隐统一在这里管——挂靠/收纳隐藏，回到浮卡时重新出现并 Q 弹一下
     // v0.1.38：浮卡贴左/右边缘时只显远离边缘那一侧（单侧显隐切换时补一次弹入并打日志）
     BOOL gripsBase = [self cornerGripsVisible];
-    BOOL showGrips = gripsBase && !_gripsIdleHidden;   // v0.1.70：静置 3s 后自动隐藏，触摸再唤醒
+    // v0.1.90：默认不显示两枚圆弧；只有「手指碰到圆弧命中框」才把 _gripsIdleHidden 清掉亮出来
+    BOOL showGrips = gripsBase && !_gripsIdleHidden;
     if (showGrips) {
         if (!_gripsIdleTimerArmed) {
             _gripsLastActivity = [NSDate timeIntervalSinceReferenceDate];
@@ -1808,8 +1843,8 @@ static NSTimer *sSLDedupeTimer = nil;
             SLLog(@"[window] 角落手柄 侧显隐 右=%@ 左=%@（%@）槽=%ld", visR ? @"显" : @"隐", visL ? @"显" : @"隐",
                   [self cornerGripEdgeNoteForCardFrame:cf], (long)_slot);
         }
-    } else if (gripsBase && _gripsIdleHidden) {
-        // v0.1.71：静置淡出动画进行中——保留当前 frame/alpha，交给 sl_fadeOutGrips 的完成回调隐藏
+    } else if (gripsBase && _gripsIdleHidden && !(_cornerGripR.hidden && _cornerGripL.hidden)) {
+        // v0.1.71：淡出动画进行中——保留当前 frame/alpha，交给 sl_fadeOutGrips 的完成回调隐藏
     } else {
         _cornerGripR.alpha = 1.0;
         _cornerGripL.alpha = 1.0;
@@ -1820,7 +1855,8 @@ static NSTimer *sSLDedupeTimer = nil;
         _cornerGripR.hidden = YES;
         _cornerGripL.hidden = YES;
         if (!gripsBase) {
-            _gripsIdleHidden = NO;
+            // v0.1.90：离开浮卡态（挂靠/收纳/关闭）⇒ 复位成「没碰到就不显示」
+            _gripsIdleHidden = YES;
             _gripsIdleTimerArmed = NO;
         }
         if (_gripsShown) {
@@ -1918,12 +1954,13 @@ static NSTimer *sSLDedupeTimer = nil;
         } else if (_dockSwallowTouch) {
             _dockSwallowTouch = nil;
         } else {
-            // v0.1.70：浮卡态任何触摸（卡片/把手/圆弧/托管内容）都算「有触发」⇒ 唤醒圆弧并重置 3s 隐藏计时
+            // v0.1.90：圆弧不再被任意触摸唤醒——只有手指**按下**且落点就在圆弧命中框里才显示；
+            // 松手后再按 0.6s 的淡出计时收起（v0.1.70 的「任意触摸唤醒 + 静置 3s 自动隐藏」已撤）
             for (UITouch *t in event.allTouches) {
-                if (t.phase == UITouchPhaseBegan || t.phase == UITouchPhaseMoved ||
-                    t.phase == UITouchPhaseEnded || t.phase == UITouchPhaseCancelled) {
-                    [self sl_noteGripsActivity];
-                    break;
+                if (t.phase == UITouchPhaseBegan) {
+                    [self sl_revealGripsAtPoint:[t locationInView:self.rootViewController.view]];
+                } else if (t.phase == UITouchPhaseEnded || t.phase == UITouchPhaseCancelled) {
+                    [self sl_noteGripsRelease];
                 }
             }
         }
@@ -2164,8 +2201,9 @@ static NSTimer *sSLDedupeTimer = nil;
     _dockHintShown = NO;
     _card.hidden = NO;
     _chrome.hidden = NO;
-    _cornerGripR.hidden = NO;
-    _cornerGripL.hidden = NO;
+    // v0.1.90：两枚圆弧开窗时默认收起来（碰到圆弧才显示）
+    _cornerGripR.hidden = YES;
+    _cornerGripL.hidden = YES;
     _stowBar.hidden = YES;
     _autoDockPending = (startState == SLWindowStateFloat) && !hintOpen;
     _autoDockSeq++;
@@ -2175,8 +2213,10 @@ static NSTimer *sSLDedupeTimer = nil;
     _resizeActive = NO;
     // v0.1.36（P0-7）：被踢位/复用时重放角落手柄出现弹性
     _gripsShown = NO;
-    _gripsIdleHidden = NO;
+    // v0.1.90：默认「没碰到 ⇒ 不显示」
+    _gripsIdleHidden = YES;
     _gripsIdleTimerArmed = NO;
+    _gripsTouching = NO;
     _gripScaleLogged = 0.0;
     _swipeMorphMode = 0;
     _swipeMorphProgress = 0.0;
@@ -2189,8 +2229,8 @@ static NSTimer *sSLDedupeTimer = nil;
     _cornerGripL.alpha = 1.0;
     _cornerGripR.transform = CGAffineTransformIdentity;
     _cornerGripL.transform = CGAffineTransformIdentity;
-    _cornerGripR.hidden = NO;
-    _cornerGripL.hidden = NO;
+    _cornerGripR.hidden = YES;
+    _cornerGripL.hidden = YES;
     [_cornerGripR resetAnimation];
     [_cornerGripL resetAnimation];
     // v0.1.18：每次开窗重置触摸诊断计数，避免只打一次、后续失灵时无日志可查
@@ -2337,8 +2377,10 @@ static NSTimer *sSLDedupeTimer = nil;
     _expandCloseAt = CFAbsoluteTimeGetCurrent();
     _dedupeArmed = NO;
     _dedupeArmLogged = NO;
-    _gripsIdleHidden = NO;
+    // v0.1.90：关窗后复位成「没碰到圆弧 ⇒ 不显示」
+    _gripsIdleHidden = YES;
     _gripsIdleTimerArmed = NO;
+    _gripsTouching = NO;
     _dockRestoreBlocking = NO;
     // v0.1.45：关窗立刻撤下悬挂交互盾
     _dockShield.hidden = YES;
@@ -2999,8 +3041,9 @@ static NSTimer *sSLDedupeTimer = nil;
     _state = prev;
     _card.hidden = NO;
     _chrome.hidden = NO;
-    _cornerGripR.hidden = NO;
-    _cornerGripL.hidden = NO;
+    // v0.1.90：圆弧仍按「碰到才显示」，从细条恢复不主动亮出来
+    _cornerGripR.hidden = YES;
+    _cornerGripL.hidden = YES;
     _stowBar.hidden = YES;
     CGRect f = (prev == SLWindowStateFloat) ? [self floatFrame] : [self dockFrame:prev];
     [self applyCardVisualFrame:f];
@@ -3296,6 +3339,8 @@ static NSTimer *sSLDedupeTimer = nil;
         if (!stowed) {
             _dragStartCenter = _card.center;
             _dragVisualSize = [self visualCardFrame].size;
+            // v0.1.90：用横条把手拖动/移动卡片时，两枚圆弧不收着碍事 —— 直接收起来
+            [self sl_hideGripsForMove];
             // v0.1.37：抓取把手时轻微放大提亮
             [_chrome setLifted:YES];
             if (_topGestureLogCount < 10) {

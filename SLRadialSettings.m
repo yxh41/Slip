@@ -1,6 +1,7 @@
 #import "SLRadialSettings.h"
 #import "SLRadial.h"
 #import "SLRadialPreview.h"
+#import "SLRadialCornerOverlay.h"
 #import "SLConfig.h"
 #import <UIKit/UIKit.h>
 
@@ -86,6 +87,8 @@
 @property (nonatomic, strong) UIView *headerView;
 /// v0.1.89：任一滑条改动后回调（参数是行号），给表头示意图实时重画用
 @property (nonatomic, copy) void (^onChange)(NSInteger row);
+/// v0.1.90：「识别范围」页在真实屏幕角落上叠一层 1:1 范围显示（进页显示、退页撤掉）
+@property (nonatomic, assign) BOOL showCornerOverlay;
 @end
 
 @implementation SLSliderListController
@@ -96,6 +99,17 @@
     self.tableView.rowHeight = 84.0;
     self.tableView.separatorStyle = UITableViewCellSeparatorStyleNone;
     if (self.headerView) self.tableView.tableHeaderView = self.headerView;
+}
+
+/// v0.1.90：进「识别范围」页 ⇒ 真实屏幕角落叠出 1:1 范围（设置页照常可操作，叠加层不吃触摸）
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    if (self.showCornerOverlay) [[SLRadialCornerOverlay shared] show];
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    if (self.showCornerOverlay) [[SLRadialCornerOverlay shared] hide];
 }
 
 /// v0.1.89：屏幕宽度变化（横竖屏/分屏）时把表头拉回表格宽度
@@ -164,6 +178,8 @@
 /// 「识别范围」页表头点一下弹这个：整屏按 1:1 画触发区四分之一圆 + 命中环带 + 图标落位，
 /// 点任意处关闭。数值实时读设置，所以跟滑条改到的值永远一致。
 @interface SLRadialFullPreviewController : UIViewController
+/// 关闭后回调（v0.1.90：全屏预览盖住时先撤掉真实角落叠加层，关掉再放回来）
+@property (nonatomic, copy) void (^onClosed)(void);
 @end
 
 @implementation SLRadialFullPreviewController
@@ -173,12 +189,18 @@
     self.view.backgroundColor = [UIColor clearColor];
     SLRadialRangePreviewView *pv = [[SLRadialRangePreviewView alloc] initWithFrame:self.view.bounds];
     pv.fullScreen = YES;
+    pv.drawEnabledSides = YES;   // v0.1.90：左右两侧都开了就两角都画（1:1）
     pv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     __weak SLRadialFullPreviewController *weakSelf = self;
     pv.tapHandler = ^{
         [weakSelf dismissViewControllerAnimated:YES completion:nil];
     };
     [self.view addSubview:pv];
+}
+
+- (void)viewDidDisappear:(BOOL)animated {
+    [super viewDidDisappear:animated];
+    if (self.onClosed) self.onClosed();
 }
 
 - (BOOL)prefersStatusBarHidden {
@@ -669,6 +691,7 @@
         vc.rows = @[ trigger, hit ];
         // v0.1.89：表头放实时示意图 —— 蓝＝触发区四分之一圆、橙＝命中环带、圆点＝菜单终态图标落位；
         // 滑条一动就 refresh 重画，点一下弹全屏 1:1 实际尺寸预览。
+        // v0.1.90：进这个页面时把同一套范围**直接画在真实屏幕角落**（1:1、不挡触摸、随滑条实时重画）。
         SLRadialRangePreviewView *pv = [[SLRadialRangePreviewView alloc]
             initWithFrame:CGRectMake(0.0, 0.0, UIScreen.mainScreen.bounds.size.width, 168.0)];
         __weak SLSliderListController *weakVC = vc;
@@ -678,18 +701,28 @@
             if (!svc) return;
             SLLog(@"[settings] 打开识别范围全屏预览 触发=%.0f 命中=%.0f",
                   SLCornerTriggerRange(), SLRadialHitRange());
+            // 全屏预览自己就是 1:1，先把真实角落叠加层收起来，免得两层叠着画
+            [[SLRadialCornerOverlay shared] hide];
             SLRadialFullPreviewController *pc = [[SLRadialFullPreviewController alloc] init];
             pc.modalPresentationStyle = UIModalPresentationOverFullScreen;
             pc.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
+            __weak SLSliderListController *weakPage = svc;
+            pc.onClosed = ^{
+                if (weakPage && weakPage.isViewLoaded && weakPage.navigationController.topViewController == weakPage) {
+                    [[SLRadialCornerOverlay shared] show];
+                }
+            };
             [svc presentViewController:pc animated:YES completion:nil];
         };
         vc.onChange = ^(NSInteger changedRow) {
             (void)changedRow;
-            [weakPV refresh];
+            [weakPV refresh];                              // 表头缩略示意图
+            [[SLRadialCornerOverlay shared] refresh];      // 真实屏幕角落 1:1 叠加层
         };
         vc.headerView = pv;
+        vc.showCornerOverlay = YES;
         [self.navigationController pushViewController:vc animated:YES];
-        SLLog(@"[settings] 识别范围页 表头示意图已挂载（点表头弹全屏 1:1 预览）");
+        SLLog(@"[settings] 识别范围页 表头示意图已挂载（点表头弹全屏 1:1 预览）+ 真实角落叠加层随页显示");
         return;
     }
     if (row == 6) {
