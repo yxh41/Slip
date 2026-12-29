@@ -254,7 +254,7 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
         return @"卡片圆角 0°~60°（默认 24°，最大 60°），改动立即作用到已打开的小窗；卡片大小也可拖右下角圆弧等比缩放（60%~135%），松手记住。";
     }
     if (section == SLSettingsSectionGestures) {
-        return @"改动立即生效；「把手上/下滑快滑」控制把手上滑关闭小窗、下滑交还全屏；双击把手关闭不受影响。";
+        return @"改动立即生效；「把手上/下滑快滑」控制把手上滑关闭/下滑全屏；「角落长按打开设置」关闭后角落长按不再唤出选择器（可改用快捷面板的「Slip 设置」按钮）。";
     }
     return nil;
 }
@@ -264,7 +264,7 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
         case SLSettingsSectionTarget: return 1;
         case SLSettingsSectionOpenMode: return 1;
         case SLSettingsSectionScale: return 3;
-        case SLSettingsSectionGestures: return 3;
+        case SLSettingsSectionGestures: return 4;
         case SLSettingsSectionFavorites: return 1;
         case SLSettingsSectionReset: return 1;
         default: return 0;
@@ -311,8 +311,8 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
             [sw addTarget:self action:@selector(switchChanged:) forControlEvents:UIControlEventValueChanged];
             cell.accessoryView = sw;
         }
-        NSArray<NSString *> *titles = @[ @"自动吸附", @"把手上/下滑快滑", @"点按把手切形态" ];
-        NSArray<NSString *> *keys = @[ @"autoDock", @"stowSwipe", @"tapToggle" ];
+        NSArray<NSString *> *titles = @[ @"自动吸附", @"把手上/下滑快滑", @"点按把手切形态", @"角落长按打开设置" ];
+        NSArray<NSString *> *keys = @[ @"autoDock", @"stowSwipe", @"tapToggle", @"cornerLongPress" ];
         NSInteger row = indexPath.row;
         cell.textLabel.text = (row < (NSInteger)titles.count) ? titles[row] : @"";
         UISwitch *sw = (UISwitch *)cell.accessoryView;
@@ -379,7 +379,7 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
 }
 
 - (void)switchChanged:(UISwitch *)sw {
-    NSArray<NSString *> *keys = @[ @"autoDock", @"stowSwipe", @"tapToggle" ];
+    NSArray<NSString *> *keys = @[ @"autoDock", @"stowSwipe", @"tapToggle", @"cornerLongPress" ];
     NSInteger row = sw.tag - 200;
     if (row < 0 || row >= (NSInteger)keys.count) return;
     SLSetSettingBool(keys[row], sw.isOn);
@@ -572,11 +572,11 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
     UIWindow *prev = _window.isKeyWindow ? nil : (scene.keyWindow ?: [UIApplication sharedApplication].keyWindow);
     _previousKeyWindow = (prev && prev != _window) ? prev : nil;
     [_window makeKeyAndVisible];
-    SLLog(@"[settings] 显示 目标=%@ openMode=%@ scale=%.0f%% corner=%d autoDock=%d stow=%d tap=%d radius=%.0f° 收藏=%lu",
+    SLLog(@"[settings] 显示 目标=%@ openMode=%@ scale=%.0f%% corner=%d autoDock=%d stow=%d tap=%d cornerLongPress=%d radius=%.0f° 收藏=%lu",
           SLTargetBundleId(), SLSettingString(@"openMode", @"float"), SLCardScale() * 100.0,
           SLSettingBool(@"cornerResize", YES), SLSettingBool(@"autoDock", YES),
           SLSettingBool(@"stowSwipe", YES), SLSettingBool(@"tapToggle", YES),
-          SLCardCornerRadius(), (unsigned long)SLFavorites().count);
+          SLSettingBool(@"cornerLongPress", YES), SLCardCornerRadius(), (unsigned long)SLFavorites().count);
 }
 
 - (void)hide {

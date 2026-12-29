@@ -956,6 +956,7 @@ static CGImageRef SLDustMakeSoftDot(CGFloat r, CGFloat g, CGFloat b) {
     CGFloat _swipeMorphBaseRadius;
     UIView *_morphBackdrop;
     BOOL _expandHandoffSent;  // v0.1.80：交还全屏只发一次（定时器与动画 completion 共用守卫）
+    CFAbsoluteTime _expandCloseAt; // v0.1.82：展开起点，确保系统激活动画结束后才撤快照
     // v0.1.73：上滑停驻松手于右上角占位框 ⇒ 开窗时从系统卡片矩形弹簧缩到悬挂位
     CGRect _dockAnimStartRect;
 }
@@ -2318,6 +2319,7 @@ static NSTimer *sSLDedupeTimer = nil;
     if (!_open || _closing) return;
     _closing = YES;
     _expandHandoffSent = NO;
+    _expandCloseAt = CFAbsoluteTimeGetCurrent();
     _dedupeArmed = NO;
     _dedupeArmLogged = NO;
     _gripsIdleHidden = NO;
@@ -2489,11 +2491,11 @@ static NSTimer *sSLDedupeTimer = nil;
             } completion:finish];
             return;
         }
-        // v0.1.80：交还全屏脱钩动画 completion（真机偶发 completion 不回调 ⇒ 从没交还全屏，用户看到「触发了也没全屏」）。
-        // 独立 0.32s 定时器必发一次交还，0.90s 兜底收尾；动画 completion 只在未交还时补位。
+        // v0.1.82：0.04s 就提前交还（系统激活动画藏在我们的展开快照下面），
+        // 快照保持到 0.48s 后才撤，避免「视觉已全屏 → 系统再播一次全屏动画」。
         NSString *hb = handBackBundle.length > 0 ? handBackBundle : SLFrontmostAppBundleId();
         __weak SLWindow *weakSelf = self;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.32 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.04 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             SLWindow *ss = weakSelf;
             if (!ss || !ss->_closing) return;
             [ss sl_waitFullscreenHandoffBundle:hb ghost:ghost finish:finish attempts:0];
@@ -2884,7 +2886,8 @@ static NSTimer *sSLDedupeTimer = nil;
           up ? @"上滑" : @"下滑", reason, p * 100.0, (long)_slot);
 }
 
-/// v0.1.80：交还全屏只发一次 + 真机未激活时重试，轮询到真实全屏已接管就直接撤快照。
+/// v0.1.82：交还全屏只发一次 + 真机未激活时重试；至少 0.48s 且真实全屏已接管后才撤快照，
+/// 让系统激活动画在快照下面完成，视觉上只有一次连续的展开。
 - (void)sl_waitFullscreenHandoffBundle:(NSString *)bundle ghost:(UIView *)ghost
                                 finish:(void (^)(BOOL finished))finish attempts:(NSInteger)attempts {
     (void)ghost;
@@ -2901,7 +2904,8 @@ static NSTimer *sSLDedupeTimer = nil;
         NSString *front = SLFrontmostAppBundleId();
         frontOk = (front.length > 0 && [front isEqualToString:bundle]) || SLFrontLayoutHasBundleId(bundle);
     }
-    if (!frontOk && attempts < 14) {
+    BOOL settled = (CFAbsoluteTimeGetCurrent() - _expandCloseAt) >= 0.48;
+    if ((!frontOk || !settled) && attempts < 16) {
         __weak SLWindow *weakSelf = self;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.04 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             SLWindow *strongSelf = weakSelf;
@@ -2913,7 +2917,6 @@ static NSTimer *sSLDedupeTimer = nil;
         });
         return;
     }
-    // 真实全屏已在前台 ⇒ 直接撤掉快照/黑垫，无二次淡出动画
     if (finish) finish(YES);
 }
 
@@ -3552,6 +3555,9 @@ static BOOL SLPointInTriggerCorner(CGPoint p, CGSize size) {
     if (g == _pan) {
         _fired = NO;
         SLLog(@"[trigger] 下角触摸落脚 (%.0f, %.0f) 区=%.0fx%.0f", p.x, p.y, SLTriggerZoneWidth(), SLTriggerZoneHeight());
+    } else if (!SLSettingBool(@"cornerLongPress", YES)) {
+        // v0.1.82：快捷面板已有「Slip 设置」按钮时可在设置里关掉角落长按，避免误触设置
+        return NO;
     }
     return YES;
 }
@@ -3564,6 +3570,7 @@ static BOOL SLPointInTriggerCorner(CGPoint p, CGSize size) {
 
 - (void)handleCornerLongPress:(UILongPressGestureRecognizer *)g {
     if (g.state != UIGestureRecognizerStateBegan) return;
+    if (!SLSettingBool(@"cornerLongPress", YES)) return;
     if (SLInteractionBlocked()) {
         SLLog(@"[trigger] 下角长按被闸门阻塞");
         return;
