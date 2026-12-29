@@ -1,5 +1,6 @@
 #import "SLRadialCornerOverlay.h"
 #import "SLRadialPreview.h"
+#import "SLRadial.h"
 #import "SLConfig.h"
 
 @implementation SLRadialCornerOverlay {
