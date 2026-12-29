@@ -133,7 +133,7 @@ static NSDictionary<NSString *, NSString *> *SLNameMapFromApps(NSArray<NSDiction
     self.title = @"添加收藏";
     self.tableView.rowHeight = 52.0;
     self.searchBar = [[UISearchBar alloc] initWithFrame:CGRectMake(0, 0, 0, 44.0)];
-    self.searchBar.placeholder = @"搜索应用（前 6 个收藏进入扇形菜单）";
+    self.searchBar.placeholder = @"搜索应用（前 5 个收藏进入扇形菜单）";
     self.searchBar.autocorrectionType = UITextAutocorrectionTypeNo;
     self.searchBar.delegate = self;
     self.tableView.tableHeaderView = self.searchBar;
@@ -230,7 +230,7 @@ static NSDictionary<NSString *, NSString *> *SLNameMapFromApps(NSArray<NSDiction
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    return self.favorites.count == 0 ? @"暂无收藏：点右上角 + 添加；前 6 个收藏会进入角落扇形菜单" : nil;
+    return self.favorites.count == 0 ? @"暂无收藏：点右上角 + 添加；前 5 个收藏会进入角落扇形菜单" : nil;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -341,7 +341,10 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
         return @"卡片圆角 0°~60°（默认 24°，最大 60°），改动立即作用到已打开的小窗；卡片大小也可拖右下角圆弧等比缩放（60%~135%），松手记住。";
     }
     if (section == SLSettingsSectionGestures) {
-        return @"左右下角沿屏幕圆角起手即展开扇形菜单（Flyme 式），滑选应用松手以小窗打开；「亮弧提示」默认开；设置入口在快捷面板的「Slip 设置」按钮。";
+        return @"左右下角沿屏幕圆角起手即展开扇形菜单（Flyme 式），滑选应用松手以小窗打开；最后一格「更多」（三个圆点）打开应用选择器，在那里点 ☆ 收藏即固定到扇形；未收藏任何应用时只剩「更多」一格。";
+    }
+    if (section == SLSettingsSectionFavorites) {
+        return @"前 5 个收藏进入角落扇形菜单，第 6 格固定为「更多」；顺序即收藏顺序。";
     }
     return nil;
 }

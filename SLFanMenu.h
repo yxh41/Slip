@@ -12,6 +12,8 @@
 - (NSString *)updateWithPoint:(CGPoint)point;
 /// 当前高亮项；未选中为 nil。
 @property (nonatomic, strong, readonly) NSString *selectedBundleId;
+/// v0.1.85：当前高亮的是否为「更多」入口（三点圆盘）。
+@property (nonatomic, assign, readonly) BOOL selectedIsMore;
 /// 收起菜单（不打开应用）。
 - (void)dismiss;
 

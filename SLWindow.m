@@ -3574,8 +3574,12 @@ static NSTimer *sSLDedupeTimer = nil;
     _fanActive = NO;
     _pan.cancelsTouchesInView = NO;
     NSString *bid = [[SLFanMenu shared] selectedBundleId];
+    BOOL isMore = [[SLFanMenu shared] selectedIsMore];
     [[SLFanMenu shared] dismiss];
-    if (st == UIGestureRecognizerStateEnded && bid.length > 0) {
+    if (st == UIGestureRecognizerStateEnded && isMore) {
+        SLLog(@"[trigger] 扇形松手 ⇒ 更多（应用选择器）");
+        [[SLAppPicker shared] show];
+    } else if (st == UIGestureRecognizerStateEnded && bid.length > 0) {
         SLLog(@"[trigger] 扇形松手 ⇒ 打开小窗 %@", bid);
         [SLWindow openOrFocusBundleId:bid];
     } else {
