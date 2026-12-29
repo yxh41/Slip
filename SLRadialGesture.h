@@ -16,6 +16,10 @@
 /// 是否已被本次手势接管（Began..Ended 之间为 YES）
 @property (nonatomic, assign, readonly) BOOL claimed;
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /// 角区命中判定（对齐 Free 的 CornerTriggerRegion.detectSide）：圆心取**屏幕直角**，
 /// 半径取设置项「触发范围」（默认 84pt）；左右侧各自受「触发位置」开关约束。
 BOOL SLRadialHitCorner(CGPoint p, CGSize size, BOOL *outLeft);
@@ -31,5 +35,9 @@ CGFloat SLRadialPullMaxUpwardRatio(void);
 /// v0.1.91：系统手势通道已注册成功 ⇒ App 前台/桌面都由它驱动，本地主屏窗口识别器让位避免双触发
 void SLRadialSetSystemChannelActive(BOOL active);
 BOOL SLRadialSystemChannelActive(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 @end
