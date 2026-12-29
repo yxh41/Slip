@@ -2,6 +2,16 @@
 #import <UIKit/UIKit.h>
 #import "SLSceneHost.h"
 
+/// v0.1.92：浮窗控制区类型（横条把手/左右下角圆弧/收纳细条）——App 前台时主屏 window 收不到触摸，
+/// 由 _UISystemGestureManager 全局通道驱动同一套拖动/点按/拉伸逻辑。
+typedef NS_ENUM(NSInteger, SLControlKind) {
+    SLControlKindNone = 0,
+    SLControlKindGrabber = 1,      ///< 横条把手（拖动移动 / 单击切形态 / 双击关闭 / 快滑关闭或全屏）
+    SLControlKindCornerRight = 2,  ///< 右下角圆弧（拉伸缩放）
+    SLControlKindCornerLeft = 3,   ///< 左下角圆弧（拉伸缩放）
+    SLControlKindStow = 4,         ///< 右侧收纳细条（点按恢复 / 上滑交还全屏）
+};
+
 @interface SLWindow : UIWindow <SLSceneHostDelegate, UIGestureRecognizerDelegate>
 /// v0.1.35 D4：最多 2 个窗口槽（slot 0 = 旧 shared）。
 + (instancetype)shared;
@@ -26,6 +36,12 @@
 + (BOOL)hasSlipControlAtPoint:(CGPoint)point;
 /// v0.1.88：底角手势触发区（等价 Free 抢流）——同上但不并进 hasSlipControlAtPoint:（要保留悬挂卡吞串语义）
 + (BOOL)hasRadialCornerAtPoint:(CGPoint)point;
+/// 命中判定：点落在哪个浮窗控制区（只认浮卡/收纳态；悬挂态走悬挂交互盾）
++ (SLControlKind)controlKindAtPoint:(CGPoint)point;
+/// 全局通道驱动：按下 / 拖动 / 松手（屏幕坐标；内部按全局触点换算 translation 与速度）
++ (void)globalControlBeganAtPoint:(CGPoint)point;
++ (void)globalControlMovedToPoint:(CGPoint)point;
++ (void)globalControlEndedAtPoint:(CGPoint)point cancelled:(BOOL)cancelled;
 /// v0.1.55：当前全屏前台 App 上滑到一定高度 ⇒ 收成 Slip 小窗，关闭自动吸附并显示右上角悬挂提示
 + (void)openFullscreenAppAsSmallWindow:(NSString *)bundleId;
 /// v0.1.60：dockedTopRight=YES ⇒ 松手于右上角占位框时直接悬挂右上角（跳过浮卡 + 提示常驻）

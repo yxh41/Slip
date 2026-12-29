@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.91）
+# 轻窗 Slip（PoC · v0.1.92）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -95,6 +95,16 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
   - **避免桌面双触发**：系统通道注册成功（`SLRadialSetSystemChannelActive(YES)`）后，主屏 window 上的本地 `SLRadialGestureRecognizer` 在 `gestureRecognizerShouldBegin:` 直接让位；注册失败仍自动回落到本地识别器。
   - **附件**：`SLFanMenu commitHandler` 在系统手势注册时兜底赋值（即使 `SLTriggerView` 尚未创建也能提交选中项）。
   - 日志新增：`[arc] 系统通道角区按下 于=(…) 角=… 触发范围=…pt`、`[arc] 系统通道 明显示意但未达标 inward=… upward=… ⇒ <原因>`、`[radial] 系统通道 角手势开始 角=… 起点=(…) inward=… upward=…`、`[arc] 系统通道 未达标就松手 …`、`[radial] 系统通道 松手 ⇒ 打开小窗 …`。
+- **v0.1.92**：浮窗「横条把手 / 圆弧」在 App 界面里也能操作（全局控制通道）
+  - **根因**：浮窗的把手/圆弧交互（`_topPan`、`_topTap`、`_cornerPan`）挂在 `SLWindow.rootViewController.view` 上，靠窗口命中把触摸送进本窗的手势识别器；App 全屏时 SpringBoard 的 `_UISystemGestureManager` 系统手势层只把「认领过」的触摸放行，而 `SLDockSystemGestureDelegate` 对浮卡控制区（`hasSlipControlAtPoint:`）只在 `handleDockGesture:` 里打了一条 `系统手势保护浮卡控制区` 日志，**没有驱动任何状态机**——于是纯桌面时好使，切到 App 后把手只能偶尔蹭到、圆弧完全拉不动（v0.1.64 只保证了「认领不吞」，没保证「认领后有人接」）。
+  - **修复（全局控制状态机）**：把把手拖动、把手单击（切形态 / 双击关闭 / 悬挂回浮卡 / 收纳恢复）、圆弧拉伸三套**已有处理体**从识别器回调里抽成共用方法（`sl_handleGrabberPanPhase:translation:velocity:location:`、`sl_handleGrabberTapAtPoint:`、`sl_handleCornerPanPhase:translation:location:`），本地 `UIPan/UIPan/Tap` 只做一层包装；系统手势通道在 `handleDockGesture:` 里用 `[SLWindow controlKindAtPoint:]` 认出按下点属于「横条把手 / 左下圆弧 / 右下圆弧 / 收纳细条」后：
+    - `Began`：`[SLWindow globalControlBeganAtPoint:]` 记录窗口/类型/起点，`activateWindowSlot`，圆弧则 `sl_revealGripsAtPoint:` 立刻亮出手柄（App 内收不到 `sendEvent:` 也能显形），同时暂停本窗本地 pan/tap；
+    - `Changed`：`[SLWindow globalControlMovedToPoint:]` 按起手位移转发 `Changed`（圆弧 <3pt、把手 <5pt 不起手；起手阈值过了才补发一次 `Began`，完全复刻 UIPan 手感），速度用 35/65 平滑；
+    - `Ended/Cancelled`：`[SLWindow globalControlEndedAtPoint:cancelled:]` 转发结束（含快滑关闭/全屏、吸附判定、拉伸存 `SLSetCardScaleForSlot` 并回弹）；没越过阈值且位移 <12pt、时长 <0.60s 的把手/细条按「点按」交给 `sl_handleGrabberTapAtPoint:`（仍走 0.30s 单击延迟切形态、双击关闭）。
+  - **取消送 App 的触摸**：系统通道接管浮卡控制区时 `cancelsTouchesInView = YES`，松手恢复 NO（之前控制区恒 NO，触摸会漏进前台 App 造成误触/滚动）。
+  - **避免双驱动**：全局会话期间对本窗 `sl_suspendLocalControls` 暂停 `_topPan/_topTap/_cornerPan`，会话结束 `sl_resumeLocalControls` 恢复；本地包装器也加了 `SLGlobalControlOwnsWindow` 闸门。桌面若系统识别器未触发则自动回落到本地识别器，两条路都能用。
+  - **顺手修**：`hasSlipControlAtPoint:` 先判收纳细条再判 `cornerGripsVisible`（收纳态 `cornerGripsVisible=NO`，旧写法把细条分支变成死代码，App 内细条也收不到系统通道保护）。
+  - 日志新增：`[window] 系统手势接管浮卡控制 于=(…) 类型=<1把手/2右下弧/3左下弧/4细条>`、`[window] 全局控制按下 <类型> 于=(…) 槽=…`，随后应与本地完全相同的 `[window] 把手拖动开始 …` / `[window] 拉伸开始 …角 缩放=…` / `[window] 拉伸结束 …` / `[window] 把手单击 …`。
 - **v0.1.90**：范围要「真的画在屏幕角落」+ 圆弧「碰到才显示、拖把手时不显示」
   - **范围画在真实屏幕角落（不再只是设置页里的缩略图）**：进 设置 → 底角手势 → 识别范围 页时，自动在**真实屏幕的两个底角**上叠一层 1:1 范围（`SLRadialCornerOverlay`，独立 `UIWindow`，层级 `StatusBar + 5` 盖在设置窗口 `StatusBar + 2` 之上）：
     - 蓝色四分之一圆 = 触发范围（直角就贴屏幕左下/右下角，半径 = 设置值，真机实测的识别区就是它）；
@@ -1160,6 +1170,14 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
     - 浮卡出现时**看不到**两枚圆弧（不常显）；手指按到卡片左下/右下角的圆弧位置（约 40×40 命中框内）⇒ 圆弧亮出，日志 `[window] 角落手柄 碰到圆弧 ⇒ 显示（侧=左/右）`；按住不放一直显示；松手约 0.6s 后淡出（`[window] 角落手柄 松手 0.6s 后淡出隐藏（碰圆弧再出现）`）。
     - 按住圆弧拖动 ⇒ 照旧拉伸改变卡片大小；松手后 0.6s 圆弧淡出。
     - 抓横条把手拖动卡片 ⇒ 圆弧**不出现**（若正好在显示会立刻收起，日志 `[window] 角落手柄 把手移动中 ⇒ 收起不显示`）；松手停住后圆弧也不自动冒出来。
+26f. **v0.1.92 逐项验收（App 界面内可操作把手与圆弧）**：
+    - 打开任意全屏 App，让浮窗悬在屏幕中间：
+      - **圆弧拉伸**：手指按在卡片左下/右下角圆弧处（圆弧原本是隐藏的，按下即亮出）⇒ 日志 `[window] 系统手势接管浮卡控制 于=(…) 类型=2/3` → `[window] 全局控制按下 右下圆弧/左下圆弧 于=(…)` → `[window] 角落手柄 碰到圆弧 ⇒ 显示（侧=…）` → 一动就 `[window] 拉伸开始 右下角/左下角 缩放=…%`，手指斜向外/内拖动卡片随手变大变小；松手 `[window] 拉伸结束 缩放=…% 槽=…`，圆弧 0.6s 后淡出。App 本身不应跟着滚动/点击。
+      - **把手拖动**：按住横条把手拖动 ⇒ `系统手势接管浮卡控制 … 类型=1` → `全局控制按下 横条把手` → 一动 `[window] 把手拖动开始 于=(…)`，卡片跟手移动；松手落点照旧吸附/自由停留；拖动时圆弧保持收起。
+      - **点按/双击/快滑**：轻点把手 ⇒ `[window] 把手单击 于=(…)` 后 0.30s 切形态（浮卡 ⇄ 右下挂靠）；双击 ⇒ `[window] 双击胶囊 ⇒ 关闭`；把手上快滑 ⇒ 与桌面一致的粒子关闭 / 下滑全屏（`[window] 跟随快滑 …` / `拉伸/变形` 日志）；收纳态点细条 ⇒ 恢复浮卡。
+      - **App 不误触**：拖动把手/拉伸圆弧的全程，App 内容不滚动、不点进列表；松手后 App 恢复正常操作。
+      - **桌面不双触发**：回主屏重复上述操作，每个动作只出现**一次** `把手拖动开始` / `拉伸开始`（不应同时出现本地与全局两套日志，也不应出现位移翻倍）。
+    - 若 App 内按住圆弧没反应，按顺序对照日志：无 `系统手势接管浮卡控制` ⇒ 系统识别器没认领该点（看 `hasSlipControlAtPoint` 命中框）；有 `全局控制按下` 但无 `拉伸开始` ⇒ 手指位移未过 3pt 阈值；有 `拉伸开始` 无 `拉伸结束` ⇒ 系统手势被取消（抓 `[window] 全局控制按下` 前后 20 行完整日志）。
 27. **v0.1.86 逐项验收**：
     - 从最左下/右下**角落本身**起手往内上斜划 ⇒ 手一动就 `[trigger] 弧带起手 …` + `[trigger] 扇形手势开始` + `[fan] 展开 …`；只在角落点一下不拖 ⇒ 只有 `弧带起手`，**不再展开、也不再有 6s 残留**。
     - 划出来后手指往扇形方向推 ⇒ 很快出现 `[fan] 滑选 更多 (更多) 槽=0`（未收藏时只有一格，整片扇面都算命中）或 `[fan] 滑选 <App> (<bundle>) 槽=n`；松手 ⇒ `[trigger] 扇形松手 ⇒ 更多（应用选择器）` / `⇒ 打开小窗 <bundle>`。

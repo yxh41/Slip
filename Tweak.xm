@@ -144,6 +144,8 @@ static NSUInteger sSlDockSwallowLogCount = 0;
 static NSUInteger sSlDockControlLogCount = 0;
 static NSUInteger sSlRadialPilferLogCount = 0;   // v0.1.88：底角手势抢流命中次数（日志限流）
 static BOOL sSlDockGestureDriving = NO;   // v0.1.75：系统手势已接管悬挂卡串（点击/四向滑动）
+static BOOL sSlCtlDriving = NO;           // v0.1.92：系统手势已接管浮窗控制区（把手/圆弧/细条）
+static NSUInteger sSlCtlLogCount = 0;
 
 // v0.1.91：底角扇形手势「全局通道」状态机（系统手势管理器上那枚识别器能收到前台 App 的触摸；
 // 本地 SLRadialGestureRecognizer 挂在主屏 window 上只收得到桌面触摸 ⇒ App 里拉不出来）。
@@ -271,9 +273,33 @@ static void SLSlEndDockTapSuppression(void);
                 SLLog(@"[arc] 系统通道角区按下 于=(%.0f,%.0f) 角=%@ 触发范围=%.0fpt",
                       p.x, p.y, left ? @"左下" : @"右下", SLCornerTriggerRange());
             }
-        } else if ([SLWindow hasSlipControlAtPoint:p] && sSlDockControlLogCount < 8) {
-            sSlDockControlLogCount++;
-            SLLog(@"[window] 系统手势保护浮卡控制区 于=(%.0f,%.0f)", p.x, p.y);
+        } else if ([SLWindow hasSlipControlAtPoint:p]) {
+            SLControlKind ck = [SLWindow controlKindAtPoint:p];
+            if (ck != SLControlKindNone) {
+                // v0.1.92：App 前台时浮窗本地 pan/tap 收不到这根手指（窗口层级低于全屏 App 宿主），
+                // 这里改由系统手势通道直接驱动同一套把手/圆弧处理体，并取消送往 App 的触摸。
+                SLSlArcReset();
+                sSlCtlDriving = YES;
+                g.cancelsTouchesInView = YES;
+                [SLWindow globalControlBeganAtPoint:p];
+                if (sSlCtlLogCount < 12) {
+                    sSlCtlLogCount++;
+                    SLLog(@"[window] 系统手势接管浮卡控制 于=(%.0f,%.0f) 类型=%ld", p.x, p.y, (long)ck);
+                }
+            } else if (sSlDockControlLogCount < 8) {
+                sSlDockControlLogCount++;
+                SLLog(@"[window] 系统手势保护浮卡控制区 于=(%.0f,%.0f)", p.x, p.y);
+            }
+        }
+        return;
+    }
+    if (sSlCtlDriving) {
+        if (g.state == UIGestureRecognizerStateChanged) {
+            [SLWindow globalControlMovedToPoint:p];
+        } else if (g.state == UIGestureRecognizerStateEnded || g.state == UIGestureRecognizerStateCancelled) {
+            [SLWindow globalControlEndedAtPoint:p cancelled:(g.state == UIGestureRecognizerStateCancelled)];
+            sSlCtlDriving = NO;
+            g.cancelsTouchesInView = NO;
         }
         return;
     }

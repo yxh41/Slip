@@ -155,6 +155,16 @@ static NSInteger sSLActiveSlot = -1;
                                 finish:(void (^)(BOOL finished))finish attempts:(NSInteger)attempts;
 - (void)sl_dustDissolveTarget:(UIView *)target frame:(CGRect)frame
                        reason:(NSString *)reason finish:(void (^)(BOOL finished))finish;
+/// v0.1.92：浮窗控制区全局驱动（系统手势通道 → 与本地 pan/tap 同一套处理体）
++ (SLWindow *)sl_controlWindowForPoint:(CGPoint)point kind:(SLControlKind *)outKind;
+- (void)sl_handleGrabberPanPhase:(UIGestureRecognizerState)state translation:(CGPoint)t
+                        velocity:(CGPoint)v location:(CGPoint)p;
+- (void)sl_handleGrabberTapAtPoint:(CGPoint)p;
+- (void)sl_handleCornerPanPhase:(UIGestureRecognizerState)state translation:(CGPoint)t
+                       location:(CGPoint)p;
+/// v0.1.92：全局控制会话期间暂停/恢复本窗本地 pan/tap，杜绝与系统通道双驱动
+- (void)sl_suspendLocalControls;
+- (void)sl_resumeLocalControls;
 @end
 
 #pragma mark - 卡片（整屏画布等比缩放呈现面）
@@ -870,6 +880,47 @@ static CGImageRef SLDustMakeSoftDot(CGFloat r, CGFloat g, CGFloat b) {
 }
 @end
 
+/// v0.1.92：浮窗控制区全局驱动状态（_UISystemGestureManager 通道调用）
+static SLWindow *sSLGlobalCtlWindow = nil;
+static SLControlKind sSLGlobalCtlKind = SLControlKindNone;
+static CGPoint sSLGlobalCtlDown = {0, 0};
+static CGPoint sSLGlobalCtlLast = {0, 0};
+static CFTimeInterval sSLGlobalCtlDownTime = 0;
+static CFTimeInterval sSLGlobalCtlLastTime = 0;
+static CGPoint sSLGlobalCtlVelocity = {0, 0};
+static BOOL sSLGlobalCtlDriving = NO;   // 已越过起手阈值 ⇒ 开始驱动拖动/拉伸
+static BOOL sSLGlobalCtlEnded = NO;
+static NSUInteger sSLGlobalCtlLogCount = 0;
+
+static NSString *SLControlKindName(SLControlKind kind) {
+    switch (kind) {
+        case SLControlKindGrabber: return @"横条把手";
+        case SLControlKindCornerRight: return @"右下圆弧";
+        case SLControlKindCornerLeft: return @"左下圆弧";
+        case SLControlKindStow: return @"收纳细条";
+        default: return @"无";
+    }
+}
+
+/// 速度平滑：每帧瞬时速度 (Δp/Δt) 与上帧平滑值 35/65 混合，贴近 UIPan 的速度手感
+static void SLGlobalCtlSamplePoint(CGPoint p) {
+    CFTimeInterval now = CACurrentMediaTime();
+    CFTimeInterval dt = now - sSLGlobalCtlLastTime;
+    if (dt > 0.0008) {
+        CGFloat instX = (p.x - sSLGlobalCtlLast.x) / dt;
+        CGFloat instY = (p.y - sSLGlobalCtlLast.y) / dt;
+        sSLGlobalCtlVelocity.x = sSLGlobalCtlVelocity.x * 0.35 + instX * 0.65;
+        sSLGlobalCtlVelocity.y = sSLGlobalCtlVelocity.y * 0.35 + instY * 0.65;
+    }
+    sSLGlobalCtlLast = p;
+    sSLGlobalCtlLastTime = now;
+}
+
+/// v0.1.92：当前这扇窗是否正由全局控制会话驱动（本地 pan/tap 此时必须让位）
+static BOOL SLGlobalControlOwnsWindow(SLWindow *w) {
+    return w != nil && sSLGlobalCtlWindow == w && sSLGlobalCtlDownTime > 0.0 && !sSLGlobalCtlEnded;
+}
+
 @implementation SLWindow {
     SLCardView *_card;
     SLGrabberView *_chrome;
@@ -1054,6 +1105,159 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     return NO;
 }
 
+/// 找点所在的浮窗控制区（只认浮卡/收纳态；悬挂态交给悬挂交互盾/吞串路径）
++ (SLWindow *)sl_controlWindowForPoint:(CGPoint)point kind:(SLControlKind *)outKind {
+    if (outKind) *outKind = SLControlKindNone;
+    for (NSInteger slot = 0; slot < SLMaxWindows; slot++) {
+        SLWindow *w = [self windowForSlot:slot];
+        if (!w->_open || w->_closing || w.hidden) continue;
+        CGPoint p = [w convertPoint:point fromView:nil];
+        SLControlKind kind = SLControlKindNone;
+        if (w->_state == SLWindowStateStowed) {
+            if (CGRectContainsPoint([w stowBarHitFrame], p)) kind = SLControlKindStow;
+        } else if (w->_state == SLWindowStateFloat && w.cornerGripsVisible) {
+            if (CGRectContainsPoint([w topHandleHitFrameForCardFrame:[w visualCardFrame]], p)) {
+                kind = SLControlKindGrabber;
+            } else if (SLSettingBool(@"cornerResize", YES)) {
+                CGRect cf = [w visualCardFrame];
+                if ([w cornerGripRightVisibleForCardFrame:cf] &&
+                    CGRectContainsPoint([w cornerHitFrameForCardFrame:cf right:YES], p)) {
+                    kind = SLControlKindCornerRight;
+                } else if ([w cornerGripLeftVisibleForCardFrame:cf] &&
+                           CGRectContainsPoint([w cornerHitFrameForCardFrame:cf right:NO], p)) {
+                    kind = SLControlKindCornerLeft;
+                }
+            }
+        }
+        if (kind != SLControlKindNone) {
+            if (outKind) *outKind = kind;
+            return w;
+        }
+    }
+    return nil;
+}
+
+/// v0.1.92：全局通道接管期间暂停本地 pan/tap，避免同一根手指被两套状态机各算一遍
+- (void)sl_suspendLocalControls {
+    _topPan.enabled = NO;
+    _topTap.enabled = NO;
+    _cornerPan.enabled = NO;
+}
+
+- (void)sl_resumeLocalControls {
+    _topPan.enabled = YES;
+    _topTap.enabled = YES;
+    _cornerPan.enabled = YES;
+}
+
++ (SLControlKind)controlKindAtPoint:(CGPoint)point {
+    SLControlKind kind = SLControlKindNone;
+    [self sl_controlWindowForPoint:point kind:&kind];
+    return kind;
+}
+
++ (void)globalControlBeganAtPoint:(CGPoint)point {
+    sSLGlobalCtlWindow = nil;
+    sSLGlobalCtlKind = SLControlKindNone;
+    sSLGlobalCtlDriving = NO;
+    sSLGlobalCtlEnded = NO;
+    sSLGlobalCtlVelocity = CGPointZero;
+    SLControlKind kind = SLControlKindNone;
+    SLWindow *w = [self sl_controlWindowForPoint:point kind:&kind];
+    if (!w) return;
+    sSLGlobalCtlWindow = w;
+    sSLGlobalCtlKind = kind;
+    sSLGlobalCtlDown = point;
+    sSLGlobalCtlLast = point;
+    sSLGlobalCtlDownTime = sSLGlobalCtlLastTime = CACurrentMediaTime();
+    [w activateWindowSlot];
+    // v0.1.92：全局通道成为本根手指的唯一驱动；本地 pan/tap 暂停，避免双倍位移
+    [w sl_suspendLocalControls];
+    if (kind == SLControlKindCornerRight || kind == SLControlKindCornerLeft) {
+        // v0.1.90 圆弧默认隐藏、碰到才显示；App 前台 sendEvent 可能收不到 ⇒ 全局通道按下即亮出
+        CGPoint lp = [w convertPoint:point toView:w.rootViewController.view];
+        [w sl_revealGripsAtPoint:lp];
+    }
+    if (sSLGlobalCtlLogCount < 12) {
+        sSLGlobalCtlLogCount++;
+        SLLog(@"[window] 全局控制按下 %@ 于=(%.0f,%.0f) 槽=%ld",
+              SLControlKindName(kind), point.x, point.y, (long)w->_slot);
+    }
+}
+
++ (void)globalControlMovedToPoint:(CGPoint)point {
+    SLWindow *w = sSLGlobalCtlWindow;
+    if (!w || sSLGlobalCtlEnded) return;
+    if (!w->_open || w->_closing) return;
+    SLGlobalCtlSamplePoint(point);
+    CGFloat dist = hypot(point.x - sSLGlobalCtlDown.x, point.y - sSLGlobalCtlDown.y);
+    CGPoint viewP = [w convertPoint:point toView:w.rootViewController.view];
+    CGPoint downView = [w convertPoint:sSLGlobalCtlDown toView:w.rootViewController.view];
+    CGPoint t = CGPointMake(viewP.x - downView.x, viewP.y - downView.y);
+    BOOL isCorner = (sSLGlobalCtlKind == SLControlKindCornerRight || sSLGlobalCtlKind == SLControlKindCornerLeft);
+    if (!sSLGlobalCtlDriving) {
+        CGFloat threshold = isCorner ? 3.0 : 5.0;
+        if (dist < threshold) return;
+        sSLGlobalCtlDriving = YES;
+        if (isCorner) {
+            [w sl_handleCornerPanPhase:UIGestureRecognizerStateBegan translation:CGPointZero location:downView];
+        } else {
+            [w sl_handleGrabberPanPhase:UIGestureRecognizerStateBegan translation:CGPointZero
+                               velocity:CGPointZero location:downView];
+        }
+    }
+    if (isCorner) {
+        [w sl_handleCornerPanPhase:UIGestureRecognizerStateChanged translation:t location:viewP];
+    } else {
+        [w sl_handleGrabberPanPhase:UIGestureRecognizerStateChanged translation:t
+                           velocity:sSLGlobalCtlVelocity location:viewP];
+    }
+}
+
++ (void)globalControlEndedAtPoint:(CGPoint)point cancelled:(BOOL)cancelled {
+    SLWindow *w = sSLGlobalCtlWindow;
+    SLControlKind kind = sSLGlobalCtlKind;
+    BOOL driving = sSLGlobalCtlDriving;
+    if (!w || sSLGlobalCtlEnded) {
+        if (w) [w sl_resumeLocalControls];
+        sSLGlobalCtlWindow = nil; sSLGlobalCtlKind = SLControlKindNone;
+        sSLGlobalCtlDriving = NO; sSLGlobalCtlEnded = NO;
+        sSLGlobalCtlDownTime = 0.0;
+        return;
+    }
+    sSLGlobalCtlEnded = YES;
+    BOOL alive = (w->_open && !w->_closing);
+    if (alive) {
+        CGPoint viewP = [w convertPoint:point toView:w.rootViewController.view];
+        CGPoint downView = [w convertPoint:sSLGlobalCtlDown toView:w.rootViewController.view];
+        CGPoint t = CGPointMake(viewP.x - downView.x, viewP.y - downView.y);
+        BOOL isCorner = (kind == SLControlKindCornerRight || kind == SLControlKindCornerLeft);
+        if (driving) {
+            SLGlobalCtlSamplePoint(point);
+            UIGestureRecognizerState st = cancelled ? UIGestureRecognizerStateCancelled : UIGestureRecognizerStateEnded;
+            if (isCorner) {
+                [w sl_handleCornerPanPhase:st translation:t location:viewP];
+            } else {
+                [w sl_handleGrabberPanPhase:st translation:t velocity:sSLGlobalCtlVelocity location:viewP];
+            }
+        } else if (!cancelled) {
+            // 没越过拖动阈值 ⇒ 视为点按（把手单击切形态/双击关闭；收纳细条单击恢复）
+            CFTimeInterval dur = CACurrentMediaTime() - sSLGlobalCtlDownTime;
+            if (hypot(t.x, t.y) < 12.0 && dur < 0.60 &&
+                (kind == SLControlKindGrabber || kind == SLControlKindStow)) {
+                [w sl_handleGrabberTapAtPoint:viewP];
+            }
+        }
+        if (isCorner) [w sl_noteGripsRelease];
+    }
+    if (w) [w sl_resumeLocalControls];
+    sSLGlobalCtlWindow = nil;
+    sSLGlobalCtlKind = SLControlKindNone;
+    sSLGlobalCtlDriving = NO;
+    sSLGlobalCtlEnded = NO;
+    sSLGlobalCtlDownTime = 0.0;
+}
+
 /// v0.1.64：浮卡把手/角落圆弧/细条命中区。前台 App 时系统主屏手势仲裁会把底部圆弧的触摸
 /// 抢走（桌面时主屏手势不生效，所以只有桌面圆弧好使）；让 _UISystemGestureManager 的
 /// 保护识别器先认领这一根手指，压住系统主屏手势，同时 cancelsTouchesInView=NO 不吞触摸，
@@ -1061,12 +1265,14 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
 + (BOOL)hasSlipControlAtPoint:(CGPoint)point {
     for (NSInteger slot = 0; slot < SLMaxWindows; slot++) {
         SLWindow *w = [self windowForSlot:slot];
-        if (!w->_open || w->_closing || !w.cornerGripsVisible) continue;
+        if (!w->_open || w->_closing || w.hidden) continue;
         CGPoint p = [w convertPoint:point fromView:nil];
         if (w->_state == SLWindowStateStowed) {
+            // v0.1.92：收纳细条不属于浮卡态（cornerGripsVisible=NO），先判细条再判圆弧可见性
             if (CGRectContainsPoint([w stowBarHitFrame], p)) return YES;
             continue;
         }
+        if (!w.cornerGripsVisible) continue;
         if (CGRectContainsPoint([w topHandleHitFrameForCardFrame:[w visualCardFrame]], p)) return YES;
         if (!SLSettingBool(@"cornerResize", YES)) continue;
         CGRect cf = [w visualCardFrame];
@@ -3101,14 +3307,22 @@ static NSTimer *sSLDedupeTimer = nil;
 }
 
 - (void)handleCornerPan:(UIPanGestureRecognizer *)pan {
+    // v0.1.92：全局控制通道接管中（系统手势层驱动）⇒ 本地 pan 让位
+    if (SLGlobalControlOwnsWindow(self)) return;
+    [self sl_handleCornerPanPhase:pan.state
+                      translation:[pan translationInView:self.rootViewController.view]
+                         location:[pan locationInView:self.rootViewController.view]];
+}
+
+/// v0.1.92：圆弧拉伸处理体（本地 pan 与 App 前台系统通道共用）
+- (void)sl_handleCornerPanPhase:(UIGestureRecognizerState)state translation:(CGPoint)t location:(CGPoint)p {
     if (_state == SLWindowStateStowed) return;
-    if (pan.state == UIGestureRecognizerStateBegan) {
+    if (state == UIGestureRecognizerStateBegan) {
         _resizeActive = YES;
         _autoDockPending = NO;
         _autoDockSeq++;
         _resizeStartFrame = [self visualCardFrame];
         _resizeStartScale = [self effectiveCardScale];
-        CGPoint p = [pan locationInView:self.rootViewController.view];
         // v0.1.38：按可见手柄判定抓的是哪个角（贴边隐藏的那侧不会起手）
         BOOL hitR = [self cornerGripRightVisibleForCardFrame:_resizeStartFrame] &&
                     CGRectContainsPoint([self cornerHitFrameForCardFrame:_resizeStartFrame right:YES], p);
@@ -3121,9 +3335,8 @@ static NSTimer *sSLDedupeTimer = nil;
               _resizeStartScale * 100.0, (long)_slot);
         return;
     }
-    if (pan.state == UIGestureRecognizerStateChanged) {
+    if (state == UIGestureRecognizerStateChanged) {
         if (!_resizeActive) return;
-        CGPoint t = [pan translationInView:self.rootViewController.view];
         CGSize f = _resizeStartFrame.size;
         // 沿对角线投影：右下角往右下拖放大、左下角往左下拖放大
         CGFloat dx = _resizeRightCorner ? t.x : -t.x;
@@ -3136,10 +3349,10 @@ static NSTimer *sSLDedupeTimer = nil;
         [self applyCornerPreviewCardScale:want];
         return;
     }
-    if (pan.state != UIGestureRecognizerStateEnded && pan.state != UIGestureRecognizerStateCancelled) return;
+    if (state != UIGestureRecognizerStateEnded && state != UIGestureRecognizerStateCancelled) return;
     if (!_resizeActive) return;
     _resizeActive = NO;
-    BOOL cancelled = (pan.state == UIGestureRecognizerStateCancelled);
+    BOOL cancelled = (state == UIGestureRecognizerStateCancelled);
     CGFloat finalScale = cancelled ? _resizeStartScale
                               : (_scalePreview > 0.0 ? _scalePreview : _resizeStartScale);
     _scalePreview = 0.0;
@@ -3265,10 +3478,15 @@ static NSTimer *sSLDedupeTimer = nil;
 /// v0.1.26：单击延迟 0.30s 执行，双击时取消待执行的单击并关闭。
 /// 旧版单击立刻切形态 ⇒ 卡片动画移位，第二下永远落不到把手上，双击失效。
 - (void)handleGrabberTap:(UITapGestureRecognizer *)g {
+    if (SLGlobalControlOwnsWindow(self)) return;
     if (g.state != UIGestureRecognizerStateEnded) return;
+    [self sl_handleGrabberTapAtPoint:[g locationInView:self.rootViewController.view]];
+}
+
+/// v0.1.92：把手单击/双击/切形态处理体（本地 tap 与系统通道共用）
+- (void)sl_handleGrabberTapAtPoint:(CGPoint)gp {
     if (_topGestureLogCount < 10) {
         _topGestureLogCount++;
-        CGPoint gp = [g locationInView:self.rootViewController.view];
         SLLog(@"[window] 把手单击 于=(%.0f,%.0f) 槽=%ld", gp.x, gp.y, (long)_slot);
     }
     // v0.1.40：悬挂态点卡片 ⇒ 立即回到居中浮卡（可操作态）；不做延迟/双击关闭
@@ -3324,8 +3542,20 @@ static NSTimer *sSLDedupeTimer = nil;
 }
 
 - (void)handleGrabberPan:(UIPanGestureRecognizer *)pan {
+    // v0.1.92：全局控制通道接管中（系统手势层驱动）⇒ 本地 pan 让位
+    if (SLGlobalControlOwnsWindow(self)) return;
+    CGPoint p = [pan locationInView:self.rootViewController.view];
+    [self sl_handleGrabberPanPhase:pan.state
+                       translation:[pan translationInView:self.rootViewController.view]
+                          velocity:[pan velocityInView:self.rootViewController.view]
+                          location:p];
+}
+
+/// v0.1.92：把手上/下拖处理体（本地 pan 与系统全局通道共用；t=相对起手位移，v=当前速度，p=当前点）
+- (void)sl_handleGrabberPanPhase:(UIGestureRecognizerState)state translation:(CGPoint)t
+                        velocity:(CGPoint)v location:(CGPoint)p {
     BOOL stowed = (_state == SLWindowStateStowed);
-    if (pan.state == UIGestureRecognizerStateBegan) {
+    if (state == UIGestureRecognizerStateBegan) {
         _autoDockPending = NO;
         _autoDockSeq++;
         _swipeMorphMode = 0;
@@ -3345,16 +3575,15 @@ static NSTimer *sSLDedupeTimer = nil;
             [_chrome setLifted:YES];
             if (_topGestureLogCount < 10) {
                 _topGestureLogCount++;
-                CGPoint gp = [pan locationInView:self.rootViewController.view];
+                CGPoint gp = p;
                 SLLog(@"[window] 把手拖动开始 于=(%.0f,%.0f) 槽=%ld", gp.x, gp.y, (long)_slot);
             }
         }
         return;
     }
-    if (pan.state == UIGestureRecognizerStateChanged) {
+    if (state == UIGestureRecognizerStateChanged) {
         if (stowed) return;   // 细条不跟手移动，交给点按恢复 / 上滑交还
-        CGPoint t = [pan translationInView:self.rootViewController.view];
-        CGPoint vNow = [pan velocityInView:self.rootViewController.view];
+        CGPoint vNow = v;
         // v0.1.73：竖向快滑 ⇒ 进入跟手变形（上滑收拢关闭 / 下滑展开全屏），像 OPPO 小窗一样跟手
         if (_swipeMorphMode == 0) [self sl_swipeMorphBeginIfNeeded:t velocity:vNow];
         if (_swipeMorphMode != 0) {
@@ -3379,10 +3608,9 @@ static NSTimer *sSLDedupeTimer = nil;
         [self syncChromeFrame];
         return;
     }
-    if (pan.state != UIGestureRecognizerStateEnded && pan.state != UIGestureRecognizerStateCancelled) return;
+    if (state != UIGestureRecognizerStateEnded && state != UIGestureRecognizerStateCancelled) return;
 
-    CGPoint t = [pan translationInView:self.rootViewController.view];
-    CGPoint v = [pan velocityInView:self.rootViewController.view];
+
     if (stowed) {
         if (t.y < -60 && v.y < -300) {
             SLLog(@"[window] 细条上滑 ⇒ 交还全屏 %@ 槽=%ld", _bundleId ?: @"nil", (long)_slot);
@@ -3394,12 +3622,12 @@ static NSTimer *sSLDedupeTimer = nil;
     [_chrome setLifted:NO];
     // v0.1.73：跟手变形中松手 ⇒ 达阈值完成关闭/全屏，否则弹簧弹回浮卡
     if (_swipeMorphMode != 0) {
-        [self sl_swipeMorphFinish:t velocity:v cancelled:(pan.state == UIGestureRecognizerStateCancelled)];
+        [self sl_swipeMorphFinish:t velocity:v cancelled:(state == UIGestureRecognizerStateCancelled)];
         return;
     }
     // v0.1.55：上滑停驻小窗的右上角悬挂提示 —— 松手时卡片/手指落在提示投放区 ⇒ 吸附悬挂到右上角
-    if (pan.state == UIGestureRecognizerStateEnded && _dockHintActive) {
-        CGPoint rel = [pan locationInView:self.rootViewController.view];
+    if (state == UIGestureRecognizerStateEnded && _dockHintActive) {
+        CGPoint rel = p;
         CGRect zf = CGRectInset([self dockHintFrame], -24.0, -24.0);
         BOOL inZone = CGRectContainsPoint(zf, rel) || CGRectContainsPoint(zf, _card.center);
         _dockHintHot = NO;
@@ -3408,13 +3636,13 @@ static NSTimer *sSLDedupeTimer = nil;
             SLLog(@"[window] 拖入悬挂提示 ⇒ 悬挂右上角 槽=%ld", (long)_slot);
             return;
         }
-    } else if (pan.state == UIGestureRecognizerStateCancelled && _dockHintHot) {
+    } else if (state == UIGestureRecognizerStateCancelled && _dockHintHot) {
         _dockHintHot = NO;
         [self syncChromeFrame];
     }
     // v0.1.71：把手上/下滑快滑（受「把手上/下滑快滑」开关 stowSwipe 控制，兼容旧键名）：
     //   快速上滑离手 ⇒ 纯关闭小窗（不交还全屏）；快速下滑离手 ⇒ 交还该 App 全屏。
-    if (SLSettingBool(@"stowSwipe", YES) && pan.state == UIGestureRecognizerStateEnded &&
+    if (SLSettingBool(@"stowSwipe", YES) && state == UIGestureRecognizerStateEnded &&
         !_swipeMorphUsedInPan) {
         BOOL upShape = fabs(t.x) < fabs(t.y) / SLSwipeMorphMinRatio && fabs(v.x) < fabs(v.y) * 0.60;
         BOOL downShape = fabs(t.x) < fabs(t.y) / SLSwipeMorphDownMinRatio &&
