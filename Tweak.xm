@@ -5,6 +5,7 @@
 #import <notify.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import <math.h>
 
 #import "SLConfig.h"
 #import "SLRadial.h"
@@ -12,6 +13,8 @@
 #import "SLWindow.h"
 #import "SLSceneHost.h"
 #import "SLAppSettings.h"
+#import "SLFanMenu.h"
+#import "SLAppPicker.h"
 
 // SDK 里 SBHomeScreenViewController 只有前向声明，补继承以便编译期看到 view 属性。
 @interface SBHomeScreenViewController : UIViewController
@@ -142,6 +145,68 @@ static NSUInteger sSlDockControlLogCount = 0;
 static NSUInteger sSlRadialPilferLogCount = 0;   // v0.1.88：底角手势抢流命中次数（日志限流）
 static BOOL sSlDockGestureDriving = NO;   // v0.1.75：系统手势已接管悬挂卡串（点击/四向滑动）
 
+// v0.1.91：底角扇形手势「全局通道」状态机（系统手势管理器上那枚识别器能收到前台 App 的触摸；
+// 本地 SLRadialGestureRecognizer 挂在主屏 window 上只收得到桌面触摸 ⇒ App 里拉不出来）。
+// 与 SLRadialGestureRecognizer 的判定完全一致，只是换成系统通道驱动，并同步更新 SLFanMenu。
+static BOOL sSlArcTracking = NO;      // 本次触摸在角区按下、正在跟踪
+static BOOL sSlArcClaimed = NO;       // 已达标接管（扇形菜单已展开）
+static BOOL sSlArcLeft = NO;          // 所属角（YES=左下）
+static CGPoint sSlArcDown = CGPointZero;
+static CGFloat sSlArcLastInward = 0.0;
+static CGFloat sSlArcLastUpward = 0.0;
+static BOOL sSlArcLoggedBlock = NO;
+static BOOL sSlArcFanActive = NO;     // 与 SLTriggerView 的 _fanActive 等价
+static NSUInteger sSlArcClaimLogCount = 0;
+
+static void SLSlArcReset(void) {
+    sSlArcTracking = NO;
+    sSlArcClaimed = NO;
+    sSlArcLastInward = 0.0;
+    sSlArcLastUpward = 0.0;
+    sSlArcLoggedBlock = NO;
+}
+
+/// 与 SLTriggerView finishArcGesture: 完全一致（保持挂起 / 未选中 / 选中提交）。
+static void SLSlArcFinish(BOOL cancelled) {
+    if (!sSlArcFanActive) return;
+    sSlArcFanActive = NO;
+    SLFanMenu *fan = [SLFanMenu shared];
+    if (cancelled) {
+        SLLog(@"[radial] 系统通道 手势取消 ⇒ 收起");
+        [fan retract];
+        return;
+    }
+    BOOL keepOpen = SLRadialKeepOpen();
+    if (!fan.entrySettled && keepOpen) {
+        SLLog(@"[radial] 系统通道 松手 入场未放行 + 保持挂起 ⇒ 保留菜单（不提交）");
+        [fan holdOpenClearingSelection];
+        return;
+    }
+    NSInteger idx = fan.selectedIndex;
+    if (idx < 0) {
+        if (keepOpen) {
+            SLLog(@"[radial] 系统通道 松手 未选中 + 保持挂起 ⇒ 保留菜单");
+            [fan holdOpenClearingSelection];
+        } else {
+            SLLog(@"[radial] 系统通道 松手 未选中 ⇒ 收起");
+            [fan retract];
+        }
+        return;
+    }
+    BOOL isMore = fan.selectedIsMore;
+    NSString *bid = fan.selectedBundleId;
+    if (isMore) SLLog(@"[radial] 系统通道 松手 ⇒ 更多（应用选择器）");
+    else SLLog(@"[radial] 系统通道 松手 ⇒ 打开小窗 %@", bid);
+    [fan retract];
+    if (fan.commitHandler) {
+        fan.commitHandler(bid, isMore);
+    } else if (isMore) {
+        [[SLAppPicker shared] show];
+    } else if (bid.length > 0) {
+        [SLWindow openOrFocusBundleId:bid];
+    }
+}
+
 static SLDockSystemGestureRecognizer *sSlDockSystemGesture = nil;
 
 static void SLSlEndDockTapSuppression(void);
@@ -191,15 +256,77 @@ static void SLSlEndDockTapSuppression(void);
             }
             return;
         }
-        // v0.1.88：底角手势触发区（等价 Free 抢流）—— 单独计数、单独打日志，便于真机确认是否命中
+        // v0.1.91：底角手势触发区（等价 Free 抢流）——在全局通道里跟踪角区按下，
+        // 达标后才接管（与本地识别器同一套判定），送达后由 SLSlArcFinish 收尾。
         if ([SLWindow hasRadialCornerAtPoint:p]) {
+            SLSlArcReset();
+            sSlArcDown = p;
+            BOOL left = NO;
+            SLRadialHitCorner(p, [UIScreen mainScreen].bounds.size, &left);
+            sSlArcLeft = left;
+            sSlArcTracking = YES;
+            sSlArcFanActive = NO;
             if (sSlRadialPilferLogCount < 8) {
                 sSlRadialPilferLogCount++;
-                SLLog(@"[arc] 系统手势保护底角 于=(%.0f,%.0f)（压住主屏上滑，交给角手势）", p.x, p.y);
+                SLLog(@"[arc] 系统通道角区按下 于=(%.0f,%.0f) 角=%@ 触发范围=%.0fpt",
+                      p.x, p.y, left ? @"左下" : @"右下", SLCornerTriggerRange());
             }
         } else if ([SLWindow hasSlipControlAtPoint:p] && sSlDockControlLogCount < 8) {
             sSlDockControlLogCount++;
             SLLog(@"[window] 系统手势保护浮卡控制区 于=(%.0f,%.0f)", p.x, p.y);
+        }
+        return;
+    }
+    if (sSlArcTracking) {
+        if (g.state == UIGestureRecognizerStateChanged) {
+            CGFloat inward = sSlArcLeft ? (p.x - sSlArcDown.x) : (sSlArcDown.x - p.x);
+            CGFloat upward = sSlArcDown.y - p.y;
+            sSlArcLastInward = inward;
+            sSlArcLastUpward = upward;
+            if (!sSlArcClaimed) {
+                // 判定期间反向余量（与 SLRadialGestureRecognizer 一致：8pt × 3 = 24pt）
+                if (inward < -24.0 || upward < -24.0) {
+                    SLLog(@"[arc] 系统通道 反向位移超余量 (inward=%.0f upward=%.0f) ⇒ 交还系统",
+                          inward, upward);
+                    SLSlArcReset();
+                    return;
+                }
+                if (!SLRadialPullSatisfied(inward, upward)) {
+                    if (!sSlArcLoggedBlock && (fabs(inward) > 24.0 || fabs(upward) > 24.0)) {
+                        sSlArcLoggedBlock = YES;
+                        SLLog(@"[arc] 系统通道 明显示意但未达标 inward=%.0f upward=%.0f ⇒ %@",
+                              inward, upward, SLRadialPullBlockReasonText(inward, upward));
+                    }
+                    return;
+                }
+                sSlArcClaimed = YES;
+                sSlArcFanActive = YES;
+                // 接管后取消送往视图/前台 App 的触摸（判定期间保持 NO 不挡输入）
+                g.cancelsTouchesInView = YES;
+                [[SLFanMenu shared] showLeftCorner:sSlArcLeft atPoint:p];
+                if (sSlArcClaimLogCount < 16) {
+                    sSlArcClaimLogCount++;
+                    SLLog(@"[radial] 系统通道 角手势开始 角=%@ 起点=(%.0f,%.0f) inward=%.0f upward=%.0f",
+                          sSlArcLeft ? @"左下" : @"右下", sSlArcDown.x, sSlArcDown.y, inward, upward);
+                }
+            } else {
+                [[SLFanMenu shared] updateWithPoint:p];
+            }
+            return;
+        }
+        if (g.state == UIGestureRecognizerStateEnded || g.state == UIGestureRecognizerStateCancelled) {
+            BOOL claimed = sSlArcClaimed;
+            CGFloat inward = sSlArcLastInward;
+            CGFloat upward = sSlArcLastUpward;
+            BOOL cancelled = (g.state == UIGestureRecognizerStateCancelled);
+            SLSlArcReset();
+            if (claimed) {
+                SLSlArcFinish(cancelled);
+            } else {
+                SLLog(@"[arc] 系统通道 未达标就松手 inward=%.0f upward=%.0f ⇒ 原样交还", inward, upward);
+            }
+            g.cancelsTouchesInView = NO;
+            return;
         }
         return;
     }
@@ -247,7 +374,15 @@ static void SLSlRegisterSystemGesture(void) {
     g.enabled = YES;
     ((void (*)(id, SEL, id, id))objc_msgSend)(mgr, regSel, g, identity);
     sSlDockSystemGesture = g;
-    SLLog(@"[window] 系统手势管理器已注册 manager=%@ identity=%@ 悬挂卡吞串=动态YES",
+    // v0.1.91：全局通道已可用 ⇒ 角手势改由系统手势驱动（含 App 前台），本地主屏 window 识别器让位
+    SLRadialSetSystemChannelActive(YES);
+    if (![SLFanMenu shared].commitHandler) {
+        [SLFanMenu shared].commitHandler = ^(NSString *bid, BOOL isMore) {
+            if (isMore) [[SLAppPicker shared] show];
+            else if (bid.length > 0) [SLWindow openOrFocusBundleId:bid];
+        };
+    }
+    SLLog(@"[window] 系统手势管理器已注册 manager=%@ identity=%@ 悬挂卡吞串=动态YES 底角通道=全局",
           NSStringFromClass([mgr class]), identity);
 }
 

@@ -20,4 +20,16 @@
 /// 半径取设置项「触发范围」（默认 84pt）；左右侧各自受「触发位置」开关约束。
 BOOL SLRadialHitCorner(CGPoint p, CGSize size, BOOL *outLeft);
 
+/// v0.1.91：全局通道（_UISystemGestureManager）与本地识别器共用同一套斜向拉出判定
+BOOL SLRadialPullSatisfied(CGFloat inward, CGFloat upward);
+NSString *SLRadialPullBlockReasonText(CGFloat inward, CGFloat upward);
+CGFloat SLRadialPullInwardThreshold(void);
+CGFloat SLRadialPullUpwardThreshold(void);
+CGFloat SLRadialPullMinUpwardRatio(void);
+CGFloat SLRadialPullMaxUpwardRatio(void);
+
+/// v0.1.91：系统手势通道已注册成功 ⇒ App 前台/桌面都由它驱动，本地主屏窗口识别器让位避免双触发
+void SLRadialSetSystemChannelActive(BOOL active);
+BOOL SLRadialSystemChannelActive(void);
+
 @end

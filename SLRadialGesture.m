@@ -19,26 +19,18 @@ static const CGFloat SLVerticalUpwardRatio = 5.0;
 /// v0.1.88：0.25 → 0.18，顺手接纳「几乎水平往里拉」的起手（底部角落没有进度条类冲突）。
 static const CGFloat SLMinUpwardRatio = 0.18;
 
-BOOL SLRadialHitCorner(CGPoint p, CGSize size, BOOL *outLeft) {
-    if (size.width <= 0.0 || size.height <= 0.0) return NO;
-    CGFloat radius = SLCornerTriggerRange();
-    CGFloat fromBottom = size.height - p.y;
-    // Free: if (fromBottom < 0f || fromBottom > radius) return null
-    if (fromBottom < 0.0 || fromBottom > radius) return NO;
-    if (SLCornerLeftEnabled() && p.x >= 0.0 && hypot(p.x, fromBottom) <= radius) {
-        if (outLeft) *outLeft = YES;
-        return YES;
-    }
-    CGFloat fromRight = size.width - p.x;
-    if (SLCornerRightEnabled() && fromRight >= 0.0 && hypot(fromRight, fromBottom) <= radius) {
-        if (outLeft) *outLeft = NO;
-        return YES;
-    }
-    return NO;
-}
+static BOOL sSLRadialSystemChannelActive = NO;
+
+void SLRadialSetSystemChannelActive(BOOL active) { sSLRadialSystemChannelActive = active; }
+BOOL SLRadialSystemChannelActive(void) { return sSLRadialSystemChannelActive; }
+
+CGFloat SLRadialPullInwardThreshold(void) { return SLInwardThreshold; }
+CGFloat SLRadialPullUpwardThreshold(void) { return SLUpwardThreshold; }
+CGFloat SLRadialPullMinUpwardRatio(void) { return SLMinUpwardRatio; }
+CGFloat SLRadialPullMaxUpwardRatio(void) { return SLVerticalUpwardRatio; }
 
 /// 未达标的原因（nil = 达标）：判定与 Free 完全一致，只是把结论拆出来给日志用。
-static NSString *SLPullBlockReason(CGFloat inward, CGFloat upward) {
+NSString *SLRadialPullBlockReasonText(CGFloat inward, CGFloat upward) {
     if (inward < SLInwardThreshold) return @"内拉不足";
     if (upward < SLUpwardThreshold) return @"上拉不足";
     if (upward > inward * SLVerticalUpwardRatio) return @"太陡（近似系统上滑）";
@@ -47,8 +39,29 @@ static NSString *SLPullBlockReason(CGFloat inward, CGFloat upward) {
 }
 
 /// Free: CornerGestureEngine.looksLikeCornerPull —— 只有「斜向」滑出才算角区手势。
-static BOOL SLLooksLikeCornerPull(CGFloat inward, CGFloat upward) {
-    return SLPullBlockReason(inward, upward) == nil;
+BOOL SLRadialPullSatisfied(CGFloat inward, CGFloat upward) {
+    return SLRadialPullBlockReasonText(inward, upward) == nil;
+}
+
+BOOL SLRadialHitCorner(CGPoint p, CGSize size, BOOL *outLeft) {
+    if (size.width <= 0.0 || size.height <= 0.0) return NO;
+    CGFloat radius = SLCornerTriggerRange();
+    // v0.1.91：真机贴最底/最边起手时坐标可能略超出屏幕（y>height 或 x<0），
+    // 旧逻辑 fromBottom<0 直接拒绝 ⇒ 必须离角落一点才拉得出来。这里先钳到屏幕内再判。
+    CGFloat x = MAX(0.0, MIN(size.width, p.x));
+    CGFloat y = MAX(0.0, MIN(size.height, p.y));
+    CGFloat fromBottom = size.height - y;
+    if (fromBottom > radius) return NO;
+    if (SLCornerLeftEnabled() && hypot(x, fromBottom) <= radius) {
+        if (outLeft) *outLeft = YES;
+        return YES;
+    }
+    CGFloat fromRight = size.width - x;
+    if (SLCornerRightEnabled() && hypot(fromRight, fromBottom) <= radius) {
+        if (outLeft) *outLeft = NO;
+        return YES;
+    }
+    return NO;
 }
 
 @implementation SLRadialGestureRecognizer {
@@ -147,13 +160,13 @@ static BOOL SLLooksLikeCornerPull(CGFloat inward, CGFloat upward) {
             self.state = UIGestureRecognizerStateFailed;
             return;
         }
-        if (!SLLooksLikeCornerPull(inward, upward)) {
+        if (!SLRadialPullSatisfied(inward, upward)) {
             // 仍可能是「斜向」拉出的前几帧：保持 Armed，继续观察，不接管。
             // 位移已经明显（>24pt）还卡着 ⇒ 打一条原因，真机日志能直接看出是哪一条卡住。
             if (!_loggedBlock && (fabs(inward) > 24.0 || fabs(upward) > 24.0)) {
                 _loggedBlock = YES;
                 SLLog(@"[arc] 明显示意但未达标 inward=%.0f upward=%.0f ⇒ %@（阈值 %.0f/%.0f 比例 %.2f~%.2f）",
-                      inward, upward, SLPullBlockReason(inward, upward),
+                      inward, upward, SLRadialPullBlockReasonText(inward, upward),
                       SLInwardThreshold, SLUpwardThreshold,
                       SLMinUpwardRatio, SLVerticalUpwardRatio);
             }

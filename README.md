@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.90）
+# 轻窗 Slip（PoC · v0.1.91）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -88,6 +88,13 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.91**：底角手势「贴最角落就能拉出来 + App 界面里也能拉出来」
+  - **最角落拉不出来（要离角落一点距离）**：`SLRadialHitCorner` 原来在 `fromBottom < 0`（起手点 y 略超屏底）或 `x < 0`（略超出屏左）时直接拒绝——真机贴最角落按下时坐标常常正好压线/溢出 1pt，于是必须离角落一点才落进触发圆。现在先把点钳到屏幕矩形内（`x∈[0,W]`、`y∈[0,H]`）再算 `fromBottom / fromRight` 与到直角距离，**最贴边的起手也算命中**。与 `hasRadialCornerAtPoint:` 共用同一函数，系统手势认领与本地识别器判定一致。
+  - **App 界面里拉不出来**：`SLRadialGestureRecognizer` 挂在 `SBHomeScreenViewController.view.window` 上，只收得到主屏窗口的触摸——SpringBoard 在前台 App 时触摸直接进了 App 的远程 scene，根本不到这个 window。现在把角手势的**识别状态机搬进全局通道**：`_UISystemGestureManager` 上的 `SLDockSystemGestureRecognizer`（`shouldReceiveTouch` / `shouldBegin` 早已认领底角）在 `handleDockGesture:` 里跑一套与 `SLRadialGestureRecognizer` 完全一致的判定（按下记录 `down/left` → Changed 算 `inward/upward` → 反向超 24pt 放弃 → `SLRadialPullSatisfied` 达标才 claim → `[[SLFanMenu shared] showLeftCorner:atPoint:]` / `updateWithPoint:` → Ended/Cancelled 走与 `SLTriggerView finishArcGesture:` 相同的收尾：保持挂起 / 未选中 / 选中提交），校验阈值/原因文本拆成导出函数 `SLRadialPullSatisfied` / `SLRadialPullBlockReasonText` 两边共用，不会各写一份跑偏。
+  - **接管时机**：判定期间 `cancelsTouchesInView` 保持 NO（不挡 App 正常点按/滚动），斜向拉出达标那一刻才置 YES 取消送往 App 的整串触摸；松手/放弃时恢复 NO。
+  - **避免桌面双触发**：系统通道注册成功（`SLRadialSetSystemChannelActive(YES)`）后，主屏 window 上的本地 `SLRadialGestureRecognizer` 在 `gestureRecognizerShouldBegin:` 直接让位；注册失败仍自动回落到本地识别器。
+  - **附件**：`SLFanMenu commitHandler` 在系统手势注册时兜底赋值（即使 `SLTriggerView` 尚未创建也能提交选中项）。
+  - 日志新增：`[arc] 系统通道角区按下 于=(…) 角=… 触发范围=…pt`、`[arc] 系统通道 明显示意但未达标 inward=… upward=… ⇒ <原因>`、`[radial] 系统通道 角手势开始 角=… 起点=(…) inward=… upward=…`、`[arc] 系统通道 未达标就松手 …`、`[radial] 系统通道 松手 ⇒ 打开小窗 …`。
 - **v0.1.90**：范围要「真的画在屏幕角落」+ 圆弧「碰到才显示、拖把手时不显示」
   - **范围画在真实屏幕角落（不再只是设置页里的缩略图）**：进 设置 → 底角手势 → 识别范围 页时，自动在**真实屏幕的两个底角**上叠一层 1:1 范围（`SLRadialCornerOverlay`，独立 `UIWindow`，层级 `StatusBar + 5` 盖在设置窗口 `StatusBar + 2` 之上）：
     - 蓝色四分之一圆 = 触发范围（直角就贴屏幕左下/右下角，半径 = 设置值，真机实测的识别区就是它）；
@@ -1139,6 +1146,12 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
     - 点一下示意图 ⇒ 整屏 1:1 预览：蓝弧/橙带与实际手势区尺寸一致（左下角以屏幕左下直角为圆心），暗底 + 顶部文案「实际范围预览（1:1）· 左下角 · 点任意处关闭」；日志 `[settings] 打开识别范围全屏预览 触发=… 命中=…`；点任意处关闭。
     - 悬挂新条件：把浮卡拖到**左上角**，必须**同时贴到左边缘和顶部边缘**（卡片左侧/top 与屏幕边齐平）松手才 `[window] 吸附 左上角 缝=(左0 右… 顶0 底…)`；只贴左边缘但停在屏幕中段松手 ⇒ `[window] 松手自由停留 缝=(左0 右… 底…)` + `[window] 只贴一边不悬挂 贴=(左1 右0 顶0 底0) 需两边同时贴边`。
     - 右下 / 左下 / 右上 同理：各自必须贴到对应的两条边（右下=右+底、左下=左+底、右上=右+顶）。松开前把卡片往角上顶到底（中心被夹住）就能稳定触发。
+26e. **v0.1.91 逐项验收（最角落可拉 + App 界面可拉）**：
+    - **贴死最角落**：在左下角/右下角的屏幕直角顶点上按下（手指几乎贴着屏幕边/圆角），斜向往内上划 ⇒ 日志应出 `[arc] 系统通道角区按下 于=(…) 角=左下/右下`，稍动即 `[radial] 系统通道 角手势开始 角=… 起点=(…)`，扇形菜单展开；不再需要先离开角落几毫米。
+    - **App 界面里也能拉**：打开任意全屏 App（如设置/抖音/浏览器），从底角斜向拉出 ⇒ 同样出现 `[arc] 系统通道角区按下` → `[radial] 系统通道 角手势开始`，菜单在 App 上方展开；滑选松手 ⇒ `[radial] 系统通道 松手 ⇒ 打开小窗 <bundle>` / `⇒ 更多`，小窗打开。纯垂直上滑（回主屏）与几乎水平内拉不接管，App 照常滚动/点按。
+    - **桌面不双触发**：回主屏从底角拉出，只应有一条 `[radial] 系统通道 角手势开始`（本地 `[arc] 斜向拉出达标` 不应同时出现）。
+    - **优先级不变**：悬挂卡上按下仍是 `[window] 系统手势吞悬挂卡`（不进角手势）；浮卡控制区仍是 `[window] 系统手势保护浮卡控制区`。
+    - 若拉不出来，看三条诊断日志：`[arc] 系统通道 明显示意但未达标 … ⇒ <内拉不足/上拉不足/太陡/太平>`、`[arc] 系统通道 反向位移超余量 … ⇒ 交还系统`、`[arc] 系统通道 未达标就松手 …`。
 26d. **v0.1.90 逐项验收（真实角落范围 + 圆弧碰到才显示）**：
     - 进 设置 → 底角手势 → 识别范围：**屏幕最底下的左右角上**直接出现蓝色四分之一圆（半径 = 触发范围值，直角贴屏幕角）＋橙色环带＋灰点图标落位＋角上一行 `触发 xx · 命中 xx · 半径 xx`；日志 `[radial] 真实角落范围叠加层 显示 触发=… 命中=… 左=1 右=1`。
     - 拖「触发范围」滑条 ⇒ 屏幕角落那圈蓝弧实时涨缩（表头缩略图同时变）；拖「命中范围」⇒ 橙带实时变宽/变窄；滑条与返回键照常能点（叠加层不吃触摸）。

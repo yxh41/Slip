@@ -3599,6 +3599,8 @@ static NSTimer *sSLDedupeTimer = nil;
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
     if (g != _arc) return YES;
     if (self.hidden || !self.window) return NO;
+    // v0.1.91：系统手势全局通道已注册（能收到 App 前台触摸）⇒ 本地识别器让位，避免桌面双触发
+    if (SLRadialSystemChannelActive()) return NO;
     return SLRadialEnabled();
 }
 
