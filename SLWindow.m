@@ -10,6 +10,8 @@
 #import <stdlib.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import <dlfcn.h>
+#import <mach/mach_time.h>
 
 typedef NS_ENUM(NSInteger, SLWindowState) {
     SLWindowStateFloat = 0,
@@ -991,11 +993,99 @@ static BOOL SLTargetIsFullscreenForeground(NSString *bundleId) {
     return [SLFrontmostAppBundleId() isEqualToString:bundleId];
 }
 
-/// v0.1.95：把当前全屏前台的目标 App 退回桌面，避免「全屏 + 浮窗」同时存在。
+/// v0.1.97：模拟一次物理 Home 键按下（IOHID keyboard usagePage=0x0C usage=0x40）。
+/// 走 SpringBoard 的 _menuButtonDown:/_menuButtonUp:，Face ID 机型同样消费该事件源。
+typedef void *(*SLHIDKeyboardEventCreator)(CFAllocatorRef, uint64_t, uint16_t, uint16_t, Boolean, uint32_t);
+static BOOL SLSimulateHomeButtonHID(UIApplication *sb) {
+    SEL downSel = NSSelectorFromString(@"_menuButtonDown:");
+    SEL upSel = NSSelectorFromString(@"_menuButtonUp:");
+    if (![sb respondsToSelector:downSel] || ![sb respondsToSelector:upSel]) return NO;
+    void *handle = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_NOW);
+    if (!handle) return NO;
+    SLHIDKeyboardEventCreator create = (SLHIDKeyboardEventCreator)dlsym(handle, "IOHIDEventCreateKeyboardEvent");
+    if (!create) return NO;
+    @try {
+        void *evDown = create(kCFAllocatorDefault, mach_absolute_time(), 0x0C, 0x40, YES, 0);
+        if (!evDown) return NO;
+        ((void (*)(id, SEL, void *))objc_msgSend)(sb, downSel, evDown);
+        CFRelease((CFTypeRef)evDown);
+        void *evUp = create(kCFAllocatorDefault, mach_absolute_time(), 0x0C, 0x40, NO, 0);
+        if (!evUp) return NO;
+        ((void (*)(id, SEL, void *))objc_msgSend)(sb, upSel, evUp);
+        CFRelease((CFTypeRef)evUp);
+        return YES;
+    } @catch (NSException *e) {
+        SLLog(@"[window] 模拟 Home HID 异常: %@", e.reason);
+        return NO;
+    }
+}
+
+/// v0.1.97：所有退桌面入口都失败时，一次性打印真机 SpringBoard 上与 home/menu/deactivate 相关的方法名，
+/// 下一次按真实 selector 精确接入，避免继续盲试。
+static BOOL sSLHomeProbeLogged = NO;
+static void SLProbeHomeSelectorsOnce(void) {
+    if (sSLHomeProbeLogged) return;
+    sSLHomeProbeLogged = YES;
+    NSArray<NSString *> *keys = @[ @"home", @"Home", @"menu", @"Menu", @"deactivate", @"Deactivate",
+                                   @"ReturnToHome", @"background", @"Background", @"transitionRequest" ];
+    for (NSString *cn in @[ @"SpringBoard", @"SBMainWorkspace", @"SBUIController", @"SBSceneManagerCoordinator" ]) {
+        Class c = NSClassFromString(cn);
+        id obj = nil;
+        if ([cn isEqualToString:@"SpringBoard"]) {
+            obj = [UIApplication sharedApplication];
+        } else if (c && [c respondsToSelector:NSSelectorFromString(@"sharedInstance")]) {
+            obj = ((id (*)(id, SEL))objc_msgSend)(c, NSSelectorFromString(@"sharedInstance"));
+        } else if (c && [c respondsToSelector:NSSelectorFromString(@"sharedInstanceIfExists")]) {
+            obj = ((id (*)(id, SEL))objc_msgSend)(c, NSSelectorFromString(@"sharedInstanceIfExists"));
+        }
+        if (!obj) continue;
+        NSMutableArray<NSString *> *hits = [NSMutableArray array];
+        for (Class cur = [obj class]; cur && cur != [NSObject class]; cur = class_getSuperclass(cur)) {
+            unsigned int count = 0;
+            Method *ms = class_copyMethodList(cur, &count);
+            for (unsigned int i = 0; i < count; i++) {
+                NSString *nm = NSStringFromSelector(method_getName(ms[i]));
+                for (NSString *k in keys) {
+                    if ([nm containsString:k]) { [hits addObject:nm]; break; }
+                }
+            }
+            if (ms) free(ms);
+        }
+        NSArray<NSString *> *shown = [hits count] > 36 ? [hits subarrayWithRange:NSMakeRange(0, 36)] : hits;
+        SLLog(@"[window] 退桌面探针 %@（%lu 个）⇒ %@", cn, (unsigned long)[hits count],
+              [shown count] > 0 ? [shown componentsJoinedByString:@", "] : @"无匹配方法");
+    }
+}
+
+/// v0.1.95 ~ v0.1.97：把当前全屏前台的目标 App 退回桌面，避免「全屏 + 浮窗」同时存在。
 /// 按可用私有入口依次降级，全部 respondsToSelector + @try 包裹；返回实际使用的入口名。
 static NSString *SLDismissFullscreenForSmallWindow(NSString *bundleId) {
     UIApplication *sb = [UIApplication sharedApplication];
     NSMutableArray<NSString *> *tried = [NSMutableArray array];
+
+    // 1) SBUIController：iOS 16 上仍可能保留单击 Home 事件入口
+    Class uiCls = NSClassFromString(@"SBUIController");
+    id ui = nil;
+    if (uiCls && [uiCls respondsToSelector:NSSelectorFromString(@"sharedInstanceIfExists")]) {
+        ui = ((id (*)(id, SEL))objc_msgSend)(uiCls, NSSelectorFromString(@"sharedInstanceIfExists"));
+    }
+    if (!ui && uiCls && [uiCls respondsToSelector:NSSelectorFromString(@"sharedInstance")]) {
+        ui = ((id (*)(id, SEL))objc_msgSend)(uiCls, NSSelectorFromString(@"sharedInstance"));
+    }
+    for (NSString *nm in @[ @"handleHomeButtonSinglePressUp", @"clickedMenuButton" ]) {
+        SEL sel = NSSelectorFromString(nm);
+        if (ui && [ui respondsToSelector:sel]) {
+            @try {
+                ((void (*)(id, SEL))objc_msgSend)(ui, sel);
+                return [@"SBUIController." stringByAppendingString:nm];
+            } @catch (NSException *e) {
+                [tried addObject:[NSString stringWithFormat:@"UIController %@异常:%@", nm, e.reason]];
+            }
+        }
+    }
+
+    // 2) 物理 Home 键 HID 事件（_menuButtonDown:/Up: + IOHIDEvent）
+    if (SLSimulateHomeButtonHID(sb)) return @"SpringBoard._menuButtonDown:/_menuButtonUp:(HID)";
 
     SEL deactSel = NSSelectorFromString(@"deactivateApplication:");
     Class wsCls = NSClassFromString(@"SBMainWorkspace");
@@ -1016,6 +1106,21 @@ static NSString *SLDismissFullscreenForSmallWindow(NSString *bundleId) {
             return @"SBMainWorkspace.deactivateApplication:";
         } @catch (NSException *e) {
             [tried addObject:[NSString stringWithFormat:@"deactivateApplication异常:%@", e.reason]];
+        }
+    }
+
+    // 3) SBMainWorkspace 回主屏转场请求
+    SEL reqSel = NSSelectorFromString(@"transitionRequestForActivationReturnToHome");
+    SEL execSel = NSSelectorFromString(@"executeTransitionRequest:");
+    if (ws && [ws respondsToSelector:reqSel] && [ws respondsToSelector:execSel]) {
+        @try {
+            id req = ((id (*)(id, SEL))objc_msgSend)(ws, reqSel);
+            if (req) {
+                ((void (*)(id, SEL, id))objc_msgSend)(ws, execSel, req);
+                return @"SBMainWorkspace.transitionRequestForActivationReturnToHome";
+            }
+        } @catch (NSException *e) {
+            [tried addObject:[NSString stringWithFormat:@"transitionRequest异常:%@", e.reason]];
         }
     }
     // v0.1.96：iOS 16 上 handleGotoHomeScreenShortcut: 挂在 SBMainWorkspace 而非 UIApplication
@@ -1055,6 +1160,7 @@ static NSString *SLDismissFullscreenForSmallWindow(NSString *bundleId) {
             [tried addObject:[NSString stringWithFormat:@"launchSpringBoard异常:%@", e.reason]];
         }
     }
+    SLProbeHomeSelectorsOnce();
     return [NSString stringWithFormat:@"无可用入口(%@)", [tried componentsJoinedByString:@"|"]];
 }
 
@@ -2532,6 +2638,7 @@ static NSTimer *sSLDedupeTimer = nil;
     }
     if (next >= timeout) {
         SLLog(@"[window] 全屏退场超时 ⇒ 放弃开窗避免双份 目标=%@ 等待=%.2fs", bundleId, next);
+        SLProbeHomeSelectorsOnce();
         return;
     }
     if (retries == 0 && next >= retryAt) {

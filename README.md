@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.96）
+# 轻窗 Slip（PoC · v0.1.97）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -95,6 +95,11 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
   - **避免桌面双触发**：系统通道注册成功（`SLRadialSetSystemChannelActive(YES)`）后，主屏 window 上的本地 `SLRadialGestureRecognizer` 在 `gestureRecognizerShouldBegin:` 直接让位；注册失败仍自动回落到本地识别器。
   - **附件**：`SLFanMenu commitHandler` 在系统手势注册时兜底赋值（即使 `SLTriggerView` 尚未创建也能提交选中项）。
   - 日志新增：`[arc] 系统通道角区按下 于=(…) 角=… 触发范围=…pt`、`[arc] 系统通道 明显示意但未达标 inward=… upward=… ⇒ <原因>`、`[radial] 系统通道 角手势开始 角=… 起点=(…) inward=… upward=…`、`[arc] 系统通道 未达标就松手 …`、`[radial] 系统通道 松手 ⇒ 打开小窗 …`。
+- **v0.1.97**：修「自动退桌面入口全部失效，必须手动上滑回桌面才成浮窗」
+  - **真机日志根因**：v0.1.96 两次尝试的都是 `launchApplicationWithIdentifier:com.apple.springboard`，该入口在本机 iOS 16 roothide 上**完全不触发回桌面**；`SBMainWorkspace.deactivateApplication:` / `handleGotoHomeScreenShortcut:`、`SpringBoard.handleGotoHomeScreenShortcut:`、`_simulateHomeButtonPress` 也都不存在。于是 6.0s 超时放弃开窗，用户手动上滑回桌面（日志 `上滑停驻 观察结束` 后 `全屏退场完成` 2.7~4.5s）才出现浮窗。
+  - **修复**：`SLDismissFullscreenForSmallWindow` 换成真实可触发 Home 的降级链：① `SBUIController.handleHomeButtonSinglePressUp` / `clickedMenuButton`；② **物理 Home 键 HID 事件** `IOHIDEventCreateKeyboardEvent(0x0C, 0x40)` + `SpringBoard._menuButtonDown:` / `_menuButtonUp:`（Face ID 机型同样消费）；③ `SBMainWorkspace.transitionRequestForActivationReturnToHome` + `executeTransitionRequest:`；其余旧入口兜底。全部 `respondsToSelector` + `@try`。
+  - **诊断兜底**：若 6.0s 仍超时或所有入口均不可用，`SLProbeHomeSelectorsOnce` 一次性打印真机 `SpringBoard` / `SBMainWorkspace` / `SBUIController` / `SBSceneManagerCoordinator` 中含 home/menu/deactivate/ReturnToHome/transitionRequest 的真实方法名，按实测 selector 精确接入。
+  - 保留 v0.1.96 的「布局真正离开目标 App 后才开窗」与去重二次确认。
 - **v0.1.96**：修「v0.1.95 退桌面未真正生效 ⇒ 3.5~4.5s 内仍是全屏+浮窗双份」
   - **真机日志根因**：`入口=launchApplicationWithIdentifier:com.apple.springboard`（前三级私有入口均不可用），该入口异步生效；0.30s 后开窗时显示布局仍是 `coord:com.tencent.mqq-default / 前台=com.tencent.mqq`，`去重 tick 命中布局=1 armed=0` 持续约 3.5~4.5s，期间全屏 App 与小窗同时显示。此后布局才切到主屏（`前台=<nil>`），用户再点图标打开该 App 时 v0.1.70 去重又立刻关掉小窗。
   - **修复**：① `SLDismissFullscreenForSmallWindow` 补 `SBMainWorkspace.handleGotoHomeScreenShortcut:`（iOS 16 上挂在 workspace 而非 UIApplication）；② `openWithBundleId:` 不再盲等 0.30s，改 `sl_waitFullscreenExitForBundleId:retryCount:elapsed:seq:` 以 0.05s 定频轮询 `SLTargetIsFullscreenForeground`，**确认系统显示布局与前台都离开目标 App 后才调 `sl_openWithBundleId:`**；3.0s 未退场再发一次退场请求，6.0s 超时放弃开窗以免双份，新触发序列 `sSLOpenWaitSeq` 废掉旧的等待链，`_dockHintWanted` 时立即让位给系统上滑停驻；③ 去重监控加连续 2 次命中确认且开局 1.5s 宽限，避免刚退桌面后 scene 激活瞬态抖动把小窗误关。
@@ -1188,6 +1193,10 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
     - 浮卡出现时**看不到**两枚圆弧（不常显）；手指按到卡片左下/右下角的圆弧位置（约 40×40 命中框内）⇒ 圆弧亮出，日志 `[window] 角落手柄 碰到圆弧 ⇒ 显示（侧=左/右）`；按住不放一直显示；松手约 0.6s 后淡出（`[window] 角落手柄 松手 0.6s 后淡出隐藏（碰圆弧再出现）`）。
     - 按住圆弧拖动 ⇒ 照旧拉伸改变卡片大小；松手后 0.6s 圆弧淡出。
     - 抓横条把手拖动卡片 ⇒ 圆弧**不出现**（若正好在显示会立刻收起，日志 `[window] 角落手柄 把手移动中 ⇒ 收起不显示`）；松手停住后圆弧也不自动冒出来。
+26k. **v0.1.97 逐项验收（无需手动上滑，自动退桌面后成浮窗）**：
+    - 全屏打开 QQ → 右下角扇形滑选 QQ ⇒ 应自动退回桌面并立刻出现浮窗，无需再手动上滑；日志 `入口=` 应为 `SBUIController.handleHomeButtonSinglePressUp` 或 `SpringBoard._menuButtonDown:/_menuButtonUp:(HID)` 或 `SBMainWorkspace.transitionRequestForActivationReturnToHome` 之一，随后 `[window] 全屏退场完成 ⇒ 开浮窗 等待=…s`。
+    - 全程无「全屏 + 浮窗」双份；开机后第一次若出现 `[window] 退桌面探针 ...`，把这几行发我即可按真机真实 selector 精确收敛。
+    - 系统「上滑停驻」与从桌面/别的 App 开浮窗仍走原路径，不触发退桌面。
 26j. **v0.1.96 逐项验收（全屏退场完成后才开小窗，全程不双份）**：
     - 全屏打开 App（如 QQ）→ 右下角扇形滑选 QQ 开小窗 ⇒ 依次出现 `[window] 全屏前台同名 App ⇒ 请求退回桌面，等布局离开后再开浮窗`、`[window] 全屏退场完成 ⇒ 开浮窗 目标=… 等待=…s`，**之后**才出现 `[window] 多窗口 打开` / `[host] 启动目标`；退场完成前不应出现 `[window] open bundle=…`。
     - 全屏画面退到桌面、只剩一张浮窗，不出现「全屏 + 浮窗」同时可见的过渡期；若出现 `[window] 全屏退场超时 ⇒ 放弃开窗避免双份`，说明本机退桌面入口失效，把该行 `入口=` 日志发我继续调整。
