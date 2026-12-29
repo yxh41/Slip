@@ -3494,6 +3494,8 @@ static NSTimer *sSLDedupeTimer = nil;
     UIPanGestureRecognizer *_pan;
     __weak UIView *_recognizerHost;
     BOOL _fanActive;
+    BOOL _pendingLeft;
+    CGPoint _pendingCenter;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -3538,15 +3540,17 @@ static NSTimer *sSLDedupeTimer = nil;
     CGPoint c = CGPointZero;
     CGFloat ang = 0.0;
     if (!SLPointInTriggerArc(p, self.bounds.size, &left, &c, &ang)) return NO;
-    _fanActive = YES;
-    // 弧带起手即接管这次触摸，避免主屏图标/其他插件手势抢串。
+    // v0.1.86：这里只判定、不展开——展开挪到 Began。以前在 shouldBegin 就 show，
+    // 一旦 pan 因「只是点了一下 / 没到位移阈值」而 Failed，就没人再通知我们收尾，
+    // 扇形只能挂着等 6s 看门狗（真机日志里 3/5 次是 `超时自动收起（未收到手势结束）`）。
+    // 放到 Began 之后：展开必然配对一个 Ended/Cancelled，残留彻底消失。
+    _pendingLeft = left;
+    _pendingCenter = [self convertPoint:c toView:nil];
+    // 起手即接管这次触摸，避免主屏图标/其他插件手势抢串。
     _pan.cancelsTouchesInView = YES;
-    CGPoint screenC = [self convertPoint:c toView:nil];
-    SLLog(@"[trigger] 弧带起手 (%.0f,%.0f) 角=%@ 圆心=(%.0f,%.0f) 弧角=%.0f° 半径=%.0fpt 带宽=%.0fpt 弧长=%.0f° 提示=%@",
-          p.x, p.y, left ? @"左下" : @"右下", screenC.x, screenC.y, ang,
-          SLTriggerArcRadius(), SLTriggerArcWidth(), SLTriggerArcLength(),
-          SLSettingBool(@"arcHint", YES) ? @"开" : @"关");
-    [[SLFanMenu shared] showLeftCorner:left center:screenC];
+    SLLog(@"[trigger] 弧带起手 (%.0f,%.0f) 角=%@ 圆心=(%.0f,%.0f) 弧角=%.0f° 半径=%.0fpt 弧长=%.0f°",
+          p.x, p.y, left ? @"左下" : @"右下", _pendingCenter.x, _pendingCenter.y, ang,
+          SLTriggerArcRadius(), SLTriggerArcLength());
     return YES;
 }
 
@@ -3556,20 +3560,7 @@ static NSTimer *sSLDedupeTimer = nil;
 
 #pragma mark - 扇形滑选
 
-- (void)handleTriggerPan:(UIPanGestureRecognizer *)pan {
-    UIGestureRecognizerState st = pan.state;
-    if (st == UIGestureRecognizerStateBegan) {
-        // v0.1.84：Began 绝不能清 _fanActive —— 扇形在 shouldBegin 里就已展开，
-        // 清掉会导致后续 Changed/Ended 全被挡掉，扇形停在屏幕上收不回去。
-        if (_fanActive) SLLog(@"[trigger] 扇形手势开始");
-        return;
-    }
-    if (st == UIGestureRecognizerStateChanged) {
-        if (!_fanActive) return;
-        [[SLFanMenu shared] updateWithPoint:[pan locationInView:self]];
-        return;
-    }
-    if (st != UIGestureRecognizerStateEnded && st != UIGestureRecognizerStateCancelled) return;
+- (void)endFanWithState:(UIGestureRecognizerState)st {
     if (!_fanActive) return;
     _fanActive = NO;
     _pan.cancelsTouchesInView = NO;
@@ -3584,6 +3575,28 @@ static NSTimer *sSLDedupeTimer = nil;
         [SLWindow openOrFocusBundleId:bid];
     } else {
         SLLog(@"[trigger] 扇形松手 ⇒ 取消（未选中应用或手势被取消）");
+    }
+}
+
+- (void)handleTriggerPan:(UIPanGestureRecognizer *)pan {
+    UIGestureRecognizerState st = pan.state;
+    if (st == UIGestureRecognizerStateBegan) {
+        if (_fanActive) return;
+        _fanActive = YES;
+        [[SLFanMenu shared] showLeftCorner:_pendingLeft center:_pendingCenter];
+        [[SLFanMenu shared] updateWithPoint:[pan locationInView:self]];
+        SLLog(@"[trigger] 扇形手势开始");
+        return;
+    }
+    if (st == UIGestureRecognizerStateChanged) {
+        if (!_fanActive) return;
+        [[SLFanMenu shared] updateWithPoint:[pan locationInView:self]];
+        return;
+    }
+    if (st == UIGestureRecognizerStateEnded || st == UIGestureRecognizerStateCancelled
+        || st == UIGestureRecognizerStateFailed) {
+        [self endFanWithState:st];
+        return;
     }
 }
 

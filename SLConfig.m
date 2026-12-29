@@ -442,29 +442,20 @@ BOOL SLPointInTriggerArc(CGPoint p, CGSize size, BOOL *outLeft, CGPoint *outCent
     CGFloat L = SLTriggerArcLength();
     BOOL left = (p.x <= size.width / 2.0);
     CGPoint c = CGPointMake(left ? R : (size.width - R), size.height - R);
-    CGFloat dx = p.x - c.x;
-    CGFloat dy = c.y - p.y;   // 向上为正
-    CGFloat adx = fabs(dx);
+    // v0.1.86：起手区从「R-W..R 的细环」改成「角落整块方区 + 沿边延伸条」。
+    // 细环把物理角落本身（距圆心 > R）和最底边都排除在外，手指从最角落起手几乎必失手，
+    // 真机日志里多次只 touch 一下就收不到手势。改为整块后：角落 56×56 任意点都能起手。
+    CGFloat dx = left ? p.x : (size.width - p.x);   // 距侧边
+    CGFloat dy = size.height - p.y;                 // 距底边（向上为正）
+    CGFloat ang = atan2(MAX(dy, 0.0), MAX(dx, 0.0)) * 180.0 / M_PI;   // 0°=贴底边, 90°=贴侧边
+    CGFloat ext = (L > 90.0) ? R * (L - 90.0) * M_PI / 180.0 : 0.0;
     BOOL hit = NO;
-    CGFloat ang = 0.0;
-
-    if (dy <= 0.0 && ((left && dx <= 0.0) || (!left && dx >= 0.0))) {
-        // 圆角象限：距圆心落在 [R-W, R] 的窄环内
-        CGFloat dist = hypot(dx, dy);
-        ang = atan2(adx, -dy) * 180.0 / M_PI;
-        hit = (dist >= R - W && dist <= R && ang <= MIN(90.0, L));
-    } else if (dy <= 0.0 && L > 90.0) {
-        // 沿底边延伸段
-        CGFloat ext = R * (L - 90.0) * M_PI / 180.0;
-        BOOL inward = left ? (dx > 0.0) : (dx < 0.0);
-        hit = (inward && adx <= ext && -dy >= R - W && -dy <= R);
-        ang = 90.0 + atan2(adx, R) * 180.0 / M_PI;
-    } else if (dy > 0.0 && L > 90.0) {
-        // 沿侧边延伸段
-        CGFloat ext = R * (L - 90.0) * M_PI / 180.0;
-        BOOL side = left ? (dx < 0.0) : (dx > 0.0);
-        hit = (side && dy <= ext && adx >= R - W && adx <= R);
-        ang = 90.0 + atan2(dy, R) * 180.0 / M_PI;
+    if (dx <= R && dy <= R) {
+        hit = YES;                                  // 角落方区：含物理角落与圆角内侧
+    } else if (ext > 0.0 && dy <= W && dx <= R + ext) {
+        hit = (dy >= 0.0);                          // 沿底边延伸条
+    } else if (ext > 0.0 && dx <= W && dy <= R + ext) {
+        hit = (dx >= 0.0);                          // 沿侧边延伸条
     }
     if (outLeft) *outLeft = left;
     if (outCenter) *outCenter = c;

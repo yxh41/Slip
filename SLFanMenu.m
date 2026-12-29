@@ -79,6 +79,14 @@ static UIImage *SLFanIconForBundleId(NSString *bid) {
                        self.cornerCenter.y + r * sin(rad));
 }
 
+/// v0.1.86：把手指位置换算成「扇区内角度偏移」（0°=贴底边一侧的起点，跨度=贴侧边一侧的终点）。
+/// 与 angleForIndex 同一套角度约定，滑选用它做扇区命中，不再依赖「离图标中心多近」。
+- (CGFloat)spanOffsetForPoint:(CGPoint)p {
+    CGFloat ang = atan2(p.y - self.cornerCenter.y, p.x - self.cornerCenter.x) * 180.0 / M_PI;
+    if (self.leftCorner) return (-SLFanSafeDegrees) - ang;              // -3° → -87°
+    return ang - (-180.0 + SLFanSafeDegrees);                           // -177° → -93°
+}
+
 /// v0.1.85：Free 的「更多」入口——渐变圆盘 + 横排三点（比例取自 40dp 圆盘内 24dp 图标）。
 - (void)drawMoreItemAt:(CGPoint)c diameter:(CGFloat)diameter {
     CGFloat r = diameter / 2.0;
@@ -130,20 +138,7 @@ static UIImage *SLFanIconForBundleId(NSString *bid) {
     sector.lineWidth = 1.0;
     [sector stroke];
 
-    // 起手亮弧提示：与屏幕圆角同心，可在设置里关掉
-    if (SLSettingBool(@"arcHint", YES)) {
-        CGFloat hintR = SLTriggerArcRadius() - SLTriggerArcWidth() * 0.5;
-        CGFloat h0 = (left ? -SLFanSafeDegrees : (-180.0 + SLFanSafeDegrees)) * M_PI / 180.0;
-        CGFloat h1 = (left ? -(SLFanSafeDegrees + SLFanSpanDegrees)
-                           : (-180.0 + SLFanSafeDegrees + SLFanSpanDegrees)) * M_PI / 180.0;
-        UIBezierPath *hint = [UIBezierPath bezierPathWithArcCenter:self.cornerCenter
-                                                            radius:hintR
-                                                        startAngle:h0 endAngle:h1 clockwise:cw];
-        [[UIColor.whiteColor colorWithAlphaComponent:0.72] setStroke];
-        hint.lineWidth = 4.0;
-        hint.lineCapStyle = kCGLineCapRound;
-        [hint stroke];
-    }
+    // v0.1.86：起手亮弧提示已按要求移除（不再绘制同心亮弧）。
 
     // 各格：真实图标（圆形裁切）/ 「更多」三点圆盘；仅选中项显示名称
     for (NSInteger i = 0; i < (NSInteger)self.items.count; i++) {
@@ -293,33 +288,47 @@ static UIImage *SLFanIconForBundleId(NSString *bid) {
     });
 }
 
+/// v0.1.86：滑选改为「扇区角度命中」——手指离开角落死区后，只要方向落在某格的扇区内
+/// 就选中该格，不再要求手指精确落在图标那颗小圆里（旧逻辑要求 44×0.95/1.30pt 内，
+/// 真机上手指拖到扇面中部往往够不到图标中心，日志里完全没有 `[fan] 滑选`）。
 - (NSString *)updateWithPoint:(CGPoint)point {
     if (!_view || _view.items.count == 0) return nil;
+    NSInteger n = (NSInteger)_view.items.count;
+    CGFloat R = [_view iconRadius];
+    CGFloat dist = hypot(point.x - _view.cornerCenter.x, point.y - _view.cornerCenter.y);
+    CGFloat u = [_view spanOffsetForPoint:point];
+    CGFloat step = SLFanSpanDegrees / (CGFloat)n;
+    // 半径死区：太靠角落不选（起手微动不误选）；已有选中时阈值更低（滞回）
+    CGFloat enterDist = MAX(48.0, R * 0.30);
+    CGFloat keepDist = MAX(34.0, R * 0.20);
+    // 角度容差：默认 ±0.65 格，已有选中时放宽到 ±0.80 格，并封顶防「偏到别的方向还粘着」；
+    // 只有一格（没收藏，仅「更多」）时放宽到整片扇面，怎么划都算命中。
+    CGFloat enterTol = MIN(step * 0.65, (n == 1) ? 42.0 : 30.0);
+    CGFloat keepTol = MIN(step * 0.80, (n == 1) ? 48.0 : 36.0);
+
+    NSInteger nearest = -1;
+    CGFloat nearestOff = CGFLOAT_MAX;
+    for (NSInteger i = 0; i < n; i++) {
+        CGFloat centerU = ((CGFloat)i + 0.5) * step;
+        CGFloat off = fabs(u - centerU);
+        if (off < nearestOff) { nearestOff = off; nearest = i; }
+    }
+    BOOL hadSel = (_selectedIndex >= 0 && _selectedIndex < n);
     NSInteger idx = -1;
-    CGFloat enterR = SLFanIconDiameter * 0.95;
-    CGFloat keepR = SLFanIconDiameter * 1.30;
-    // 先看上一个高亮项是否仍在「保持半径」内（滞回，防边界抖动），否则取最近且在「进入半径」内的项。
-    if (_selectedIndex >= 0 && _selectedIndex < (NSInteger)_view.items.count) {
-        CGPoint pc = [_view centerForIndex:_selectedIndex];
-        if (hypot(point.x - pc.x, point.y - pc.y) <= keepR) idx = _selectedIndex;
+    if (hadSel) {
+        // 先看上一个高亮项是否仍在「保持容差/保持半径」内（滞回，防边界抖动）
+        CGFloat keepU = ((CGFloat)_selectedIndex + 0.5) * step;
+        if (fabs(u - keepU) <= keepTol && dist >= keepDist) idx = _selectedIndex;
     }
-    if (idx < 0) {
-        CGFloat best = CGFLOAT_MAX;
-        NSInteger bestIdx = -1;
-        for (NSInteger i = 0; i < (NSInteger)_view.items.count; i++) {
-            CGPoint c = [_view centerForIndex:i];
-            CGFloat d = hypot(point.x - c.x, point.y - c.y);
-            if (d < best) { best = d; bestIdx = i; }
-        }
-        if (bestIdx >= 0 && best <= enterR) idx = bestIdx;
-    }
+    if (idx < 0 && nearest >= 0 && nearestOff <= enterTol && dist >= enterDist) idx = nearest;
+
     if (idx != _selectedIndex) {
         _selectedIndex = idx;
         _view.selectedIndex = idx;
         [_view setNeedsDisplay];
         _selectedBundleId = (idx >= 0) ? _view.items[idx][@"bid"] : nil;
         if (idx >= 0) {
-            SLLog(@"[fan] 滑选 %@ (%@) 槽=%ld", _view.items[idx][@"name"],
+            SLLog(@"[fan] 滑选 %@ (%@) 槽=%ld", _view.items[idx][@"name"] ?: @"?",
                   _selectedBundleId ?: @"更多", (long)idx);
         } else {
             SLLog(@"[fan] 滑出扇区 ⇒ 取消高亮");

@@ -354,7 +354,7 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
         case SLSettingsSectionTarget: return 1;
         case SLSettingsSectionOpenMode: return 1;
         case SLSettingsSectionScale: return 3;
-        case SLSettingsSectionGestures: return 5;
+        case SLSettingsSectionGestures: return 4;
         case SLSettingsSectionFavorites: return 1;
         case SLSettingsSectionReset: return 1;
         default: return 0;
@@ -402,8 +402,8 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
             cell.accessoryView = sw;
         }
         NSArray<NSString *> *titles = @[ @"自动吸附", @"把手上/下滑快滑", @"点按把手切形态",
-                                         @"角落弧手势扇形菜单", @"弧手势亮弧提示" ];
-        NSArray<NSString *> *keys = @[ @"autoDock", @"stowSwipe", @"tapToggle", @"arcGesture", @"arcHint" ];
+                                         @"角落弧手势扇形菜单" ];
+        NSArray<NSString *> *keys = @[ @"autoDock", @"stowSwipe", @"tapToggle", @"arcGesture" ];
         NSInteger row = indexPath.row;
         cell.textLabel.text = (row < (NSInteger)titles.count) ? titles[row] : @"";
         UISwitch *sw = (UISwitch *)cell.accessoryView;
@@ -470,7 +470,7 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
 }
 
 - (void)switchChanged:(UISwitch *)sw {
-    NSArray<NSString *> *keys = @[ @"autoDock", @"stowSwipe", @"tapToggle", @"arcGesture", @"arcHint" ];
+    NSArray<NSString *> *keys = @[ @"autoDock", @"stowSwipe", @"tapToggle", @"arcGesture" ];
     NSInteger row = sw.tag - 200;
     if (row < 0 || row >= (NSInteger)keys.count) return;
     SLSetSettingBool(keys[row], sw.isOn);
@@ -663,11 +663,11 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
     UIWindow *prev = _window.isKeyWindow ? nil : (scene.keyWindow ?: [UIApplication sharedApplication].keyWindow);
     _previousKeyWindow = (prev && prev != _window) ? prev : nil;
     [_window makeKeyAndVisible];
-    SLLog(@"[settings] 显示 目标=%@ openMode=%@ scale=%.0f%% corner=%d autoDock=%d stow=%d tap=%d arcGesture=%d arcHint=%d radius=%.0f° 收藏=%lu",
+    SLLog(@"[settings] 显示 目标=%@ openMode=%@ scale=%.0f%% corner=%d autoDock=%d stow=%d tap=%d arcGesture=%d radius=%.0f° 收藏=%lu",
           SLTargetBundleId(), SLSettingString(@"openMode", @"float"), SLCardScale() * 100.0,
           SLSettingBool(@"cornerResize", YES), SLSettingBool(@"autoDock", YES),
           SLSettingBool(@"stowSwipe", YES), SLSettingBool(@"tapToggle", YES),
-          SLSettingBool(@"arcGesture", YES), SLSettingBool(@"arcHint", YES),
+          SLSettingBool(@"arcGesture", YES),
           SLCardCornerRadius(), (unsigned long)SLFavorites().count);
 }
 
