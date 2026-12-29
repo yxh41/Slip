@@ -952,6 +952,8 @@ static CGPoint sSLGlobalCtlVelocity = {0, 0};
 static BOOL sSLGlobalCtlDriving = NO;   // 已越过起手阈值 ⇒ 开始驱动拖动/拉伸
 static BOOL sSLGlobalCtlEnded = NO;
 static NSUInteger sSLGlobalCtlLogCount = 0;
+/// v0.1.96：全屏退场等待序列（新触发废掉旧等待链，避免重复开窗）
+static NSUInteger sSLOpenWaitSeq = 0;
 
 static NSString *SLControlKindName(SLControlKind kind) {
     switch (kind) {
@@ -1014,6 +1016,16 @@ static NSString *SLDismissFullscreenForSmallWindow(NSString *bundleId) {
             return @"SBMainWorkspace.deactivateApplication:";
         } @catch (NSException *e) {
             [tried addObject:[NSString stringWithFormat:@"deactivateApplication异常:%@", e.reason]];
+        }
+    }
+    // v0.1.96：iOS 16 上 handleGotoHomeScreenShortcut: 挂在 SBMainWorkspace 而非 UIApplication
+    SEL wsHomeShortcut = NSSelectorFromString(@"handleGotoHomeScreenShortcut:");
+    if (ws && [ws respondsToSelector:wsHomeShortcut]) {
+        @try {
+            ((void (*)(id, SEL, id))objc_msgSend)(ws, wsHomeShortcut, nil);
+            return @"SBMainWorkspace.handleGotoHomeScreenShortcut:";
+        } @catch (NSException *e) {
+            [tried addObject:[NSString stringWithFormat:@"ws homeShortcut异常:%@", e.reason]];
         }
     }
     SEL homeShortcut = NSSelectorFromString(@"handleGotoHomeScreenShortcut:");
@@ -1120,6 +1132,7 @@ static NSString *SLDismissFullscreenForSmallWindow(NSString *bundleId) {
     // v0.1.70：同 App 全屏去重监控（先观察到前台不是目标 App，之后目标 App 再成为前台 ⇒ 关小窗保留全屏）
     BOOL _dedupeArmed;
     BOOL _dedupeArmLogged;   // v0.1.71：就绪日志只打一次（目标离开系统全屏布局）
+    NSUInteger _dedupeHitCount; // v0.1.96：连续命中系统全屏布局 2 次才判定真实全屏重开，防止刚退桌面后瞬态抖动误关
     // v0.1.70：圆弧手柄隐藏状态；v0.1.90 起语义改成「没碰到圆弧就隐藏」（默认 YES）
     BOOL _gripsIdleHidden;
     BOOL _gripsIdleTimerArmed;
@@ -1714,6 +1727,7 @@ static NSTimer *sSLDedupeTimer = nil;
         }
         BOOL targetInForeground = layoutAvailable ? layoutHas : frontIsTarget;
         if (!targetInForeground) {
+            w->_dedupeHitCount = 0;
             if (!w->_dedupeArmed) {
                 w->_dedupeArmed = YES;
                 if (!w->_dedupeArmLogged) {
@@ -1725,8 +1739,11 @@ static NSTimer *sSLDedupeTimer = nil;
             continue;
         }
         if (!w->_dedupeArmed) continue;                 // 开窗时目标就在全屏前台（如上滑停驻直接悬挂）⇒ 不算重开
-        if (now - w->_openStamp < 1.0) continue;        // 刚开窗过渡期忽略
+        if (now - w->_openStamp < 1.5) continue;        // 刚开窗过渡期忽略（含刚从全屏退桌面后的 scene 激活抖动）
+        w->_dedupeHitCount++;
+        if (w->_dedupeHitCount < 2) continue;           // v0.1.96：连续 2 次命中才确认真实全屏重开
         w->_dedupeArmed = NO;
+        w->_dedupeHitCount = 0;
         SLLog(@"[window] 去重 同名 App 全屏重开 ⇒ 展开动画交还全屏 槽=%ld 目标=%@ 布局=%@ 前台=%@",
               (long)i, w->_bundleId, layoutSummary ?: @"<nil>", front ?: @"<nil>");
         [w closeHandingBack:NO keepApplicationForeground:YES style:SLCloseStyleExpand];
@@ -2483,20 +2500,50 @@ static NSTimer *sSLDedupeTimer = nil;
 
 - (void)openWithBundleId:(NSString *)bundleId {
     if (bundleId.length == 0) return;
-    // v0.1.95：目标 App 正全屏前台（角落扇形/应用选择器/默认目标触发）⇒ 先退回桌面再开浮窗，
+    NSUInteger seq = ++sSLOpenWaitSeq;
+    // v0.1.95 / v0.1.96：目标 App 正全屏前台（角落扇形/应用选择器/默认目标触发）⇒ 先退回桌面再开浮窗，
     // 否则系统全屏宿主与我们的小窗会同时显示同一 App（此前只处理了「悬挂时从别处全屏重开」）。
     // 上滑停驻系统转化路径已把 _dockHintWanted 置位，由系统自己收起全屏，跳过这里。
     if (!_dockHintWanted && SLTargetIsFullscreenForeground(bundleId)) {
         NSString *via = SLDismissFullscreenForSmallWindow(bundleId);
-        SLLog(@"[window] 全屏前台同名 App ⇒ 先退回桌面 0.30s 后开浮窗 目标=%@ 入口=%@", bundleId, via);
-        __weak SLWindow *weakSelf = self;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.30 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            [weakSelf sl_openWithBundleId:bundleId];
-        });
+        SLLog(@"[window] 全屏前台同名 App ⇒ 请求退回桌面，等布局离开后再开浮窗 目标=%@ 入口=%@", bundleId, via);
+        [self sl_waitFullscreenExitForBundleId:bundleId retryCount:0 elapsed:0.0 seq:seq];
         return;
     }
     [self sl_openWithBundleId:bundleId];
+}
+
+/// v0.1.96：退桌面是异步的（真机日志显示 0.30s 后布局仍含目标 App，双份持续 3.5~4.5s）。
+/// 改为 0.05s 定频轮询系统显示布局 + 前台，确认目标真正离开全屏前台才开窗；
+/// 3.0s 仍未退场则再发一次退场请求，6.0s 超时放弃开窗，避免全屏+浮窗双份。
+- (void)sl_waitFullscreenExitForBundleId:(NSString *)bundleId
+                             retryCount:(NSInteger)retries
+                                elapsed:(NSTimeInterval)elapsed
+                                    seq:(NSUInteger)seq {
+    if (seq != sSLOpenWaitSeq || bundleId.length == 0 || _dockHintWanted) return;
+    const NSTimeInterval step = 0.05;
+    const NSTimeInterval retryAt = 3.0;
+    const NSTimeInterval timeout = 6.0;
+    NSTimeInterval next = elapsed + step;
+    if (!SLTargetIsFullscreenForeground(bundleId)) {
+        SLLog(@"[window] 全屏退场完成 ⇒ 开浮窗 目标=%@ 等待=%.2fs", bundleId, next);
+        [self sl_openWithBundleId:bundleId];
+        return;
+    }
+    if (next >= timeout) {
+        SLLog(@"[window] 全屏退场超时 ⇒ 放弃开窗避免双份 目标=%@ 等待=%.2fs", bundleId, next);
+        return;
+    }
+    if (retries == 0 && next >= retryAt) {
+        NSString *via = SLDismissFullscreenForSmallWindow(bundleId);
+        SLLog(@"[window] 全屏退场重试 目标=%@ 入口=%@ 等待=%.2fs", bundleId, via, next);
+        retries = 1;
+    }
+    __weak SLWindow *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(step * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [weakSelf sl_waitFullscreenExitForBundleId:bundleId retryCount:retries elapsed:next seq:seq];
+    });
 }
 
 /// 实际开窗主体（与全屏退场分离，避免延迟路径递归触发退场判断）
@@ -2536,6 +2583,7 @@ static NSTimer *sSLDedupeTimer = nil;
     _closing = NO;
     _dedupeArmed = NO;   // v0.1.70：新开窗先不 arm（避免开窗瞬间误判同名 App 已全屏）
     _dedupeArmLogged = NO;
+    _dedupeHitCount = 0;
     [SLWindow startDedupeMonitorIfNeeded];
     // v0.1.30 D2：默认打开形态取设置（float / dockedRight / dockedLeft）；
     // 挂靠开局时不再等 0.45s 自动吸附，直接落到对应角落。
@@ -2738,6 +2786,7 @@ static NSTimer *sSLDedupeTimer = nil;
     _expandCloseAt = CFAbsoluteTimeGetCurrent();
     _dedupeArmed = NO;
     _dedupeArmLogged = NO;
+    _dedupeHitCount = 0;
     // v0.1.90：关窗后复位成「没碰到圆弧 ⇒ 不显示」
     _gripsIdleHidden = YES;
     _gripsIdleTimerArmed = NO;

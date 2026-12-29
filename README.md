@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.95）
+# 轻窗 Slip（PoC · v0.1.96）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -95,6 +95,10 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
   - **避免桌面双触发**：系统通道注册成功（`SLRadialSetSystemChannelActive(YES)`）后，主屏 window 上的本地 `SLRadialGestureRecognizer` 在 `gestureRecognizerShouldBegin:` 直接让位；注册失败仍自动回落到本地识别器。
   - **附件**：`SLFanMenu commitHandler` 在系统手势注册时兜底赋值（即使 `SLTriggerView` 尚未创建也能提交选中项）。
   - 日志新增：`[arc] 系统通道角区按下 于=(…) 角=… 触发范围=…pt`、`[arc] 系统通道 明显示意但未达标 inward=… upward=… ⇒ <原因>`、`[radial] 系统通道 角手势开始 角=… 起点=(…) inward=… upward=…`、`[arc] 系统通道 未达标就松手 …`、`[radial] 系统通道 松手 ⇒ 打开小窗 …`。
+- **v0.1.96**：修「v0.1.95 退桌面未真正生效 ⇒ 3.5~4.5s 内仍是全屏+浮窗双份」
+  - **真机日志根因**：`入口=launchApplicationWithIdentifier:com.apple.springboard`（前三级私有入口均不可用），该入口异步生效；0.30s 后开窗时显示布局仍是 `coord:com.tencent.mqq-default / 前台=com.tencent.mqq`，`去重 tick 命中布局=1 armed=0` 持续约 3.5~4.5s，期间全屏 App 与小窗同时显示。此后布局才切到主屏（`前台=<nil>`），用户再点图标打开该 App 时 v0.1.70 去重又立刻关掉小窗。
+  - **修复**：① `SLDismissFullscreenForSmallWindow` 补 `SBMainWorkspace.handleGotoHomeScreenShortcut:`（iOS 16 上挂在 workspace 而非 UIApplication）；② `openWithBundleId:` 不再盲等 0.30s，改 `sl_waitFullscreenExitForBundleId:retryCount:elapsed:seq:` 以 0.05s 定频轮询 `SLTargetIsFullscreenForeground`，**确认系统显示布局与前台都离开目标 App 后才调 `sl_openWithBundleId:`**；3.0s 未退场再发一次退场请求，6.0s 超时放弃开窗以免双份，新触发序列 `sSLOpenWaitSeq` 废掉旧的等待链，`_dockHintWanted` 时立即让位给系统上滑停驻；③ 去重监控加连续 2 次命中确认且开局 1.5s 宽限，避免刚退桌面后 scene 激活瞬态抖动把小窗误关。
+  - 日志：`[window] 全屏前台同名 App ⇒ 请求退回桌面，等布局离开后再开浮窗 目标=… 入口=…`、`[window] 全屏退场完成 ⇒ 开浮窗 目标=… 等待=…s`、`[window] 全屏退场重试 …`、`[window] 全屏退场超时 ⇒ 放弃开窗避免双份 …`。
 - **v0.1.95**：修「App 全屏时触发同 App 浮窗 ⇒ 全屏与浮窗两个都在」
   - **此前只处理了反向**：v0.1.70 的去重监控只在「小窗已开 + 从别处全屏重开同名 App」时关小窗；反过来「当前 App 正全屏 + 通过底角扇形/应用选择器/默认目标唤起同 App 浮窗」时，只 `launchApplicationWithIdentifier:suspended:YES` 唤醒同一个 scene，SpringBoard 的全屏宿主画面没退场，于是全屏和浮窗同时显示同一 App。
   - **修复**：`SLWindow openWithBundleId:` 在真正开窗前新增全屏前台判据 `SLTargetIsFullscreenForeground`（系统显示布局 `SLFrontLayoutHasBundleId` + 前台轮询双判据；排除 SpringBoard 自己）；命中则先调 `SLDismissFullscreenForSmallWindow` 让当前全屏 App 退回桌面（依次尝试 `SBMainWorkspace.deactivateApplication:` → `SpringBoard.handleGotoHomeScreenShortcut:` → `UIApplication._simulateHomeButtonPress` → `launchApplicationWithIdentifier:com.apple.springboard suspended:NO`，全部 `respondsToSelector` + `@try`），0.30s 后再把原路径交给 `sl_openWithBundleId:` 打开浮窗；场景保护钩子与前台看门狗仍保证小窗 scene 保持前台，不被退回桌面带成黑卡。
@@ -1184,6 +1188,11 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
     - 浮卡出现时**看不到**两枚圆弧（不常显）；手指按到卡片左下/右下角的圆弧位置（约 40×40 命中框内）⇒ 圆弧亮出，日志 `[window] 角落手柄 碰到圆弧 ⇒ 显示（侧=左/右）`；按住不放一直显示；松手约 0.6s 后淡出（`[window] 角落手柄 松手 0.6s 后淡出隐藏（碰圆弧再出现）`）。
     - 按住圆弧拖动 ⇒ 照旧拉伸改变卡片大小；松手后 0.6s 圆弧淡出。
     - 抓横条把手拖动卡片 ⇒ 圆弧**不出现**（若正好在显示会立刻收起，日志 `[window] 角落手柄 把手移动中 ⇒ 收起不显示`）；松手停住后圆弧也不自动冒出来。
+26j. **v0.1.96 逐项验收（全屏退场完成后才开小窗，全程不双份）**：
+    - 全屏打开 App（如 QQ）→ 右下角扇形滑选 QQ 开小窗 ⇒ 依次出现 `[window] 全屏前台同名 App ⇒ 请求退回桌面，等布局离开后再开浮窗`、`[window] 全屏退场完成 ⇒ 开浮窗 目标=… 等待=…s`，**之后**才出现 `[window] 多窗口 打开` / `[host] 启动目标`；退场完成前不应出现 `[window] open bundle=…`。
+    - 全屏画面退到桌面、只剩一张浮窗，不出现「全屏 + 浮窗」同时可见的过渡期；若出现 `[window] 全屏退场超时 ⇒ 放弃开窗避免双份`，说明本机退桌面入口失效，把该行 `入口=` 日志发我继续调整。
+    - 小窗打开后 `去重 tick` 应为 `命中布局=0 armed=1`（或短暂 `armed=0` 后就绪）；从图标全屏重开同 App 仍需连续 2 次命中才 `[window] 去重 同名 App 全屏重开 ⇒ 展开动画交还全屏`。
+    - 系统「上滑停驻收成小窗」路径不出现退场/等待日志；桌面或别的 App 触发浮窗行为不变。
 26i. **v0.1.95 逐项验收（全屏 App 直接转同 App 浮窗，不双份）**：
     - 打开任意全屏 App（如设置 / 抖音 / 浏览器），用底角扇形菜单、应用选择器或默认目标触发**同一个 App** 的小窗 ⇒ 日志 `[window] 全屏前台同名 App ⇒ 先退回桌面 0.30s 后开浮窗 目标=<bundle> 入口=…`，随后全屏画面退到桌面，**屏幕上只剩这一张浮窗**（小窗内容正常不黑卡）。
     - 在全屏 App A 里触发**另一个 App B** 的小窗 ⇒ 不应出现本退场日志，A 仍留在后台/全屏收起行为不变，B 的浮窗正常打开。
