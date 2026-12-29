@@ -759,6 +759,76 @@ static void SLEnsureTopRightHintWindow(void) {
     sSLTopRightHintView = hint;
 }
 
+/// v0.1.80：细沙尘粒子场——单次 CADisplayLink 绘制 1400 枚 0.7~2.1pt 细粒，
+/// 带初速抛散 + 湍流 + 轻微重力 + 逐粒错峰淡出，对齐参考视频的「整卡化为细沙飘散」质感。
+typedef struct {
+    CGFloat x, y;
+    CGFloat vx, vy;
+    CGFloat size;
+    CGFloat delay;
+    CGFloat life;
+    CGFloat turbAmp;
+    CGFloat turbFreq;
+    CGFloat phase;
+    CGFloat alpha;
+    CGFloat r, g, b;
+} SLDustParticle;
+
+@interface SLDustField : UIView
+@property (nonatomic, assign) NSInteger count;
+@property (nonatomic, assign) SLDustParticle *particles;
+@property (nonatomic, strong) CADisplayLink *link;
+@property (nonatomic, assign) CFAbsoluteTime beganAt;
+@property (nonatomic, assign) CFAbsoluteTime total;
+@property (nonatomic, copy) void (^finish)(BOOL finished);
+- (void)start;
+@end
+
+@implementation SLDustField
+- (void)dealloc {
+    [_link invalidate];
+    if (_particles) free(_particles);
+}
+- (void)start {
+    _beganAt = CFAbsoluteTimeGetCurrent();
+    _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(slTick)];
+    [_link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+}
+- (void)slTick {
+    CFAbsoluteTime t = CFAbsoluteTimeGetCurrent() - _beganAt;
+    if (t >= _total) {
+        [_link invalidate];
+        _link = nil;
+        void (^cb)(BOOL) = _finish;
+        _finish = nil;
+        if (cb) cb(YES);
+        return;
+    }
+    [self setNeedsDisplay];
+}
+- (void)drawRect:(CGRect)rect {
+    (void)rect;
+    CFAbsoluteTime t = CFAbsoluteTimeGetCurrent() - _beganAt;
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    if (!ctx) return;
+    CGContextSetAllowsAntialiasing(ctx, YES);
+    for (NSInteger i = 0; i < _count; i++) {
+        const SLDustParticle *p = &_particles[i];
+        CGFloat lt = t - p->delay;
+        if (lt < 0.0 || lt > p->life) continue;
+        CGFloat u = lt / p->life;
+        CGFloat x = p->x + p->vx * lt + sinf((float)(lt * p->turbFreq + p->phase)) * p->turbAmp * u;
+        CGFloat y = p->y + p->vy * lt + 24.0 * lt * lt
+                  + cosf((float)(lt * p->turbFreq * 0.8 + p->phase)) * p->turbAmp * 0.6 * u;
+        CGFloat a = p->alpha * powf((float)(1.0 - u), 1.35f) * MIN(1.0, lt / 0.04);
+        if (a <= 0.005) continue;
+        CGFloat sz = p->size * (1.0 - 0.25 * u);
+        CGContextSetRGBFillColor(ctx, p->r, p->g, p->b, a);
+        CGContextFillEllipseInRect(ctx, CGRectMake(x - sz / 2.0, y - sz / 2.0, sz, sz));
+    }
+}
+@end
+
 @implementation SLWindow {
     SLCardView *_card;
     SLGrabberView *_chrome;
@@ -2468,76 +2538,6 @@ static NSTimer *sSLDedupeTimer = nil;
     [wrapper addSubview:snap];
     return wrapper;
 }
-
-/// v0.1.80：细沙尘粒子场——单次 CADisplayLink 绘制 1400 枚 0.7~2.1pt 细粒，
-/// 带初速抛散 + 湍流 + 轻微重力 + 逐粒错峰淡出，对齐参考视频的「整卡化为细沙飘散」质感。
-typedef struct {
-    CGFloat x, y;
-    CGFloat vx, vy;
-    CGFloat size;
-    CGFloat delay;
-    CGFloat life;
-    CGFloat turbAmp;
-    CGFloat turbFreq;
-    CGFloat phase;
-    CGFloat alpha;
-    CGFloat r, g, b;
-} SLDustParticle;
-
-@interface SLDustField : UIView
-@property (nonatomic, assign) NSInteger count;
-@property (nonatomic, assign) SLDustParticle *particles;
-@property (nonatomic, strong) CADisplayLink *link;
-@property (nonatomic, assign) CFAbsoluteTime beganAt;
-@property (nonatomic, assign) CFAbsoluteTime total;
-@property (nonatomic, copy) void (^finish)(BOOL finished);
-- (void)start;
-@end
-
-@implementation SLDustField
-- (void)dealloc {
-    [_link invalidate];
-    if (_particles) free(_particles);
-}
-- (void)start {
-    _beganAt = CFAbsoluteTimeGetCurrent();
-    _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(slTick)];
-    [_link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
-}
-- (void)slTick {
-    CFAbsoluteTime t = CFAbsoluteTimeGetCurrent() - _beganAt;
-    if (t >= _total) {
-        [_link invalidate];
-        _link = nil;
-        void (^cb)(BOOL) = _finish;
-        _finish = nil;
-        if (cb) cb(YES);
-        return;
-    }
-    [self setNeedsDisplay];
-}
-- (void)drawRect:(CGRect)rect {
-    (void)rect;
-    CFAbsoluteTime t = CFAbsoluteTimeGetCurrent() - _beganAt;
-    CGContextRef ctx = UIGraphicsGetCurrentContext();
-    if (!ctx) return;
-    CGContextSetAllowsAntialiasing(ctx, YES);
-    for (NSInteger i = 0; i < _count; i++) {
-        const SLDustParticle *p = &_particles[i];
-        CGFloat lt = t - p->delay;
-        if (lt < 0.0 || lt > p->life) continue;
-        CGFloat u = lt / p->life;
-        CGFloat x = p->x + p->vx * lt + sinf((float)(lt * p->turbFreq + p->phase)) * p->turbAmp * u;
-        CGFloat y = p->y + p->vy * lt + 24.0 * lt * lt
-                  + cosf((float)(lt * p->turbFreq * 0.8 + p->phase)) * p->turbAmp * 0.6 * u;
-        CGFloat a = p->alpha * powf((float)(1.0 - u), 1.35f) * MIN(1.0, lt / 0.04);
-        if (a <= 0.005) continue;
-        CGFloat sz = p->size * (1.0 - 0.25 * u);
-        CGContextSetRGBFillColor(ctx, p->r, p->g, p->b, a);
-        CGContextFillEllipseInRect(ctx, CGRectMake(x - sz / 2.0, y - sz / 2.0, sz, sz));
-    }
-}
-@end
 
 /// v0.1.80：从卡片内容采样颜色（48x96 位图），生成 1400 枚细沙尘粒，从下往上错峰解体、向外上抛散并淡出。
 - (void)sl_dustDissolveTarget:(UIView *)target frame:(CGRect)frame
