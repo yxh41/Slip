@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.98）
+# 轻窗 Slip（PoC · v0.1.99）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -95,6 +95,10 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
   - **避免桌面双触发**：系统通道注册成功（`SLRadialSetSystemChannelActive(YES)`）后，主屏 window 上的本地 `SLRadialGestureRecognizer` 在 `gestureRecognizerShouldBegin:` 直接让位；注册失败仍自动回落到本地识别器。
   - **附件**：`SLFanMenu commitHandler` 在系统手势注册时兜底赋值（即使 `SLTriggerView` 尚未创建也能提交选中项）。
   - 日志新增：`[arc] 系统通道角区按下 于=(…) 角=… 触发范围=…pt`、`[arc] 系统通道 明显示意但未达标 inward=… upward=… ⇒ <原因>`、`[radial] 系统通道 角手势开始 角=… 起点=(…) inward=… upward=…`、`[arc] 系统通道 未达标就松手 …`、`[radial] 系统通道 松手 ⇒ 打开小窗 …`。
+- **v0.1.99**：浮窗弹键盘顺滑铺满全屏输入、收起键盘缩回居中浮窗
+  - **参考项目核对**：flyme / gracesplit / pulloverx 都没有「弹键盘自动全屏 → 收键盘缩回浮窗」。flyme 只做键盘转发窗 + 避让与触摸保护，卡片尺寸不变；gracesplit 做键盘角部与布局适配；pulloverx 无专门键盘处理。
+  - **实现**：直接复用 `SLWindow sceneHost:didPublishSceneStack:keyboardStack:` 的键盘层发布/撤除信号（无需系统键盘通知），新增 `_keyboardFullscreen` / `_keyboardSeq`：键盘层出现时以 0.32s 弹簧动画把卡片铺满 `self.bounds`、圆角收敛到 0（由 `SLCardLayer` 同步 `shadowPath` 与内容裁切），取消自动吸附；键盘层撤除时同样 0.32s 缩回居中浮卡并恢复圆角。期间 `syncChromeFrame` 隐藏把手/圆弧/收纳条/交互盾并放开宿主与键盘层触摸；`sl_controlWindowForPoint:` / `cornerGripsVisible` / `animateCardToFrame:` 均让位，避免输入时误触系统底边手势或形态打架。
+  - 日志：`[window] 键盘 弹出 ⇒ 铺满全屏（顺滑过渡 0.32s）`、`[window] 键盘 收起 ⇒ 缩回浮窗（顺滑过渡 0.32s）`、`[window] 键盘过渡完成 ⇒ …`。
 - **v0.1.98**：按参考项目 `gracesplit` 的真实 iOS 16 Home 入口收敛
   - **参考项目对照**：`gracesplit` 的 `gsSimulateHomePress()`（解码后的 selector）直接用 `[UIApplication sharedApplication] _simulateHomeButtonPressWithCompletion:^{}`，并由 `gsScheduleHomePress()` 先切全局队列再回主线程触发，避开当前手势/转场事务重入；此前 v0.1.97 只试了旧版 `_simulateHomeButtonPress`（无 completion block），iOS 16 上不存在，所以落到无效的 `launchApplicationWithIdentifier:com.apple.springboard`。
   - **另一路参考**：`flyme` 的「当前前台 App 直接收成浮窗」（`activateDockedFrontmostApplication`）不调退桌面 API，而是把浮窗窗口抬到 `UIWindowLevelAlert+92`(2092) 并用全屏 `floatingDimView` 盖住全屏宿主；Slip 因要避让控制中心(1080)而留在 1001，因此仍需先让系统 App 真退桌面，不能只靠遮罩。
@@ -1197,6 +1201,10 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
     - 浮卡出现时**看不到**两枚圆弧（不常显）；手指按到卡片左下/右下角的圆弧位置（约 40×40 命中框内）⇒ 圆弧亮出，日志 `[window] 角落手柄 碰到圆弧 ⇒ 显示（侧=左/右）`；按住不放一直显示；松手约 0.6s 后淡出（`[window] 角落手柄 松手 0.6s 后淡出隐藏（碰圆弧再出现）`）。
     - 按住圆弧拖动 ⇒ 照旧拉伸改变卡片大小；松手后 0.6s 圆弧淡出。
     - 抓横条把手拖动卡片 ⇒ 圆弧**不出现**（若正好在显示会立刻收起，日志 `[window] 角落手柄 把手移动中 ⇒ 收起不显示`）；松手停住后圆弧也不自动冒出来。
+26m. **v0.1.99 逐项验收（弹键盘先全屏、收键盘缩回浮窗）**：
+    - 浮窗（浮卡或挂靠态）里点输入框弹键盘 ⇒ 卡片以 0.32s 顺滑放大铺满整屏、圆角归零，无把手/圆弧/悬挂提示遮挡，键盘与 App 输入正常。
+    - 收起键盘 ⇒ 同样 0.32s 顺平滑回居中浮卡、圆角恢复，不会立刻自动吸附回角落（避免来回跳）。
+    - 键盘弹出期间上滑底边仍是系统 Home 手势，不会误抓 Slip 把手；关窗/重新开窗后状态复位，不留全屏残留。
 26l. **v0.1.98 逐项验收（按 gracesplit 真实 Home 入口自动转浮窗）**：
     - 全屏打开任意 App（如 QQ）→ 右下角扇形滑选该 App ⇒ `入口=SpringBoard._simulateHomeButtonPressWithCompletion:`，随后 `[window] 模拟 Home 回调完成` → `[window] 全屏退场完成 ⇒ 开浮窗 等待=…s`，无需手动上滑，也不出现全屏+浮窗双份。
     - 桌面/别的 App 触发浮窗、系统「上滑停驻」、v0.1.70 全屏重开去重均保持原行为。

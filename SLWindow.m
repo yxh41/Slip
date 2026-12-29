@@ -1231,6 +1231,8 @@ static NSString *SLDismissFullscreenForSmallWindow(NSString *bundleId) {
     // v0.1.8：当前已挂载的主画面栈 / 键盘栈（主栈指针没变就原地复用，不再摘掉重挂）
     UIView *_mountedSceneStack;
     UIView *_mountedKeyboardStack;
+    BOOL _keyboardFullscreen;      // v0.1.99：键盘弹出时顺滑铺满全屏，收起后缩回浮窗
+    NSUInteger _keyboardSeq;
     // v0.1.14：触摸认领诊断（前 2 次打日志，证明卡片内触摸没穿透）
     NSUInteger _hitLogCount;
     // v0.1.17：顶部区触摸诊断（前 2 次打日志，确认透明区手势确实命中）
@@ -1378,7 +1380,7 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
         SLControlKind kind = SLControlKindNone;
         if (w->_state == SLWindowStateStowed) {
             if (CGRectContainsPoint([w stowBarHitFrame], p)) kind = SLControlKindStow;
-        } else if (w->_state == SLWindowStateFloat && w.cornerGripsVisible) {
+        } else if (w->_state == SLWindowStateFloat && !w->_keyboardFullscreen && w.cornerGripsVisible) {
             if (CGRectContainsPoint([w topHandleHitFrameForCardFrame:[w visualCardFrame]], p)) {
                 kind = SLControlKindGrabber;
             } else if (SLSettingBool(@"cornerResize", YES)) {
@@ -2202,7 +2204,7 @@ static NSTimer *sSLDedupeTimer = nil;
 /// v0.1.34：角落圆弧手柄只在浮卡态显示（收纳细条、左右挂靠都不显示）。
 - (BOOL)cornerGripsVisible {
     if (!_open || _closing || self.hidden) return NO;
-    return _state == SLWindowStateFloat;
+    return _state == SLWindowStateFloat && !_keyboardFullscreen;
 }
 
 /// v0.1.38：浮卡接近左/右边缘（<=44pt）⇒ 只显示远离边缘那一侧圆弧，避免贴边时弧线顶到屏外/挤在一起。
@@ -2238,6 +2240,28 @@ static NSTimer *sSLDedupeTimer = nil;
 }
 
 - (void)syncChromeFrame {
+    // v0.1.99：键盘铺满全屏期间隐藏所有操作件，放开宿主与键盘层交互以便正常输入
+    if (_keyboardFullscreen) {
+        _chrome.frame = CGRectZero;
+        _chrome.hidden = YES;
+        _stowBar.frame = CGRectZero;
+        _stowBar.hidden = YES;
+        _cornerGripR.frame = CGRectZero;
+        _cornerGripL.frame = CGRectZero;
+        _cornerGripR.hidden = YES;
+        _cornerGripL.hidden = YES;
+        _gripsShown = NO;
+        _gripShownR = NO;
+        _gripShownL = NO;
+        _handleAtBottom = NO;
+        _dockHint.hidden = YES;
+        _dockShield.hidden = YES;
+        _dockShield.userInteractionEnabled = NO;
+        _card.sceneContainer.userInteractionEnabled = YES;
+        _mountedSceneStack.userInteractionEnabled = YES;
+        _mountedKeyboardStack.userInteractionEnabled = YES;
+        return;
+    }
     if (_state == SLWindowStateStowed) {
         _chrome.frame = CGRectZero;
         _chrome.hidden = YES;
@@ -2710,6 +2734,8 @@ static NSTimer *sSLDedupeTimer = nil;
     _dedupeArmed = NO;   // v0.1.70：新开窗先不 arm（避免开窗瞬间误判同名 App 已全屏）
     _dedupeArmLogged = NO;
     _dedupeHitCount = 0;
+    _keyboardFullscreen = NO;
+    _keyboardSeq++;
     [SLWindow startDedupeMonitorIfNeeded];
     // v0.1.30 D2：默认打开形态取设置（float / dockedRight / dockedLeft）；
     // 挂靠开局时不再等 0.45s 自动吸附，直接落到对应角落。
@@ -2913,6 +2939,8 @@ static NSTimer *sSLDedupeTimer = nil;
     _dedupeArmed = NO;
     _dedupeArmLogged = NO;
     _dedupeHitCount = 0;
+    _keyboardFullscreen = NO;
+    _keyboardSeq++;
     // v0.1.90：关窗后复位成「没碰到圆弧 ⇒ 不显示」
     _gripsIdleHidden = YES;
     _gripsIdleTimerArmed = NO;
@@ -3525,6 +3553,11 @@ static NSTimer *sSLDedupeTimer = nil;
 }
 
 - (void)animateCardToFrame:(CGRect)frame state:(SLWindowState)state {
+    // v0.1.99：键盘输入铺满全屏期间，忽略其它形态切换，收键盘时统一缩回浮窗
+    if (_keyboardFullscreen) {
+        _state = state;
+        return;
+    }
     BOOL changed = (_state != state);
     _state = state;
     // v0.1.55：落到挂靠（含拖入右上角悬挂提示松手）即消费掉悬挂提示，之后不再显示
@@ -4058,6 +4091,41 @@ static NSTimer *sSLDedupeTimer = nil;
     return (host == _session);
 }
 
+/// v0.1.99：弹键盘顺滑铺满全屏输入、收键盘缩回居中浮窗（0.32s 弹簧，圆角同步收敛/恢复）。
+- (void)sl_animateKeyboardFullscreen:(BOOL)expand {
+    NSUInteger seq = ++_keyboardSeq;
+    _keyboardFullscreen = expand;
+    _autoDockPending = NO;
+    _autoDockSeq++;
+    if (expand && _state != SLWindowStateFloat) {
+        _state = SLWindowStateFloat;
+        _dockHintActive = NO;
+        _dockHintHot = NO;
+    }
+    CGRect target = expand ? self.bounds : [self floatFrame];
+    CGFloat targetRadius = expand ? 0.0 : SLCardCornerRadius();
+    SLLog(@"[window] 键盘 %@ ⇒ %@（顺滑过渡 0.32s） 槽=%ld",
+          expand ? @"弹出" : @"收起", expand ? @"铺满全屏" : @"缩回浮窗", (long)_slot);
+    [UIView animateWithDuration:0.32 delay:0
+         usingSpringWithDamping:0.88 initialSpringVelocity:0
+                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                     animations:^{
+        if (seq != self->_keyboardSeq) return;
+        self->_card.center = CGPointMake(CGRectGetMidX(target), CGRectGetMidY(target));
+        CGFloat s = self->_card.bounds.size.width > 0
+            ? target.size.width / self->_card.bounds.size.width : 1.0;
+        self->_card.transform = CGAffineTransformMakeScale(s, s);
+        self->_card.layer.cornerRadius = targetRadius;
+        [self syncChromeFrame];
+    } completion:^(BOOL finished) {
+        (void)finished;
+        if (seq != self->_keyboardSeq || !self->_open || self->_closing) return;
+        [self syncChromeFrame];
+        SLLog(@"[window] 键盘过渡完成 ⇒ %@ 可视=%.0fx%.0f 槽=%ld",
+              expand ? @"全屏输入" : @"居中浮卡", target.size.width, target.size.height, (long)_slot);
+    }];
+}
+
 - (void)sceneHost:(id)host
  didPublishSceneStack:(UIView *)stack
       keyboardStack:(UIView *)keyboardStack
@@ -4088,14 +4156,10 @@ static NSTimer *sSLDedupeTimer = nil;
             _mountedKeyboardStack = keyboardStack;
         }
     }
-    // v0.1.14：挂靠态弹键盘时自动切回居中浮卡；v0.1.28 收纳态只取消自动吸附，不弹出卡片。
-    if (keyboardStack && _state != SLWindowStateFloat) {
-        _autoDockPending = NO;
-        _autoDockSeq++;
-        if (_state != SLWindowStateStowed) {
-            [self animateCardToFrame:[self floatFrame] state:SLWindowStateFloat];
-            SLLog(@"[window] 键盘弹出 ⇒ 挂靠切浮卡 槽=%ld", (long)_slot);
-        }
+    // v0.1.99：键盘层出现 ⇒ 顺滑铺满全屏输入；键盘层消失 ⇒ 缩回居中浮窗。
+    BOOL kbNow = (keyboardStack != nil);
+    if (kbNow != _keyboardFullscreen && _open && !_closing) {
+        [self sl_animateKeyboardFullscreen:kbNow];
     }
     [_card setLoading:NO];
     if (!_loggedContentScale) {
