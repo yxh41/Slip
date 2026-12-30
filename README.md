@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.114）
+# 轻窗 Slip（PoC · v0.1.115）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -87,6 +87,12 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 `mszhangopopop/gracesplit`（收纳条形态）。
 
 ## 逐版记录
+
+- **v0.1.115**：单变量验证 B/C —— `deviceOrientation` 对齐 FloatSplit（同值，不再横屏反向）
+  - **v0.1.114 真机日志结论**：横屏宽条拖动已完全修好（`系统手势接管浮卡控制 类型=1` + `横屏宽条拖动松手 停在=(…)`，桌面与全屏 App 前台一致）；B（宽条画面歪 90°/半边黑）与 C（退出全屏黑屏卡加载/00:00）每次切换都对应同一条契约：`[host] settings foreground=1 frame={{0,0},{390,844}} orientation=3` ⇒ `sceneStack 构造` + `主栈=重挂`，presenter / fallback 两条宿主通道表现一致。
+  - **单变量差异**：与参考实现 FloatSplit 0.4.98 对比，`frame`（390×844 竖屏规范）、`interfaceOrientation`（3）、宿主画布（844×390）全部相同；唯一差异是 Slip 沿用 PullOver-X 的横屏**反向** deviceOrientation（`interface=3 → device=4`），而 FloatSplit 写**同值**（`device=3`）。系统恒竖屏时，反向映射让抖音全屏播放器在竖屏物理缓冲里把横屏 UI 转 90°（B），退出全屏旋转状态机回不来（C）。
+  - **改动**：仅 `SLSceneHost.m` 的 `SLDeviceOrientationForInterfaceOrientation` 改为同值映射（横屏 Left→Left / Right→Right），并在 `[host] settings …` 日志补 `device=%ld`；**不新增任何 hook、不写 orientation map resolver、不增加 settings 写入次数、不改宿主栈**，保持 v0.1.114 不崩基线。
+  - **验收**：抖音点全屏 → 宽条内画面方向正确、铺满横条；退出全屏回竖卡直接续播不黑屏/不卡 00:00；日志 `[host] settings foreground=1 frame={{0,0},{390,844}} orientation=3 device=3`；横屏宽条拖动与打开浮窗不崩溃保持正常。
 
 - **v0.1.114**：回到 **v0.1.102 稳定基线**，只保留「横屏宽条可拖动」与双窗口保护修复
   - **背景**：v0.1.113 把 v0.1.103~106 的方向契约 / orientation map resolver / 收尾校正 + 新增的方向契约守卫带回来后真机再次秒崩溃；为确保稳定，本版把全部 9 个文件恢复为 v0.1.102 原样（不动任何 `FBScene` settings / 方向契约写入路径），仅叠加两处纯本地改动。

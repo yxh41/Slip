@@ -174,13 +174,18 @@ static UIInterfaceOrientation SLHostedClientOrientation(FBScene *scene) {
     return UIInterfaceOrientationUnknown;
 }
 
-/// UIInterfaceOrientation → UIDeviceOrientation（PullOver-X POSetDeviceOrientationOnSettings 的反向映射）
+/// v0.1.115：UIInterfaceOrientation → UIDeviceOrientation 改为同值（对齐 FloatSplit ApplyHostedOrientation），
+/// 不再用 PullOver-X 的横屏反向映射。
+/// 真机日志显示 v0.1.114 横屏契约是 frame=390x844 + interfaceOrientation=3 + deviceOrientation=4：
+/// 系统仍竖屏，抖音全屏播放器据此把横屏画面在竖屏物理缓冲里转 90°（宽条歪 90°/半边黑），
+/// 退出全屏时播放器旋转状态机回不来（黑屏卡加载/00:00）。FloatSplit 的 frame/interface 与 Slip 完全相同，
+/// 唯一差异就是 deviceOrientation 与 interfaceOrientation 同值，故单变量验证这一项。
 static NSInteger SLDeviceOrientationForInterfaceOrientation(UIInterfaceOrientation o) {
     switch (o) {
         case UIInterfaceOrientationPortrait:            return UIDeviceOrientationPortrait;
         case UIInterfaceOrientationPortraitUpsideDown:  return UIDeviceOrientationPortraitUpsideDown;
-        case UIInterfaceOrientationLandscapeLeft:       return UIDeviceOrientationLandscapeRight;
-        case UIInterfaceOrientationLandscapeRight:      return UIDeviceOrientationLandscapeLeft;
+        case UIInterfaceOrientationLandscapeLeft:       return UIDeviceOrientationLandscapeLeft;
+        case UIInterfaceOrientationLandscapeRight:      return UIDeviceOrientationLandscapeRight;
         default:                                        return UIDeviceOrientationPortrait;
     }
 }
@@ -227,9 +232,10 @@ static void SLUpdateSceneSettings(FBScene *scene, BOOL foreground, UIInterfaceOr
         } else if ([scene respondsToSelector:@selector(updateSettings:withTransitionContext:)]) {
             [scene updateSettings:s withTransitionContext:nil];
         }
-        SLLog(@"[host] settings foreground=%d frame=%@ orientation=%ld", (int)foreground,
-              NSStringFromCGRect(SLCanonicalSceneFrame()),
-              (long)(SLOrientationIsConcrete(orientation) ? orientation : UIInterfaceOrientationPortrait));
+        UIInterfaceOrientation logged = SLOrientationIsConcrete(orientation) ? orientation : UIInterfaceOrientationPortrait;
+        SLLog(@"[host] settings foreground=%d frame=%@ orientation=%ld device=%ld", (int)foreground,
+              NSStringFromCGRect(SLCanonicalSceneFrame()), (long)logged,
+              (long)SLDeviceOrientationForInterfaceOrientation(logged));
     } @catch (NSException *e) {
         SLLog(@"[host] updateSettings 异常: %@", e.reason);
     }
