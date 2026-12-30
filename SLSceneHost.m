@@ -1083,8 +1083,31 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
     });
     SLUpdateSceneSettings(_scene, YES, orientation);
 
-    CGSize canvas = SLHostedCanvasFrame(landscape).size;
-    UIView *stack = [[UIView alloc] initWithFrame:(CGRect){ CGPointZero, canvas }];
+    CGRect canvasFrame = SLHostedCanvasFrame(landscape);
+    CGSize canvas = canvasFrame.size;
+    // v0.1.104 / v0.1.119：横竖切换只改画布尺寸，不重建、不重挂宿主视图。
+    // 抖音这类把视频画面挂在独立 context 的播放器会在宿主视图重建时丢掉渲染面：
+    // 横屏（App 自己在做全屏转场、会重建播放视图）看起来正常，退出全屏回竖屏后却一直「加载中」，
+    // 必须滑到下一个视频重建播放器才恢复。原地改 frame/bounds 复用同一批宿主视图。
+    UIView *live = _currentSceneStack;
+    if (live && live.subviews.count > 0) {
+        live.frame = canvasFrame;
+        for (UIView *sub in live.subviews) sub.frame = (CGRect){ CGPointZero, canvas };
+        UIView *kb = _currentKeyboardStack;
+        if (kb && kb.subviews.count > 0) {
+            kb.frame = canvasFrame;
+            for (UIView *sub in kb.subviews) sub.frame = (CGRect){ CGPointZero, canvas };
+        } else {
+            kb = SLBuildKeyboardStack(_scene, canvas);
+        }
+        _currentKeyboardStack = kb;
+        SLLog(@"[host] 横竖切换 复用宿主视图（不重挂） 画布=%.0fx%.0f 主视图=%lu gen=%lu",
+              canvas.width, canvas.height, (unsigned long)live.subviews.count, (unsigned long)_generation);
+        [self publishStack:live keyboardStack:kb generation:_generation];
+        return;
+    }
+
+    UIView *stack = [[UIView alloc] initWithFrame:canvasFrame];
     UIView *hostView = _presenterHostView ?: _fallbackHostView;
     if (hostView) {
         hostView.frame = stack.bounds;

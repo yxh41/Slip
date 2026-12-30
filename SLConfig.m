@@ -893,15 +893,11 @@ BOOL SLInteractionBlocked(void) {
 
 /// v0.1.118：常驻触觉反馈器（参照 GraceSplit 05 gsHaptic / PullOver-X POQuickSwitchSelectionFeedback）
 static UIImpactFeedbackGenerator *sSLCornerImpact = nil;
-static UIImpactFeedbackGenerator *sSLConfirmImpact = nil;
 static UISelectionFeedbackGenerator *sSLSelectionFeedback = nil;
 
 static void SLSlEnsureFeedbackGenerators(void) {
     if (!sSLCornerImpact) {
         sSLCornerImpact = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
-    }
-    if (!sSLConfirmImpact) {
-        sSLConfirmImpact = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleHeavy];
     }
     if (!sSLSelectionFeedback) {
         sSLSelectionFeedback = [[UISelectionFeedbackGenerator alloc] init];
@@ -938,17 +934,3 @@ void SLSlSelectionFeedback(void) {
     }
 }
 
-/// 松手确认选中 App / 更多时震动
-void SLSlConfirmFeedback(void) {
-    static NSUInteger sCount = 0;
-    @try {
-        SLSlEnsureFeedbackGenerators();
-        [sSLConfirmImpact impactOccurred];
-        [sSLConfirmImpact prepare];
-        if (sCount < 8) {
-            sCount++;
-            SLLog(@"[arc] 确认震动");
-        }
-    } @catch (NSException *e) {
-    }
-}

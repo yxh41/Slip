@@ -88,6 +88,12 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.119**：恢复 v0.1.103/104 的连续几何弹簧动画与宿主视图原地复用，修正震动时机
+  - **v0.1.118 复盘**：0.35s easeInEaseOut + bounds 插值不是用户要的动画；用户指定「用之前某一版做过的那种转换动画」⇒ 找回 **v0.1.103~105「连续几何弹簧（刚度200 阻尼26）」**（切画布前抓旧视觉中心/尺寸，换算新 bounds 下的非等比起始 scale，CASpringAnimation 同步驱动 position/transform/圆角/阴影/裁切圆角，过渡期 `_videoChromeHidden` 让操作件全部让位给宿主视频，弹簧收尾后恢复；不含 v0.1.103 的 `CATransition`，v0.1.105 已证实其会引发崩溃）。
+  - **抖音 B/C 真正根因（v0.1.104 注释已写明）**：横竖切换每次 new 一份 `stack` 容器并把 `_UIScenePresentationView` / `_UIContextLayerHostView` 从旧父视图摘下重挂（`主栈=重挂`），**抖音把视频画面挂在独立 context，宿主视图重建会丢掉渲染面**：横屏时 App 自己重建播放视图看似正常，退出全屏回竖屏后却一直「加载中」，必须下滑到下一个视频重建播放器才恢复（也解释偶发「浮窗转横屏但视频没跟着转」）；B 站单 context 能容忍重挂所以正常。本版恢复 v0.1.104 **原地复用**：只改 `_currentSceneStack` 与其子视图（及键盘栈）的 frame/bounds 再 `publishStack:live`，不摘下重挂；日志 `[host] 横竖切换 复用宿主视图（不重挂） 画布=… 主视图=… gen=…`。不带回 v0.1.106 resolver / 收尾校正强制 settings / 方向契约守卫。
+  - **震动修正**：移除 `SLSlConfirmFeedback()` 及两处松手提交调用；只在「底角手势达标接管」（Medium impact）与「扇形滑选到 App」（`UISelectionFeedbackGenerator selectionChanged`）震动，选中后打开小窗不震。
+  - **验收**：抖音横屏视频每次都跟着转、退出全屏直接续播不需滑下一条；转场动画与 v0.1.103~105 一致；底角触发与滑选震动、松手打开不震；不崩溃、横屏宽条拖动正常。
+
 - **v0.1.118**：按参考项目重写震动 + 竖屏浮窗⇄横屏宽条丝滑转场 + 抖音诊断
   - **v0.1.117 真机日志结论**：抖音仍有 B/C、B 站正常；`[host] 定向校正` 触发 **0 次**，说明托管 settings 并未漂移，v0.1.117 的持续权威不是抖音残留的根因；`[arc] 触发震动` 打了 8 次但真机无感——查参考项目确认 FloatSplit/flyme/GraceSplit/PullOver-X **一律用 `UIImpactFeedbackGenerator` / `UISelectionFeedbackGenerator`**，没有任何一家用 `AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)`，v0.1.117 选错了 API。
   - **① 震动按参考实现重做**：移除 AudioToolbox；`SLConfig.m` 常驻三个 generator（Medium impact / Heavy impact / `UISelectionFeedbackGenerator`），每次 `impactOccurred` / `selectionChanged` 后调 `prepare`（GraceSplit `gsHaptic` 与 PullOver-X `POQuickSwitchSelectionFeedback` 同款）。三处触发：底角手势达标接管（桌面 `SLWindow handleArcGesture:` Began + 全屏 App `Tweak.xm handleDockGesture:` 认领）→ Medium；扇形菜单滑选到某个 App/更多（`SLFanMenu updateWithPoint:` 选中变化）→ selection；松手确认提交（`finishArcGesture:` 与 `SLSlArcFinish`）→ Heavy。日志 `[arc] 触发震动（底角手势接管）` / `[arc] 滑选震动` / `[arc] 确认震动`。

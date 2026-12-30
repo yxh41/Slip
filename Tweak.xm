@@ -217,8 +217,7 @@ static void SLSlArcFinish(BOOL cancelled) {
     NSString *bid = fan.selectedBundleId;
     if (isMore) SLLog(@"[radial] 系统通道 松手 ⇒ 更多（应用选择器）");
     else SLLog(@"[radial] 系统通道 松手 ⇒ 打开小窗 %@", bid);
-    SLSlConfirmFeedback();   // v0.1.118：松手确认选中 App 时震动（系统通道）
-    [fan retract];
+    [fan retract];   // v0.1.119：松手打开不震动（只在触发与滑选时震）
     if (fan.commitHandler) {
         fan.commitHandler(bid, isMore);
     } else if (isMore) {
