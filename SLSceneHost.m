@@ -185,6 +185,68 @@ static NSInteger SLDeviceOrientationForInterfaceOrientation(UIInterfaceOrientati
     }
 }
 
+/// 横/竖同类判定（PullOver-X POOrientationCategoriesMatch）
+static BOOL SLOrientationCategoriesMatch(UIInterfaceOrientation a, UIInterfaceOrientation b) {
+    if (!SLOrientationIsConcrete(a) || !SLOrientationIsConcrete(b)) return YES;
+    return UIInterfaceOrientationIsPortrait(a) == UIInterfaceOrientationIsPortrait(b);
+}
+
+/// 系统当前界面方向（Slip 不转系统，正常恒为竖屏；取 SpringBoard 自己 windowScene 的方向，取不到就按竖屏）。
+static UIInterfaceOrientation SLSystemInterfaceOrientation(void) {
+    @try {
+        UIApplication *app = [UIApplication sharedApplication];
+        UIWindow *key = nil;
+        if ([app respondsToSelector:@selector(windows)]) {
+            for (UIWindow *w in [app windows]) {
+                if (w.isKeyWindow) { key = w; break; }
+            }
+        }
+        UIWindowScene *ws = key.windowScene;
+        if (ws && [ws respondsToSelector:@selector(interfaceOrientation)]) {
+            UIInterfaceOrientation o = (UIInterfaceOrientation)ws.interfaceOrientation;
+            if (SLOrientationIsConcrete(o)) return o;
+        }
+    } @catch (NSException *e) {}
+    return UIInterfaceOrientationPortrait;
+}
+
+/// 🔴 v0.1.106：跨方向必须带 orientation map resolver（PullOver-X POApplyCrossOrientationMapToSettings）。
+/// 系统竖屏、托管 scene 横屏时，若只写 setInterfaceOrientation: 不写 map，BackBoard/UIKit 侧
+/// 仍按「系统方向 = 界面方向」的默认映射算几何，scene 的坐标空间与 interfaceOrientation 契约打架：
+/// 表现就是全屏视频布局偶发错乱（冷启动时更明显）、退出全屏后 App 旋转状态机卡住（播放器一直「加载中」）。
+/// 做法与参考实现一致：跨方向时 interfaceOrientationMode = 1 + BSCanonicalOrientationMapResolver(系统方向, 托管方向)；
+/// 同向（回到竖屏）时 mode 归 0、resolver 置 nil，恢复系统默认映射。
+static void SLApplyHostedOrientationMap(id settings, UIInterfaceOrientation hosted) {
+    if (!settings) return;
+    SEL setModeSel = NSSelectorFromString(@"setInterfaceOrientationMode:");
+    SEL setResolverSel = NSSelectorFromString(@"setInterfaceOrientationMapResolver:");
+    if (![settings respondsToSelector:setModeSel] || ![settings respondsToSelector:setResolverSel]) return;
+
+    UIInterfaceOrientation system = SLSystemInterfaceOrientation();
+    BOOL cross = SLOrientationIsConcrete(system) && SLOrientationIsConcrete(hosted) &&
+                 !SLOrientationCategoriesMatch(system, hosted);
+    if (!cross) {
+        ((void (*)(id, SEL, NSInteger))objc_msgSend)(settings, setModeSel, 0);
+        ((void (*)(id, SEL, id))objc_msgSend)(settings, setResolverSel, nil);
+        SLLog(@"[host] 方向映射 同向 系统=%ld 托管=%ld ⇒ mode=0 resolver=nil",
+              (long)system, (long)hosted);
+        return;
+    }
+    Class resolverClass = NSClassFromString(@"BSCanonicalOrientationMapResolver");
+    SEL initSel = NSSelectorFromString(@"initWithTargetOrientation:currentOrientation:");
+    if (!resolverClass || ![resolverClass instancesRespondToSelector:initSel]) {
+        SLLog(@"[host] 方向映射 拿不到 BSCanonicalOrientationMapResolver（跨方向无法建立映射）");
+        return;
+    }
+    id resolver = ((id (*)(id, SEL, NSInteger, NSInteger))objc_msgSend)(
+        [resolverClass alloc], initSel, (NSInteger)system, (NSInteger)hosted);
+    if (!resolver) return;
+    ((void (*)(id, SEL, NSInteger))objc_msgSend)(settings, setModeSel, 1);
+    ((void (*)(id, SEL, id))objc_msgSend)(settings, setResolverSel, resolver);
+    SLLog(@"[host] 方向映射 跨方向 系统=%ld 托管=%ld ⇒ mode=1 resolver=%@",
+          (long)system, (long)hosted, NSStringFromClass([resolver class]));
+}
+
 static void SLUpdateSceneSettings(FBScene *scene, BOOL foreground, UIInterfaceOrientation orientation) {
     @try {
         id settings = nil;
@@ -208,6 +270,8 @@ static void SLUpdateSceneSettings(FBScene *scene, BOOL foreground, UIInterfaceOr
             if ([s respondsToSelector:devSel]) {
                 ((void (*)(id, SEL, NSInteger))objc_msgSend)(s, devSel, SLDeviceOrientationForInterfaceOrientation(want));
             }
+            // v0.1.106：跨方向映射必须和 interfaceOrientation 同一次提交，否则几何契约自相矛盾
+            SLApplyHostedOrientationMap(s, want);
             SEL dcSel = NSSelectorFromString(@"displayConfiguration");
             if ([UIScreen.mainScreen respondsToSelector:dcSel]) {
                 id dc = ((id (*)(id, SEL))objc_msgSend)(UIScreen.mainScreen, dcSel);

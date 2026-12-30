@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.105）
+# 轻窗 Slip（PoC · v0.1.106）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -88,6 +88,13 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.106**：补上跨方向 **orientation map resolver**（真机反馈：退出全屏卡加载仍在 + 冷启动抖音全屏布局偶发错乱）
+  - **v0.1.104 / v0.1.105 两次修都没中**：v0.1.104 已把宿主视图改为原地复用（日志确认 `主栈=复用`），v0.1.105 已把 `CATransition` 撤掉，问题依旧 ⇒ 不是宿主视图生命周期、也不是离屏合成。
+  - **新线索**：用户补报——桌面冷启动抖音开浮窗，点全屏**布局错乱**；先打开别的 App 再手势调出抖音浮窗，全屏却正常；再重复冷启动有时又正常（**同一条路径时好时坏**）。这种「同一动作结果不稳定」只可能来自**方向契约的几何映射自相矛盾**，不是 Slip 自身视图状态。
+  - **根因**：Slip 只写 `setInterfaceOrientation:` / `setDeviceOrientation:`，从不写 `interfaceOrientationMode` / `interfaceOrientationMapResolver`。参考实现 PullOver-X 在每个跨方向 settings 里都成对写
+    `POSetInterfaceOrientationOnSettings` + `POApplyCrossOrientationMapToSettings`：跨方向时 `interfaceOrientationMode = 1` + `BSCanonicalOrientationMapResolver(target=系统方向, current=托管方向)`，同向时清 resolver。缺了这步，BackBoard/UIKit 仍按「系统竖屏 = 界面竖屏」的默认映射算几何，与 Slip 强塞的 `interfaceOrientation=3` 打架：App 拿到的窗口/视图尺寸在横屏态莫名 ±90°（冷启动抢开窗时最容易撞上 ⇒ 全屏布局错乱），视频的显示层拿到错误尺寸后退出全屏也不会恢复 ⇒ 播放器一直「加载中」，滑下一条重建播放器才恢复。
+  - **修法**：`SLSceneHost.m` 新增 `SLOrientationCategoriesMatch` / `SLSystemInterfaceOrientation` / `SLApplyHostedOrientationMap`，在 `SLUpdateSceneSettings` 写完 `interfaceOrientation` / `deviceOrientation` 后**同一次提交**里写入映射：跨方向 ⇒ mode=1 + resolver；同向（回竖屏）⇒ mode=0 + resolver=nil。日志 `[host] 方向映射 跨方向 系统=1 托管=3 ⇒ mode=1 resolver=BSCanonicalOrientationMapResolver` / `同向 … ⇒ mode=0 resolver=nil`。
+  - 保留 v0.1.104 宿主视图复用、v0.1.105 撤 `CATransition`、以及 0.45s/1.30s 收尾校正（都不动几何契约，属净收益）。
 - **v0.1.105**：撤回 v0.1.103 的 `CATransition` 画布淡入淡出——**这才是抖音退出全屏回竖屏卡加载的真凶**
   - **真凶确认**：v0.1.104 日志证实宿主视图已原地复用（`横竖切换 复用宿主视图（不重挂）`、`主栈=复用`，不再出现 `sceneStack 构造`），但抖音视频**依旧卡加载** ⇒ 排除「重挂宿主视图」这个假设。再往回对 v0.1.102（当时正常）→ v0.1.103 的差异，退出路径里**唯一改变托管层树渲染方式**的改动，就是 v0.1.103 加在 `_card.sceneContainer.layer`（宿主视图的父层）上的 0.18s `CATransition`（`kCATransitionFade`）；其余全是卡片几何弹簧、命中收口等纯 Slip 自身视图状态。
   - **为什么 CATransition 会弄坏视频**：`kCATransitionFade` 要求 Core Animation 把整棵子树合成到离屏缓冲再交叉淡化，而 container 的子视图正是远程 context 的宿主视图（抖音没抢到 presenter，走 `_UIContextLayerHostView`）。合成重绑后抖音那个独立视频 context（日志第二个 `contextID`）不再出帧，播放器拿不到可见画面就一直转圈「加载中」，滑到下一条视频重建播放器才恢复。v0.1.102 没有这个动画，所以一开始是正常的。
@@ -1242,6 +1249,12 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
     - 浮卡出现时**看不到**两枚圆弧（不常显）；手指按到卡片左下/右下角的圆弧位置（约 40×40 命中框内）⇒ 圆弧亮出，日志 `[window] 角落手柄 碰到圆弧 ⇒ 显示（侧=左/右）`；按住不放一直显示；松手约 0.6s 后淡出（`[window] 角落手柄 松手 0.6s 后淡出隐藏（碰圆弧再出现）`）。
     - 按住圆弧拖动 ⇒ 照旧拉伸改变卡片大小；松手后 0.6s 圆弧淡出。
     - 抓横条把手拖动卡片 ⇒ 圆弧**不出现**（若正好在显示会立刻收起，日志 `[window] 角落手柄 把手移动中 ⇒ 收起不显示`）；松手停住后圆弧也不自动冒出来。
+26t. **v0.1.106 逐项验收（跨方向映射，全屏布局稳定 + 退出全屏续播）**：
+    - 桌面冷启动抖音开浮窗 → 点视频全屏：横屏宽条内画面**方向/比例/铺满都正确**，连续冷启动 5 次不应出现「横屏里画面还是竖的 / 只占一角 / 拉伸」。
+    - 换路径验证：先打开别的 App，再手势调出抖音浮窗 → 全屏正常（与冷启动表现一致）。
+    - 全屏 → 退出全屏回竖屏浮卡：视频**直接续播**，不转圈「加载中」、不用滑下一条；App 自己退出全屏与点 Slip「退出横屏」两条路径都要测。
+    - 日志对照：每次横竖切换都应出现一对方向映射日志——进横屏 `[host] 方向映射 跨方向 系统=1 托管=3 ⇒ mode=1 resolver=BSCanonicalOrientationMapResolver`，回竖屏 `[host] 方向映射 同向 系统=1 托管=1 ⇒ mode=0 resolver=nil`；若出现 `[host] 方向映射 拿不到 BSCanonicalOrientationMapResolver（跨方向无法建立映射）` 说明该机型没这个类，需回报。
+    - 其余回归：卡片连续弹簧形变、挂靠/收纳/键盘全屏、多窗口、关窗重开、优酷等 presenter 通道 App 全屏，均正常。
 26s. **v0.1.105 逐项验收（撤回 CATransition，抖音退出全屏回竖屏直接续播）**：
     - 浮窗打开抖音 → 点视频全屏（变 367×170 横屏宽条）→ 退出全屏回竖屏浮卡：**视频直接续播**，不转圈「加载中」、不用滑到下一条。
     - 反复横竖切换 5 次以上（App 自己退出全屏 / 点 Slip「退出横屏」两条路径都试）都能续播。
