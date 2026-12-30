@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.115）
+# 轻窗 Slip（PoC · v0.1.116）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -87,6 +87,15 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 `mszhangopopop/gracesplit`（收纳条形态）。
 
 ## 逐版记录
+
+- **v0.1.116**：按 FloatSplit 0.4.98 补齐「即时检测 + 0.35s 收尾 + 宿主视图标志」，回退 v0.1.115 的 device 误改
+  - **v0.1.115 复盘**：iOS 枚举交叉编号（`UIInterfaceOrientationLandscapeRight=3`、`UIDeviceOrientationLandscapeLeft=3`），v0.1.102/114 的反向映射在横屏写出的 device 数值本来就是 3，与 FloatSplit 的 `setDeviceOrientation: orientation` 完全一致；v0.1.115 改成「同枚举名」反而写出 `device=4`（真机日志已证实），偏离参考实现，故回退。
+  - **对照 FloatSplit 0.4.98 后确认三项真正差异**（settings 三元组已一致，不再是数值问题）：
+    1. **即时检测**：FloatSplit `hook FBScene client:didUpdateClientSettings:` 在抖音 `supportedInterfaceOrientations` 变纯横屏那一帧立刻触发，Slip 靠 0.25s 轮询慢半拍。本版新增 `%hook FBScene client:didUpdateClientSettings:withDiff:transitionContext:` → `SLHostedSceneClientSettingsDidUpdate`（异步回主队列，纯读 `clientSettings`、绝不改 scene settings），与轮询共用 `observeHostedOrientationForGeneration:`。
+    2. **切换收尾**：FloatSplit 切换后 0.35s 再 Rebuild/Layout 一次。本版在 `setHostedLandscape:` 后 0.35s 重发现有 sceneStack 并把栈与子视图 frame 对齐到稳定画布，再 `publishStack:` 一次；**不重建宿主视图、不写 settings**（避开 v0.1.104 重挂与 v0.1.108 强制改写的风险）。
+    3. **宿主视图标志**：对齐 FloatSplit `_UIContextLayerHostView` 的 `setStopsSecureSuperlayersValidation:YES` 与 `setStopsHitTestTransformAccumulation:YES`（fallback 与 presenter 通道都设）。
+  - **明确不包含**：`FBScene updateSettings:` 强制钩子 / orientation map resolver / scene 重试接管 / Live 上膛，保持 v0.1.114 不崩基线；若 B/C 仍在，下一步才单独验证「仅 Live 横屏态的窄范围 `updateSettings` 校正」。
+  - **验收**：日志 `[host] settings foreground=1 frame={{0,0},{390,844}} orientation=3 device=3`；切换后约 0.35s 出现 `[host] 横竖切换收尾重发栈 画布=844x390 横=1 gen=…`；抖音点全屏宽条画面方向/铺满与退出全屏续播；不崩溃、横条拖动正常。
 
 - **v0.1.115**：单变量验证 B/C —— `deviceOrientation` 对齐 FloatSplit（同值，不再横屏反向）
   - **v0.1.114 真机日志结论**：横屏宽条拖动已完全修好（`系统手势接管浮卡控制 类型=1` + `横屏宽条拖动松手 停在=(…)`，桌面与全屏 App 前台一致）；B（宽条画面歪 90°/半边黑）与 C（退出全屏黑屏卡加载/00:00）每次切换都对应同一条契约：`[host] settings foreground=1 frame={{0,0},{390,844}} orientation=3` ⇒ `sceneStack 构造` + `主栈=重挂`，presenter / fallback 两条宿主通道表现一致。

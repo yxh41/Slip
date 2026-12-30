@@ -174,19 +174,31 @@ static UIInterfaceOrientation SLHostedClientOrientation(FBScene *scene) {
     return UIInterfaceOrientationUnknown;
 }
 
-/// v0.1.115：UIInterfaceOrientation → UIDeviceOrientation 改为同值（对齐 FloatSplit ApplyHostedOrientation），
-/// 不再用 PullOver-X 的横屏反向映射。
-/// 真机日志显示 v0.1.114 横屏契约是 frame=390x844 + interfaceOrientation=3 + deviceOrientation=4：
-/// 系统仍竖屏，抖音全屏播放器据此把横屏画面在竖屏物理缓冲里转 90°（宽条歪 90°/半边黑），
-/// 退出全屏时播放器旋转状态机回不来（黑屏卡加载/00:00）。FloatSplit 的 frame/interface 与 Slip 完全相同，
-/// 唯一差异就是 deviceOrientation 与 interfaceOrientation 同值，故单变量验证这一项。
+/// UIInterfaceOrientation → UIDeviceOrientation（PullOver-X 的反向映射）。
+/// v0.1.116 说明：UIInterfaceOrientationLandscapeRight=3 / UIDeviceOrientationLandscapeLeft=3，
+/// 因此本映射在横屏时写入的数值 = interfaceOrientation（3 或 4），与 FloatSplit 0.4.98 的
+/// `setDeviceOrientation: orientation` 完全相同。v0.1.115 误改为「同枚举名」反而写出 device=4，
+/// 已回退；B/C 的差异不在 settings 数值，而在检测/维持/收尾时机。
 static NSInteger SLDeviceOrientationForInterfaceOrientation(UIInterfaceOrientation o) {
     switch (o) {
         case UIInterfaceOrientationPortrait:            return UIDeviceOrientationPortrait;
         case UIInterfaceOrientationPortraitUpsideDown:  return UIDeviceOrientationPortraitUpsideDown;
-        case UIInterfaceOrientationLandscapeLeft:       return UIDeviceOrientationLandscapeLeft;
-        case UIInterfaceOrientationLandscapeRight:      return UIDeviceOrientationLandscapeRight;
+        case UIInterfaceOrientationLandscapeLeft:       return UIDeviceOrientationLandscapeRight;
+        case UIInterfaceOrientationLandscapeRight:      return UIDeviceOrientationLandscapeLeft;
         default:                                        return UIDeviceOrientationPortrait;
+    }
+}
+
+/// v0.1.116：对齐 FloatSplit 0.4.98 RebuildHostStack 的两个 _UIContextLayerHostView 标志位。
+static void SLApplyHostViewFlags(UIView *v) {
+    if (!v) return;
+    SEL secureSel = NSSelectorFromString(@"setStopsSecureSuperlayersValidation:");
+    if ([v respondsToSelector:secureSel]) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(v, secureSel, YES);
+    }
+    SEL hitSel = NSSelectorFromString(@"setStopsHitTestTransformAccumulation:");
+    if ([v respondsToSelector:hitSel]) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(v, hitSel, YES);
     }
 }
 
@@ -281,6 +293,7 @@ static UIView *SLBuildSceneStack(FBScene *scene, CGSize canvasSize, UIView **key
                     if (hc && [hc instancesRespondToSelector:initSel]) {
                         UIView *v = ((UIView *(*)(id, SEL, id))objc_msgSend)([hc alloc], initSel, layer);
                         if (v) {
+                            SLApplyHostViewFlags(v);
                             v.frame = sceneStack.bounds;
                             v.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
                             [sceneStack addSubview:v];
@@ -859,6 +872,7 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
         _presenterHostView = host;
         _presenterResolved = YES;
         _hostingEnabled = YES;
+        SLApplyHostViewFlags(host);
         host.frame = (CGRect){ CGPointZero, SLHostedCanvasFrame(_hostedLandscape).size };
         host.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         host.userInteractionEnabled = NO;
@@ -912,22 +926,31 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
 
 /// 轻量轮询 scene.clientSettings：优酷等 App 点「全屏播放」时，即使系统仍竖屏，
 /// clientSettings 的 sb_effectiveInterfaceOrientation / preferredInterfaceOrientation 也会切横屏。
+- (void)observeHostedOrientationForGeneration:(NSUInteger)gen {
+    if (gen != _generation || _state != SLHostStateLive || !_scene) return;
+    UIInterfaceOrientation o = SLHostedClientOrientation(_scene);
+    if (SLOrientationIsConcrete(o) && o != _lastClientOrientation) {
+        _lastClientOrientation = o;
+        SLLog(@"[host] 托管 App 方向变化 ⇒ %ld bundle=%@ gen=%lu（系统不变）",
+              (long)o, _activeBundleId ?: @"?", (unsigned long)gen);
+        id<SLSceneHostDelegate> d = self.delegate;
+        if ([d respondsToSelector:@selector(sceneHost:didObserveHostedOrientation:bundleId:generation:)]) {
+            [d sceneHost:self didObserveHostedOrientation:o
+                bundleId:_activeBundleId generation:gen];
+        }
+    }
+}
+
+/// v0.1.116：FBScene client:didUpdateClientSettings: 即时检测入口（纯读，不改 settings）。
+- (void)checkHostedOrientationNowForScene:(id)scene {
+    if (!scene || _scene != scene) return;
+    [self observeHostedOrientationForGeneration:_generation];
+}
+
 - (void)pollHostedOrientationForGeneration:(NSUInteger)gen {
     if (gen != _generation || _orientationPollSeq != gen ||
         _state == SLHostStateIdle || _state == SLHostStateReleasing || !_scene) return;
-    if (_state == SLHostStateLive) {
-        UIInterfaceOrientation o = SLHostedClientOrientation(_scene);
-        if (SLOrientationIsConcrete(o) && o != _lastClientOrientation) {
-            _lastClientOrientation = o;
-            SLLog(@"[host] 托管 App 方向变化 ⇒ %ld bundle=%@ gen=%lu（系统不变）",
-                  (long)o, _activeBundleId ?: @"?", (unsigned long)gen);
-            id<SLSceneHostDelegate> d = self.delegate;
-            if ([d respondsToSelector:@selector(sceneHost:didObserveHostedOrientation:bundleId:generation:)]) {
-                [d sceneHost:self didObserveHostedOrientation:o
-                    bundleId:_activeBundleId generation:gen];
-            }
-        }
-    }
+    [self observeHostedOrientationForGeneration:gen];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         [self pollHostedOrientationForGeneration:gen];
@@ -945,6 +968,20 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
 
     SLLog(@"[host] 托管场景横竖切换 ⇒ %@ orientation=%ld（仅托管 scene，系统仍竖屏）gen=%lu",
           landscape ? @"横屏浮窗" : @"竖屏浮窗", (long)orientation, (unsigned long)_generation);
+    // v0.1.116：对齐 FloatSplit 切换后 0.35s 收尾（只重发现有栈 + 对齐画布，不重建宿主视图、不写 settings）
+    NSUInteger settleGen = _generation;
+    BOOL settleLandscape = landscape;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (settleGen != _generation || _state != SLHostStateLive || !_scene ||
+            _hostedLandscape != settleLandscape || !_currentSceneStack) return;
+        CGSize c = SLHostedCanvasFrame(_hostedLandscape).size;
+        _currentSceneStack.frame = (CGRect){ CGPointZero, c };
+        for (UIView *sub in _currentSceneStack.subviews) sub.frame = _currentSceneStack.bounds;
+        [self publishStack:_currentSceneStack keyboardStack:_currentKeyboardStack generation:settleGen];
+        SLLog(@"[host] 横竖切换收尾重发栈 画布=%.0fx%.0f 横=%d gen=%lu",
+              c.width, c.height, (int)_hostedLandscape, (unsigned long)settleGen);
+    });
     SLUpdateSceneSettings(_scene, YES, orientation);
 
     CGSize canvas = SLHostedCanvasFrame(landscape).size;
@@ -1069,4 +1106,23 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
     }
 }
 
+/// v0.1.116：即时方向检测分发（纯读 clientSettings，绝不改 scene settings）
+- (void)clientSettingsDidUpdateForScene:(id)scene {
+    if (!scene) return;
+    for (SLSceneSession *s in [_sessions copy]) {
+        [s checkHostedOrientationNowForScene:scene];
+    }
+}
+
 @end
+
+/// v0.1.116：由 %hook FBScene client:didUpdateClientSettings: 调用（纯读，不改 settings）。
+/// 异步回主队列，避免在 FBS 回调线程上做 UI / 窗口操作。
+void SLHostedSceneClientSettingsDidUpdate(id scene) {
+    if (!scene) return;
+    id sc = scene;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[SLSceneHost shared] clientSettingsDidUpdateForScene:sc];
+    });
+}
+

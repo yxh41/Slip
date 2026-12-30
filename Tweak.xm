@@ -57,6 +57,15 @@ static SLTriggerView *SLEnsureTriggerOnView(UIView *hostView) {
 
 %end
 
+// v0.1.116：对齐 FloatSplit —— 托管 App clientSettings 一变就即时检测方向（纯读，不写任何 settings）。
+// 只做方向观察、不拦截/改写 updateSettings，保持 v0.1.114 不崩基线。
+%hook FBScene
+- (void)client:(id)client didUpdateClientSettings:(id)settings withDiff:(id)diff transitionContext:(id)context {
+    %orig;
+    SLHostedSceneClientSettingsDidUpdate(self);
+}
+%end
+
 // v0.1.6 场景保护：用户打开其他 App 时 SpringBoard 会把托管 App 的场景降级/回收 layer，
 // 小窗随即变黑。借鉴 flyme-multitasking-ios 的 SceneLifecycle 做法：在降级管理器里
 // 对受保护场景强制 deactivationReasons=0 / foreground=YES / backgrounded=NO。
