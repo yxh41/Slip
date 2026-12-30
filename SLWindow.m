@@ -990,6 +990,7 @@ static NSString *SLControlKindName(SLControlKind kind) {
         case SLControlKindCornerRight: return @"右下圆弧";
         case SLControlKindCornerLeft: return @"左下圆弧";
         case SLControlKindStow: return @"收纳细条";
+        case SLControlKindExitLandscape: return @"退出横屏";
         default: return @"无";
     }
 }
@@ -1262,6 +1263,11 @@ static NSString *SLDismissFullscreenForSmallWindow(NSString *bundleId) {
     NSUInteger _keyboardSeq;
     BOOL _keyboardSeen;            // v0.1.100：最近一次场景发布里的键盘层存在状态（只处理变化）
     BOOL _keyboardDesired;         // v0.1.100：最近一次键盘过渡的目标（YES=铺满全屏 / NO=缩回浮卡）
+    // v0.1.102：竖屏下托管 App 进入横屏（视频全屏播放）⇒ 只让浮窗变横屏宽条
+    BOOL _videoLandscape;
+    UIInterfaceOrientation _videoLandscapeOrientation;
+    NSUInteger _videoLandscapeSeq;
+    UIButton *_exitLandscapeButton;
     // v0.1.14：触摸认领诊断（前 2 次打日志，证明卡片内触摸没穿透）
     NSUInteger _hitLogCount;
     // v0.1.17：顶部区触摸诊断（前 2 次打日志，确认透明区手势确实命中）
@@ -1409,6 +1415,11 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
         SLControlKind kind = SLControlKindNone;
         if (w->_state == SLWindowStateStowed) {
             if (CGRectContainsPoint([w stowBarHitFrame], p)) kind = SLControlKindStow;
+        } else if (w->_videoLandscape && !w->_keyboardFullscreen) {
+            // v0.1.102：横屏宽条上只保留「退出横屏」按钮，把手/圆弧/悬挂都收起
+            if (CGRectContainsPoint([w exitLandscapeHitFrame], p)) {
+                kind = SLControlKindExitLandscape;
+            }
         } else if (w->_state == SLWindowStateFloat && !w->_keyboardFullscreen && w.cornerGripsVisible) {
             if (CGRectContainsPoint([w topHandleHitFrameForCardFrame:[w visualCardFrame]], p)) {
                 kind = SLControlKindGrabber;
@@ -1483,6 +1494,7 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     SLWindow *w = sSLGlobalCtlWindow;
     if (!w || sSLGlobalCtlEnded) return;
     if (!w->_open || w->_closing) return;
+    if (sSLGlobalCtlKind == SLControlKindExitLandscape) return;
     SLGlobalCtlSamplePoint(point);
     CGFloat dist = hypot(point.x - sSLGlobalCtlDown.x, point.y - sSLGlobalCtlDown.y);
     CGPoint viewP = [w convertPoint:point toView:w.rootViewController.view];
@@ -1537,8 +1549,10 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
         } else if (!cancelled) {
             // 没越过拖动阈值 ⇒ 视为点按（把手单击切形态/双击关闭；收纳细条单击恢复）
             CFTimeInterval dur = CACurrentMediaTime() - sSLGlobalCtlDownTime;
-            if (hypot(t.x, t.y) < 12.0 && dur < 0.60 &&
-                (kind == SLControlKindGrabber || kind == SLControlKindStow)) {
+            if (kind == SLControlKindExitLandscape) {
+                [w sl_exitVideoLandscapeTapped];
+            } else if (hypot(t.x, t.y) < 12.0 && dur < 0.60 &&
+                       (kind == SLControlKindGrabber || kind == SLControlKindStow)) {
                 [w sl_handleGrabberTapAtPoint:viewP];
             }
         }
@@ -1950,6 +1964,19 @@ static NSTimer *sSLDedupeTimer = nil;
         // v0.1.21：极简可见拉条（纯视觉、不参与命中），几何由 syncChromeFrame 贴到卡片顶内侧。
         _chrome = [[SLGrabberView alloc] initWithFrame:CGRectZero];
         [vc.view addSubview:_chrome];
+        // v0.1.102：横屏浮窗的手动兜底「退出横屏」按钮（平时隐藏，只认按钮命中区）
+        _exitLandscapeButton = [UIButton buttonWithType:UIButtonTypeCustom];
+        [_exitLandscapeButton setTitle:@"退出横屏" forState:UIControlStateNormal];
+        _exitLandscapeButton.titleLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
+        [_exitLandscapeButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        _exitLandscapeButton.backgroundColor = [UIColor colorWithWhite:0.10 alpha:0.72];
+        _exitLandscapeButton.layer.cornerRadius = 11.0;
+        _exitLandscapeButton.layer.borderWidth = 0.5;
+        _exitLandscapeButton.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.25].CGColor;
+        _exitLandscapeButton.hidden = YES;
+        [_exitLandscapeButton addTarget:self action:@selector(sl_exitVideoLandscapeTapped)
+                       forControlEvents:UIControlEventTouchUpInside];
+        [vc.view addSubview:_exitLandscapeButton];
         _stowBar = [[SLStowBarView alloc] initWithFrame:CGRectZero];
         _stowBar.hidden = YES;
         [vc.view addSubview:_stowBar];
@@ -2241,7 +2268,7 @@ static NSTimer *sSLDedupeTimer = nil;
 /// v0.1.34：角落圆弧手柄只在浮卡态显示（收纳细条、左右挂靠都不显示）。
 - (BOOL)cornerGripsVisible {
     if (!_open || _closing || self.hidden) return NO;
-    return _state == SLWindowStateFloat && !_keyboardFullscreen;
+    return _state == SLWindowStateFloat && !_keyboardFullscreen && !_videoLandscape;
 }
 
 /// v0.1.38：浮卡接近左/右边缘（<=44pt）⇒ 只显示远离边缘那一侧圆弧，避免贴边时弧线顶到屏外/挤在一起。
@@ -2277,6 +2304,31 @@ static NSTimer *sSLDedupeTimer = nil;
 }
 
 - (void)syncChromeFrame {
+    // v0.1.102：横屏宽条期间收起把手/圆弧/悬挂，只留「退出横屏」按钮，宿主视频可正常交互
+    if (_videoLandscape) {
+        _chrome.frame = CGRectZero;
+        _chrome.hidden = YES;
+        _stowBar.frame = CGRectZero;
+        _stowBar.hidden = YES;
+        _cornerGripR.frame = CGRectZero;
+        _cornerGripL.frame = CGRectZero;
+        _cornerGripR.hidden = YES;
+        _cornerGripL.hidden = YES;
+        _gripsShown = NO;
+        _gripShownR = NO;
+        _gripShownL = NO;
+        _handleAtBottom = NO;
+        _dockHint.hidden = YES;
+        _dockShield.hidden = YES;
+        _dockShield.userInteractionEnabled = NO;
+        _card.sceneContainer.userInteractionEnabled = YES;
+        _mountedSceneStack.userInteractionEnabled = YES;
+        _mountedKeyboardStack.userInteractionEnabled = YES;
+        _exitLandscapeButton.hidden = NO;
+        _exitLandscapeButton.frame = [self exitLandscapeHitFrame];
+        return;
+    }
+    _exitLandscapeButton.hidden = YES;
     // v0.1.99：键盘铺满全屏期间隐藏所有操作件，放开宿主与键盘层交互以便正常输入
     if (_keyboardFullscreen) {
         _chrome.frame = CGRectZero;
@@ -2542,6 +2594,8 @@ static NSTimer *sSLDedupeTimer = nil;
                      CGRectContainsPoint([self cornerHitFrameForCardFrame:card right:NO], local));
     // v0.1.40：悬挂态没有把手（不显示），整张缩略卡都是「点按回浮卡」的认领区
     BOOL inTop = !dockedNow && CGRectContainsPoint([self topHandleHitFrameForCardFrame:card], local);
+    BOOL inExit = _videoLandscape && !_keyboardFullscreen &&
+                  CGRectContainsPoint([self exitLandscapeHitFrame], local);
     BOOL inStow = stowed && CGRectContainsPoint([self stowBarHitFrame], local);
     if (_entryLogCount < 60) {
         _entryLogCount++;
@@ -2553,13 +2607,14 @@ static NSTimer *sSLDedupeTimer = nil;
     }
     // v0.1.36（P0-3）：触摸落在本窗认领区（卡片/把手/角落/细条）⇒ 下一轮 runloop 把本窗置活跃并抬层级，
     // 不在此处直接改 windowLevel，避免事件派发中被系统重排。
-    BOOL claimed = stowed ? inStow : (inCard || inTop || inCorner);
+    BOOL claimed = stowed ? inStow : (inCard || inTop || inCorner || inExit);
     if (claimed && sSLActiveSlot != _slot) {
         __weak SLWindow *weakSelf = self;
         dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf activateWindowSlot]; });
     }
     if (stowed) return inStow ? self.rootViewController.view : nil;
-    if (!inCard && !inTop && !inCorner) return nil;
+    if (!inCard && !inTop && !inCorner && !inExit) return nil;
+    if (inExit) return superHit ?: _exitLandscapeButton;
     if (inCorner) return self.rootViewController.view;
     if (inTop) {
         if (_topHitLogCount < 8) {
@@ -2612,6 +2667,18 @@ static NSTimer *sSLDedupeTimer = nil;
 /// v0.1.36（P0-1）：槽 1 的开局/回浮卡位置相对居中向右下错开，避免与槽 0 完全叠死。
 - (CGPoint)slotSpawnOffset {
     return _slot == 1 ? CGPointMake(SLDualSpawnOffsetX, SLDualSpawnOffsetY) : CGPointZero;
+}
+
+/// v0.1.102：横屏宽条右上外侧的「退出横屏」小按钮命中区（屏幕/窗口坐标）
+- (CGRect)exitLandscapeHitFrame {
+    CGRect cf = [self visualCardFrame];
+    CGFloat w = 68.0, h = 24.0;
+    CGFloat x = CGRectGetMaxX(cf) - w;
+    CGFloat y = CGRectGetMinY(cf) - h - 6.0;
+    if (y < 4.0) y = CGRectGetMaxY(cf) + 6.0;
+    x = MAX(4.0, MIN(self.bounds.size.width - w - 4.0, x));
+    y = MAX(4.0, MIN(self.bounds.size.height - h - 4.0, y));
+    return CGRectMake(round(x), round(y), w, h);
 }
 
 - (CGRect)floatFrame {
@@ -2780,6 +2847,17 @@ static NSTimer *sSLDedupeTimer = nil;
     [_card.layer removeAnimationForKey:@"slKeyboardCorner"];
     [_card.layer removeAnimationForKey:@"slKeyboardShadow"];
     [_card.sceneContainer.layer removeAnimationForKey:@"slKeyboardClipCorner"];
+    // v0.1.102：新开窗必从竖屏浮卡起步
+    _videoLandscape = NO;
+    _videoLandscapeOrientation = UIInterfaceOrientationPortrait;
+    _videoLandscapeSeq++;
+    _exitLandscapeButton.hidden = YES;
+    [UIView performWithoutAnimation:^{
+        _card.bounds = (CGRect){ CGPointZero, SLCardFloatSize() };
+        _card.sceneContainer.bounds = (CGRect){ CGPointZero, SLSceneCanvasSize() };
+        [_card setNeedsLayout];
+        [_card layoutIfNeeded];
+    }];
     [SLWindow startDedupeMonitorIfNeeded];
     // v0.1.30 D2：默认打开形态取设置（float / dockedRight / dockedLeft）；
     // 挂靠开局时不再等 0.45s 自动吸附，直接落到对应角落。
@@ -2992,6 +3070,24 @@ static NSTimer *sSLDedupeTimer = nil;
     [_card.layer removeAnimationForKey:@"slKeyboardCorner"];
     [_card.layer removeAnimationForKey:@"slKeyboardShadow"];
     [_card.sceneContainer.layer removeAnimationForKey:@"slKeyboardClipCorner"];
+    // v0.1.102：横屏浮窗态与画布复位，避免污染下次开窗
+    if (_videoLandscape) {
+        _videoLandscape = NO;
+        _videoLandscapeOrientation = UIInterfaceOrientationPortrait;
+        _videoLandscapeSeq++;
+        [_card.layer removeAnimationForKey:@"slVideoLandscapePosition"];
+        [_card.layer removeAnimationForKey:@"slVideoLandscapeTransform"];
+        [_card.layer removeAnimationForKey:@"slVideoLandscapeCorner"];
+        [_card.layer removeAnimationForKey:@"slVideoLandscapeShadow"];
+        [_card.sceneContainer.layer removeAnimationForKey:@"slVideoLandscapeClipCorner"];
+        [UIView performWithoutAnimation:^{
+            _card.bounds = (CGRect){ CGPointZero, SLCardFloatSize() };
+            _card.sceneContainer.bounds = (CGRect){ CGPointZero, SLSceneCanvasSize() };
+            [_card setNeedsLayout];
+            [_card layoutIfNeeded];
+        }];
+        _exitLandscapeButton.hidden = YES;
+    }
     // v0.1.90：关窗后复位成「没碰到圆弧 ⇒ 不显示」
     _gripsIdleHidden = YES;
     _gripsIdleTimerArmed = NO;
@@ -3608,6 +3704,11 @@ static NSTimer *sSLDedupeTimer = nil;
     if (_keyboardFullscreen) {
         SLLog(@"[window] 键盘全屏中 忽略形态切换 ⇒ %@ 当前=%@ 槽=%ld",
               SLWindowStateName(state), SLWindowStateName(_state), (long)_slot);
+        return;
+    }
+    // v0.1.102：横屏宽条期间同样锁住形态，退出横屏后由 restore 恢复浮卡
+    if (_videoLandscape) {
+        SLLog(@"[window] 横屏浮窗中 忽略形态切换 ⇒ %@ 槽=%ld", SLWindowStateName(state), (long)_slot);
         return;
     }
     BOOL changed = (_state != state);
@@ -4303,6 +4404,143 @@ static NSTimer *sSLDedupeTimer = nil;
     });
 }
 
+#pragma mark - v0.1.102 竖屏浮窗 ⇒ 视频全屏自动横屏浮窗（系统方向不变）
+
+/// 托管 App 自己上报方向变化时回调（优酷点全屏播放 ⇒ 横屏）
+- (void)sceneHost:(id)host
+ didObserveHostedOrientation:(UIInterfaceOrientation)orientation
+                bundleId:(NSString *)bundleId
+               generation:(NSUInteger)generation {
+    (void)generation;
+    if (![self slAcceptSession:host bundleId:bundleId]) return;
+    if (!SLVideoLandscapeEnabled()) return;
+    BOOL landscape = UIInterfaceOrientationIsLandscape(orientation);
+    SLLog(@"[window] 托管 App 方向上报 横=%@ orientation=%ld ⇒ %@ 槽=%ld",
+          landscape ? @"是" : @"否", (long)orientation,
+          landscape ? @"浮窗转横屏" : @"浮窗回竖屏", (long)_slot);
+    [self sl_setVideoLandscape:landscape orientation:orientation];
+}
+
+/// 手动兜底「退出横屏」按钮
+- (void)sl_exitVideoLandscapeTapped {
+    if (!_videoLandscape) return;
+    SLLog(@"[window] 手动退出横屏浮窗 槽=%ld", (long)_slot);
+    [self sl_setVideoLandscape:NO orientation:UIInterfaceOrientationPortrait];
+}
+
+/// 切换横屏/竖屏浮窗：只改托管 scene 的方向契约与 Slip 卡片几何，系统仍竖屏。
+- (void)sl_setVideoLandscape:(BOOL)enable orientation:(UIInterfaceOrientation)orientation {
+    if (enable && !SLVideoLandscapeEnabled()) return;
+    if (!_open || _closing) return;
+    if (enable && (_state != SLWindowStateFloat || _keyboardFullscreen || _dockRestoreBlocking)) {
+        SLLog(@"[window] 视频横屏 忽略（当前=%@%@） 槽=%ld", SLWindowStateName(_state),
+              _keyboardFullscreen ? @" 键盘全屏" : @"", (long)_slot);
+        return;
+    }
+    if (!enable && !_videoLandscape) return;
+    if (enable && _videoLandscape && orientation == _videoLandscapeOrientation) return;
+
+    NSUInteger seq = ++_videoLandscapeSeq;
+    _videoLandscapeOrientation = orientation;
+    _autoDockPending = NO;
+    _autoDockSeq++;
+    _videoLandscape = enable;
+    [_session setHostedLandscape:enable orientation:orientation];
+    [self sl_animateVideoLandscape:enable seq:seq];
+}
+
+/// 与 v0.1.101 键盘全屏同款弹簧过渡，同步驱动 position / transform / 圆角 / 阴影 / 裁切圆角。
+- (void)sl_animateVideoLandscape:(BOOL)expand seq:(NSUInteger)seq {
+    CALayer *cardLayer = _card.layer;
+    CALayer *cardPL = cardLayer.presentationLayer ?: cardLayer;
+    CGPoint fromCenter = cardPL.position;
+    CATransform3D fromTransform = cardPL.transform;
+    CGFloat fromCardRadius = cardPL.cornerRadius;
+    CGRect cardBounds = cardLayer.bounds;
+    CGPathRef fromShadow = SLCreateRoundedRectPath(cardBounds, fromCardRadius);
+    UIView *clip = _card.sceneContainer;
+    CALayer *clipLayer = clip.layer;
+    CALayer *clipPL = clipLayer.presentationLayer ?: clipLayer;
+    CGFloat fromClipRadius = clipPL.cornerRadius;
+    [cardLayer removeAllAnimations];
+    [clipLayer removeAllAnimations];
+
+    CGRect target;
+    if (expand) {
+        CGSize cs = SLVideoLandscapeCardSize();
+        CGSize s = self.bounds.size;
+        target = CGRectMake(round((s.width - cs.width) / 2.0), round((s.height - cs.height) / 2.0),
+                            cs.width, cs.height);
+    } else {
+        target = [self floatFrame];
+    }
+    CGFloat targetRadius = SLCardCornerRadius();
+    CGPoint targetCenter = CGPointMake(CGRectGetMidX(target), CGRectGetMidY(target));
+    CGFloat scale = cardBounds.size.width > 0.0 ? target.size.width / cardBounds.size.width : 1.0;
+    CATransform3D targetTransform = CATransform3DMakeScale(scale, scale, 1.0);
+
+    [self syncChromeFrame];
+    SLLog(@"[window] 视频横屏 %@ ⇒ %.0fx%.0f 方向=%ld（弹簧过渡 刚度200 阻尼26） 槽=%ld",
+          expand ? @"展开" : @"收起", target.size.width, target.size.height,
+          (long)_videoLandscapeOrientation, (long)_slot);
+
+    _card.center = targetCenter;
+    _card.transform = CGAffineTransformMakeScale(scale, scale);
+    cardLayer.cornerRadius = targetRadius;
+    CGPathRef toShadow = SLCreateRoundedRectPath(cardBounds, targetRadius);
+    CGFloat targetClipRadius = clipLayer.cornerRadius;
+
+    CGFloat mass = 1.0, stiffness = 200.0, damping = 26.0;
+    NSTimeInterval settle = 0.0;
+    CASpringAnimation *posA = [CASpringAnimation animationWithKeyPath:@"position"];
+    posA.mass = mass; posA.stiffness = stiffness; posA.damping = damping; posA.initialVelocity = 0.0;
+    posA.fromValue = [NSValue valueWithCGPoint:fromCenter];
+    posA.toValue = [NSValue valueWithCGPoint:targetCenter];
+    posA.duration = posA.settlingDuration;
+    settle = posA.duration;
+    [cardLayer addAnimation:posA forKey:@"slVideoLandscapePosition"];
+
+    CASpringAnimation *tfA = [CASpringAnimation animationWithKeyPath:@"transform"];
+    tfA.mass = mass; tfA.stiffness = stiffness; tfA.damping = damping; tfA.initialVelocity = 0.0;
+    tfA.fromValue = [NSValue valueWithCATransform3D:fromTransform];
+    tfA.toValue = [NSValue valueWithCATransform3D:targetTransform];
+    tfA.duration = tfA.settlingDuration;
+    [cardLayer addAnimation:tfA forKey:@"slVideoLandscapeTransform"];
+
+    CASpringAnimation *radA = [CASpringAnimation animationWithKeyPath:@"cornerRadius"];
+    radA.mass = mass; radA.stiffness = stiffness; radA.damping = damping; radA.initialVelocity = 0.0;
+    radA.fromValue = @(fromCardRadius);
+    radA.toValue = @(targetRadius);
+    radA.duration = radA.settlingDuration;
+    [cardLayer addAnimation:radA forKey:@"slVideoLandscapeCorner"];
+
+    CASpringAnimation *shA = [CASpringAnimation animationWithKeyPath:@"shadowPath"];
+    shA.mass = mass; shA.stiffness = stiffness; shA.damping = damping; shA.initialVelocity = 0.0;
+    shA.fromValue = (__bridge id)fromShadow;
+    shA.toValue = (__bridge id)toShadow;
+    shA.duration = shA.settlingDuration;
+    [cardLayer addAnimation:shA forKey:@"slVideoLandscapeShadow"];
+    CGPathRelease(fromShadow);
+    CGPathRelease(toShadow);
+
+    CASpringAnimation *clipA = [CASpringAnimation animationWithKeyPath:@"cornerRadius"];
+    clipA.mass = mass; clipA.stiffness = stiffness; clipA.damping = damping; clipA.initialVelocity = 0.0;
+    clipA.fromValue = @(fromClipRadius);
+    clipA.toValue = @(targetClipRadius);
+    clipA.duration = clipA.settlingDuration;
+    [clipLayer addAnimation:clipA forKey:@"slVideoLandscapeClipCorner"];
+
+    __weak SLWindow *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MAX(0.05, settle + 0.02) * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        SLWindow *ss = weakSelf;
+        if (!ss || seq != ss->_videoLandscapeSeq || !ss->_open || ss->_closing) return;
+        [ss syncChromeFrame];
+        SLLog(@"[window] 视频横屏过渡完成 ⇒ %@ 可视=%.0fx%.0f 槽=%ld",
+              expand ? @"横屏宽条" : @"竖屏浮卡", target.size.width, target.size.height, (long)ss->_slot);
+    });
+}
+
 - (void)sceneHost:(id)host
  didPublishSceneStack:(UIView *)stack
       keyboardStack:(UIView *)keyboardStack
@@ -4310,6 +4548,23 @@ static NSTimer *sSLDedupeTimer = nil;
          generation:(NSUInteger)generation {
     if (![self slAcceptSession:host bundleId:bundleId]) return;   // v0.1.35 D4 / v0.1.62
     UIView *container = _card.sceneContainer;
+    // v0.1.102：托管画布横竖切换时同步卡片逻辑 bounds（390x844 ⇄ 844x390），
+    // 让 SLCardView.layoutCanvas 保持等比缩放，不拉伸视频画面。
+    CGSize stackSize = stack.bounds.size;
+    CGSize containerSize = container.bounds.size;
+    if (fabs(stackSize.width - containerSize.width) > 0.5 ||
+        fabs(stackSize.height - containerSize.height) > 0.5) {
+        BOOL landscape = stackSize.width > stackSize.height;
+        CGSize cardBounds = landscape ? SLVideoLandscapeCanvasSize() : SLCardFloatSize();
+        [UIView performWithoutAnimation:^{
+            container.bounds = (CGRect){ CGPointZero, stackSize };
+            _card.bounds = (CGRect){ CGPointZero, cardBounds };
+            [_card setNeedsLayout];
+            [_card layoutIfNeeded];
+        }];
+        SLLog(@"[window] 托管画布切换 ⇒ %.0fx%.0f 卡片逻辑=%.0fx%.0f 槽=%ld",
+              stackSize.width, stackSize.height, cardBounds.width, cardBounds.height, (long)_slot);
+    }
     // v0.1.8：主机层发布同一个 stack 指针时（仅键盘层变化）不摘主画面，只换键盘层。
     BOOL mainChanged = (stack != _mountedSceneStack || stack.superview != container);
     if (mainChanged) {

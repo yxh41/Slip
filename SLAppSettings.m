@@ -357,7 +357,7 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
         case SLSettingsSectionTarget: return 1;
         case SLSettingsSectionOpenMode: return 1;
         case SLSettingsSectionScale: return 4;
-        case SLSettingsSectionCardGestures: return 3;
+        case SLSettingsSectionCardGestures: return 4;
         case SLSettingsSectionRadial: return 1;
         case SLSettingsSectionReset: return 1;
         default: return 0;
@@ -420,8 +420,8 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
             [sw addTarget:self action:@selector(switchChanged:) forControlEvents:UIControlEventValueChanged];
             cell.accessoryView = sw;
         }
-        NSArray<NSString *> *titles = @[ @"自动吸附", @"把手上/下滑快滑", @"点按把手切形态" ];
-        NSArray<NSString *> *keys = @[ @"autoDock", @"stowSwipe", @"tapToggle" ];
+        NSArray<NSString *> *titles = @[ @"自动吸附", @"把手上/下滑快滑", @"点按把手切形态", @"全屏视频自动横屏浮窗" ];
+        NSArray<NSString *> *keys = @[ @"autoDock", @"stowSwipe", @"tapToggle", @"videoLandscape" ];
         NSInteger row = indexPath.row;
         cell.textLabel.text = (row < (NSInteger)titles.count) ? titles[row] : @"";
         UISwitch *sw = (UISwitch *)cell.accessoryView;
@@ -491,10 +491,11 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
 }
 
 - (void)switchChanged:(UISwitch *)sw {
-    NSArray<NSString *> *keys = @[ @"autoDock", @"stowSwipe", @"tapToggle" ];
+    NSArray<NSString *> *keys = @[ @"autoDock", @"stowSwipe", @"tapToggle", @"videoLandscape" ];
     NSInteger row = sw.tag - 200;
     if (row < 0 || row >= (NSInteger)keys.count) return;
-    SLSetSettingBool(keys[row], sw.isOn);
+    if ([keys[row] isEqualToString:@"videoLandscape"]) SLSetVideoLandscapeEnabled(sw.isOn);
+    else SLSetSettingBool(keys[row], sw.isOn);
     SLLog(@"[settings] %@ ⇒ %@", keys[row], sw.isOn ? @"开" : @"关");
 }
 
@@ -721,11 +722,11 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
     UIWindow *prev = _window.isKeyWindow ? nil : (scene.keyWindow ?: [UIApplication sharedApplication].keyWindow);
     _previousKeyWindow = (prev && prev != _window) ? prev : nil;
     [_window makeKeyAndVisible];
-    SLLog(@"[settings] 显示 目标=%@ openMode=%@ scale=%.0f%% corner=%d autoDock=%d stow=%d tap=%d arcGesture=%d radius=%.0f° shadow=%.0f%% 收藏=%lu",
+    SLLog(@"[settings] 显示 目标=%@ openMode=%@ scale=%.0f%% corner=%d autoDock=%d stow=%d tap=%d videoLandscape=%d arcGesture=%d radius=%.0f° shadow=%.0f%% 收藏=%lu",
           SLTargetBundleId(), SLSettingString(@"openMode", @"float"), SLCardScale() * 100.0,
           SLSettingBool(@"cornerResize", YES), SLSettingBool(@"autoDock", YES),
           SLSettingBool(@"stowSwipe", YES), SLSettingBool(@"tapToggle", YES),
-          SLSettingBool(@"arcGesture", YES),
+          SLVideoLandscapeEnabled(), SLSettingBool(@"arcGesture", YES),
           SLCardCornerRadius(), SLCardShadowLevel(), (unsigned long)SLFavorites().count);
 }
 

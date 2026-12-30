@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.101）
+# 轻窗 Slip（PoC · v0.1.102）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -88,6 +88,14 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.102**：竖屏下浮窗看视频，App 内点全屏播放 ⇒ **浮窗自己变横屏宽条**（系统仍竖屏）
+  - **参考来源**：PullOver-X 的「托管场景方向契约 + 窗口级旋转」机制（`POSetInterfaceOrientationOnSettings` / `POSetDeviceOrientationOnSettings`、`handleHostedClientSettingsUpdateForScene:`、`hostedCanvasSizeForOrientation:`、`POOrientationTransform`）。Free 只有横屏小窗位置/缩放策略，flyme 是浮窗→系统整屏 handoff，都不是本需求。
+  - **触发检测**：`SLSceneSession` 以 0.25s 轻量轮询托管 `FBScene.clientSettings`，按 `sb_effectiveInterfaceOrientation → preferredInterfaceOrientation → 唯一 supported mask` 读取托管 App 自己上报的方向（优酷点全屏播放时 App 报横屏，系统仍竖屏），变化经新增 delegate `didObserveHostedOrientation:bundleId:generation:` 上报 `SLWindow`。
+  - **只改托管场景，不动系统**：`SLUpdateSceneSettings` 按 PullOver-X 规则给托管 `FBScene` settings 写 `setInterfaceOrientation:` 与反向映射的 `setDeviceOrientation:`，iPhone 上 server `frame` 始终维持竖屏规范尺寸（390×844），避免重建整屏画布；`SLPrivate.h` 补齐对应私有声明。
+  - **浮窗横屏几何**：卡片逻辑画布在 390×844 ⇄ 844×390 之间互换，`SLWindow` 发布栈时同步 `_card.bounds` 与 `_card.sceneContainer.bounds`，`SLCardView.layoutCanvas` 保持等比缩放不拉伸视频。横屏目标为「宽屏横条居中」：宽 = 屏宽×0.94（390 屏 ⇒ 366pt），高按 844:390 真实横屏画布比例推导（≈169pt），复用 v0.1.101 的 CASpringAnimation（刚度 200 / 阻尼 26）同步驱动位置/缩放/圆角/阴影路径/裁切圆角。
+  - **交互**：横屏期间收起横条把手、角落圆弧、悬挂盾与收纳条，放开托管视频交互；右上外侧加「退出横屏」小按钮作为手动兜底（`SLControlKindExitLandscape`，全局控制通道与本地 hitTest 均已接入）。App 退出全屏播放（clientSettings 回竖屏）自动缩回原竖屏浮窗。
+  - **设置**：设置 → 卡片手势 →「全屏视频自动横屏浮窗」开关（键 `videoLandscape`，默认开）；显示日志增加 `videoLandscape=%d`。
+  - 日志：`[host] 托管 App 方向变化 ⇒ …（系统不变）`、`[host] 托管场景横竖切换 ⇒ …（仅托管 scene，系统仍竖屏）`、`[window] 托管 App 方向上报 横=… ⇒ 浮窗转横屏/浮窗回竖屏`、`[window] 托管画布切换 ⇒ …`、`[window] 视频横屏 展开/收起 ⇒ …（弹簧过渡 刚度200 阻尼26）`、`[window] 手动退出横屏浮窗`。
 - **v0.1.91**：底角手势「贴最角落就能拉出来 + App 界面里也能拉出来」
   - **最角落拉不出来（要离角落一点距离）**：`SLRadialHitCorner` 原来在 `fromBottom < 0`（起手点 y 略超屏底）或 `x < 0`（略超出屏左）时直接拒绝——真机贴最角落按下时坐标常常正好压线/溢出 1pt，于是必须离角落一点才落进触发圆。现在先把点钳到屏幕矩形内（`x∈[0,W]`、`y∈[0,H]`）再算 `fromBottom / fromRight` 与到直角距离，**最贴边的起手也算命中**。与 `hasRadialCornerAtPoint:` 共用同一函数，系统手势认领与本地识别器判定一致。
   - **App 界面里拉不出来**：`SLRadialGestureRecognizer` 挂在 `SBHomeScreenViewController.view.window` 上，只收得到主屏窗口的触摸——SpringBoard 在前台 App 时触摸直接进了 App 的远程 scene，根本不到这个 window。现在把角手势的**识别状态机搬进全局通道**：`_UISystemGestureManager` 上的 `SLDockSystemGestureRecognizer`（`shouldReceiveTouch` / `shouldBegin` 早已认领底角）在 `handleDockGesture:` 里跑一套与 `SLRadialGestureRecognizer` 完全一致的判定（按下记录 `down/left` → Changed 算 `inward/upward` → 反向超 24pt 放弃 → `SLRadialPullSatisfied` 达标才 claim → `[[SLFanMenu shared] showLeftCorner:atPoint:]` / `updateWithPoint:` → Ended/Cancelled 走与 `SLTriggerView finishArcGesture:` 相同的收尾：保持挂起 / 未选中 / 选中提交），校验阈值/原因文本拆成导出函数 `SLRadialPullSatisfied` / `SLRadialPullBlockReasonText` 两边共用，不会各写一份跑偏。
@@ -1215,6 +1223,13 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
     - 浮卡出现时**看不到**两枚圆弧（不常显）；手指按到卡片左下/右下角的圆弧位置（约 40×40 命中框内）⇒ 圆弧亮出，日志 `[window] 角落手柄 碰到圆弧 ⇒ 显示（侧=左/右）`；按住不放一直显示；松手约 0.6s 后淡出（`[window] 角落手柄 松手 0.6s 后淡出隐藏（碰圆弧再出现）`）。
     - 按住圆弧拖动 ⇒ 照旧拉伸改变卡片大小；松手后 0.6s 圆弧淡出。
     - 抓横条把手拖动卡片 ⇒ 圆弧**不出现**（若正好在显示会立刻收起，日志 `[window] 角落手柄 把手移动中 ⇒ 收起不显示`）；松手停住后圆弧也不自动冒出来。
+26p. **v0.1.102 逐项验收（竖屏浮窗 → 视频全屏自动横屏浮窗）**：
+    - 系统保持竖屏（状态栏/桌面方向不变），用浮窗打开优酷等视频 App，在浮窗内点击视频的「全屏播放」⇒ 日志先出现 `[host] 托管 App 方向变化 ⇒ …（系统不变）`、`[window] 托管 App 方向上报 横=是 … ⇒ 浮窗转横屏`，随后 `[host] 托管场景横竖切换 ⇒ 横屏浮窗 orientation=…（仅托管 scene，系统仍竖屏）`、`[window] 托管画布切换 ⇒ 844x390 …`、`[window] 视频横屏 展开 ⇒ 366x169 …`。
+    - 浮窗变为居中横屏宽条（宽约屏宽 94%、高约 169pt），视频画面**横屏铺满该宽条、方向与比例正确、不拉伸、不倒置**；横屏期间看不到横条把手与两枚角落圆弧，卡片内视频进度条/按钮可正常点按。
+    - 点优酷的「退出全屏」或返回竖屏播放 ⇒ clientSettings 回竖屏，日志 `[window] 托管 App 方向上报 横=否 … ⇒ 浮窗回竖屏`、`[window] 视频横屏 收起 ⇒ …`，浮窗弹簧缩回原居中浮卡，把手恢复。
+    - 手动兜底：点横屏宽条右上外侧「退出横屏」⇒ `[window] 手动退出横屏浮窗`，浮窗缩回竖屏浮卡（此时视频仍由 App 自己控制）。
+    - 设置 → 卡片手势 →「全屏视频自动横屏浮窗」关掉 ⇒ 再点全屏播放不会触发横屏；开回来恢复。
+    - 悬挂/收纳/键盘全屏态下不触发横屏；关窗后重开不残留横屏画布或「退出横屏」按钮。
 26o. **v0.1.101 逐项验收（更快 + 收键盘同时缩回浮窗）**：
     - 浮卡点输入框弹键盘 ⇒ 铺满全屏比 v0.1.100 略快一点、仍然顺滑；收键盘 ⇒ 键盘开始下落的同时卡片就开始缩回浮窗（不再等键盘完全消失后才缩），键盘随卡片一起缩小收回。
     - 日志应先出现 `[window] 键盘开始收起（WillHide）⇒ 与键盘同时缩回浮窗` 或 `[window] 键盘开始收起（WillChangeFrame 不可见）⇒ 与键盘同时缩回浮窗`，紧接着 `[window] 键盘 收起 ⇒ 缩回浮窗（弹簧过渡 刚度200 阻尼26）`、`[window] 键盘过渡完成 ⇒ 居中浮卡`；键盘层撤除后不应再重复出现一次「键盘 收起」。

@@ -19,6 +19,12 @@ static CGRect SLCanonicalSceneFrame(void) {
     return CGRectMake(0, 0, c.width, c.height);
 }
 
+/// v0.1.102：横屏浮窗态下托管画布长短边互换（844x390），竖屏仍是 390x844。
+static CGRect SLHostedCanvasFrame(BOOL landscape) {
+    CGSize c = landscape ? SLVideoLandscapeCanvasSize() : SLSceneCanvasSize();
+    return CGRectMake(0, 0, c.width, c.height);
+}
+
 static BOOL SLLaunchTarget(NSString *bundleId) {
     UIApplication *app = [UIApplication sharedApplication];
     SEL sel = @selector(launchApplicationWithIdentifier:suspended:);
@@ -117,7 +123,69 @@ static FBScene *SLFindScene(NSString *bundleId) {
     return nil;
 }
 
-static void SLUpdateSceneSettings(FBScene *scene, BOOL foreground) {
+/// v0.1.102：PullOver-X 同款托管场景方向契约（只写托管 scene，不动系统方向）
+static BOOL SLOrientationIsConcrete(UIInterfaceOrientation o) {
+    return o == UIInterfaceOrientationPortrait || o == UIInterfaceOrientationPortraitUpsideDown ||
+           o == UIInterfaceOrientationLandscapeLeft || o == UIInterfaceOrientationLandscapeRight;
+}
+
+static NSUInteger SLReadOrientationMask(id obj, NSString *name) {
+    SEL sel = NSSelectorFromString(name);
+    if (!obj || ![obj respondsToSelector:sel]) return 0;
+    return ((NSUInteger (*)(id, SEL))objc_msgSend)(obj, sel);
+}
+
+static UIInterfaceOrientation SLReadOrientationGetter(id obj, NSString *name) {
+    SEL sel = NSSelectorFromString(name);
+    if (!obj || ![obj respondsToSelector:sel]) return UIInterfaceOrientationUnknown;
+    NSInteger v = ((NSInteger (*)(id, SEL))objc_msgSend)(obj, sel);
+    return SLOrientationIsConcrete((UIInterfaceOrientation)v) ? (UIInterfaceOrientation)v : UIInterfaceOrientationUnknown;
+}
+
+/// 读托管 App clientSettings 自己上报的方向：effective → preferred → 唯一 mask。
+static UIInterfaceOrientation SLHostedClientOrientation(FBScene *scene) {
+    id cs = nil;
+    if ([scene respondsToSelector:@selector(clientSettings)]) cs = [scene clientSettings];
+    if (!cs) cs = [scene valueForKey:@"_clientSettings"];
+    if (!cs) return UIInterfaceOrientationUnknown;
+    NSUInteger mask = SLReadOrientationMask(cs, @"supportedInterfaceOrientations");
+    UIInterfaceOrientation effective = SLReadOrientationGetter(cs, @"sb_effectiveInterfaceOrientation");
+    UIInterfaceOrientation preferred = SLReadOrientationGetter(cs, @"preferredInterfaceOrientation");
+    BOOL (^allowed)(UIInterfaceOrientation) = ^BOOL(UIInterfaceOrientation o) {
+        return mask == 0 || (mask & (1u << (NSUInteger)o)) != 0;
+    };
+    if (SLOrientationIsConcrete(effective) && allowed(effective)) return effective;
+    if (SLOrientationIsConcrete(preferred) && allowed(preferred)) return preferred;
+    if (mask != 0) {
+        // 唯一横/竖屏 mask 时可直接判定（如全屏播放器只支持某一个横屏方向）
+        UIInterfaceOrientation hits[4] = {
+            UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown,
+            UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight
+        };
+        UIInterfaceOrientation sole = UIInterfaceOrientationUnknown;
+        for (int i = 0; i < 4; i++) {
+            if (mask & (1u << (NSUInteger)hits[i])) {
+                if (sole != UIInterfaceOrientationUnknown) return UIInterfaceOrientationUnknown;
+                sole = hits[i];
+            }
+        }
+        return sole;
+    }
+    return UIInterfaceOrientationUnknown;
+}
+
+/// UIInterfaceOrientation → UIDeviceOrientation（PullOver-X POSetDeviceOrientationOnSettings 的反向映射）
+static NSInteger SLDeviceOrientationForInterfaceOrientation(UIInterfaceOrientation o) {
+    switch (o) {
+        case UIInterfaceOrientationPortrait:            return UIDeviceOrientationPortrait;
+        case UIInterfaceOrientationPortraitUpsideDown:  return UIDeviceOrientationPortraitUpsideDown;
+        case UIInterfaceOrientationLandscapeLeft:       return UIDeviceOrientationLandscapeRight;
+        case UIInterfaceOrientationLandscapeRight:      return UIDeviceOrientationLandscapeLeft;
+        default:                                        return UIDeviceOrientationPortrait;
+    }
+}
+
+static void SLUpdateSceneSettings(FBScene *scene, BOOL foreground, UIInterfaceOrientation orientation) {
     @try {
         id settings = nil;
         if ([scene respondsToSelector:@selector(mutableSettings)]) settings = [[scene mutableSettings] mutableCopy];
@@ -127,8 +195,19 @@ static void SLUpdateSceneSettings(FBScene *scene, BOOL foreground) {
 
         UIMutableApplicationSceneSettings *s = (UIMutableApplicationSceneSettings *)settings;
         if (foreground) {
+            // v0.1.102：iPhone 上 server frame 始终维持竖屏规范尺寸（PullOver-X enforceHostedServerFrameOnSettings），
+            // 横屏由 interfaceOrientation 契约驱动客户端布局，避免重建整屏画布。
             if ([s respondsToSelector:@selector(setFrame:)]) [s setFrame:SLCanonicalSceneFrame()];
             if ([s respondsToSelector:@selector(setDeviceOrientationEventsEnabled:)]) [s setDeviceOrientationEventsEnabled:YES];
+            UIInterfaceOrientation want = SLOrientationIsConcrete(orientation) ? orientation : UIInterfaceOrientationPortrait;
+            SEL ioSel = NSSelectorFromString(@"setInterfaceOrientation:");
+            if ([s respondsToSelector:ioSel]) {
+                ((void (*)(id, SEL, NSInteger))objc_msgSend)(s, ioSel, (NSInteger)want);
+            }
+            SEL devSel = NSSelectorFromString(@"setDeviceOrientation:");
+            if ([s respondsToSelector:devSel]) {
+                ((void (*)(id, SEL, NSInteger))objc_msgSend)(s, devSel, SLDeviceOrientationForInterfaceOrientation(want));
+            }
             SEL dcSel = NSSelectorFromString(@"displayConfiguration");
             if ([UIScreen.mainScreen respondsToSelector:dcSel]) {
                 id dc = ((id (*)(id, SEL))objc_msgSend)(UIScreen.mainScreen, dcSel);
@@ -148,14 +227,15 @@ static void SLUpdateSceneSettings(FBScene *scene, BOOL foreground) {
         } else if ([scene respondsToSelector:@selector(updateSettings:withTransitionContext:)]) {
             [scene updateSettings:s withTransitionContext:nil];
         }
-        SLLog(@"[host] settings foreground=%d frame=%@", (int)foreground,
-              NSStringFromCGRect(SLCanonicalSceneFrame()));
+        SLLog(@"[host] settings foreground=%d frame=%@ orientation=%ld", (int)foreground,
+              NSStringFromCGRect(SLCanonicalSceneFrame()),
+              (long)(SLOrientationIsConcrete(orientation) ? orientation : UIInterfaceOrientationPortrait));
     } @catch (NSException *e) {
         SLLog(@"[host] updateSettings 异常: %@", e.reason);
     }
 }
 
-static UIView *SLBuildSceneStack(FBScene *scene, UIView **keyboardStackOut) {
+static UIView *SLBuildSceneStack(FBScene *scene, CGSize canvasSize, UIView **keyboardStackOut) {
     UIView *keyboardStack = nil;
     UIView *sceneStack = nil;
     @try {
@@ -167,7 +247,7 @@ static UIView *SLBuildSceneStack(FBScene *scene, UIView **keyboardStackOut) {
         if ([raw respondsToSelector:@selector(array)]) layers = [raw array];
         else if ([raw isKindOfClass:[NSArray class]]) layers = (NSArray *)raw;
 
-        CGRect frame = (CGRect){ CGPointZero, SLCanonicalSceneFrame().size };
+        CGRect frame = (CGRect){ CGPointZero, canvasSize };
         sceneStack = [[UIView alloc] initWithFrame:frame];
         keyboardStack = [[UIView alloc] initWithFrame:frame];
         NSUInteger mainCount = 0, kbCount = 0;
@@ -217,7 +297,7 @@ static UIView *SLBuildSceneStack(FBScene *scene, UIView **keyboardStackOut) {
 }
 
 /// v0.1.8：只重建键盘层栈（主画面 layer 组没变时复用已挂载的 sceneStack，不再整栈摘掉重挂）。
-static UIView *SLBuildKeyboardStack(FBScene *scene) {
+static UIView *SLBuildKeyboardStack(FBScene *scene, CGSize canvasSize) {
     UIView *keyboardStack = nil;
     @try {
         FBSceneLayerManager *lm = nil;
@@ -228,7 +308,7 @@ static UIView *SLBuildKeyboardStack(FBScene *scene) {
         if ([raw respondsToSelector:@selector(array)]) layers = [raw array];
         else if ([raw isKindOfClass:[NSArray class]]) layers = (NSArray *)raw;
 
-        CGRect frame = (CGRect){ CGPointZero, SLCanonicalSceneFrame().size };
+        CGRect frame = (CGRect){ CGPointZero, canvasSize };
         keyboardStack = [[UIView alloc] initWithFrame:frame];
         NSUInteger kbCount = 0;
         for (FBSceneLayer *layer in layers) {
@@ -306,7 +386,7 @@ static void SLInvalidatePresenter(id presenter) {
     } @catch (NSException *e) {}
 }
 
-static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager **hmOut) {
+static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, FBSceneHostManager **hmOut) {
     @try {
         FBSceneHostManager *hm = nil;
         if ([scene respondsToSelector:@selector(hostManager)]) hm = [scene hostManager];
@@ -319,7 +399,7 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
             v = [hm hostViewForRequester:SLRequester enableAndOrderFront:YES];
         }
         if (v) {
-            v.frame = (CGRect){ CGPointZero, SLCanonicalSceneFrame().size };
+            v.frame = (CGRect){ CGPointZero, canvasSize };
             v.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
             if (hmOut) *hmOut = hm;
             SLLog(@"[host] fallback hostView 可用: %@", NSStringFromClass([v class]));
@@ -358,6 +438,12 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
     UIView *_presenterHostView;
     NSUInteger _presenterWaitSeq;
     BOOL _presenterResolved;
+    // v0.1.102：托管场景方向契约与 clientSettings 方向轮询
+    BOOL _hostedLandscape;
+    UIInterfaceOrientation _hostedOrientation;
+    UIInterfaceOrientation _lastClientOrientation;
+    NSUInteger _orientationPollSeq;
+    NSUInteger _canvasSwitchSeq;
 }
 
 - (instancetype)init {
@@ -386,6 +472,11 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
     _lastKeyboardSignature = nil;
     _currentSceneStack = nil;
     _currentKeyboardStack = nil;
+    _hostedLandscape = NO;
+    _hostedOrientation = UIInterfaceOrientationPortrait;
+    _lastClientOrientation = UIInterfaceOrientationUnknown;
+    _orientationPollSeq = 0;
+    _canvasSwitchSeq = 0;
     [self invalidatePresenter];
     SLLog(@"[host] open bundle=%@ gen=%lu", bundleId, (unsigned long)gen);
 
@@ -431,13 +522,18 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
     _lastKeyboardSignature = nil;
     _currentSceneStack = nil;
     _currentKeyboardStack = nil;
+    _hostedLandscape = NO;
+    _hostedOrientation = UIInterfaceOrientationPortrait;
+    _lastClientOrientation = UIInterfaceOrientationUnknown;
+    _orientationPollSeq = 0;
+    _canvasSwitchSeq = 0;
     _state = SLHostStateIdle;
 
     if (hm && [hm respondsToSelector:@selector(disableHostingForRequester:)]) {
         @try { [hm disableHostingForRequester:SLRequester]; } @catch (NSException *e) {}
     }
     if (scene && backgroundApplication) {
-        SLUpdateSceneSettings(scene, NO);
+        SLUpdateSceneSettings(scene, NO, UIInterfaceOrientationPortrait);
     }
 }
 
@@ -481,6 +577,11 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
                        dispatch_get_main_queue(), ^{
             [self checkForegroundForGeneration:gen];
         });
+        // v0.1.102：开始监听托管 App 自己上报的方向（全屏视频播放）
+        if (_orientationPollSeq != gen) {
+            _orientationPollSeq = gen;
+            [self pollHostedOrientationForGeneration:gen];
+        }
     }
     id<SLSceneHostDelegate> d = self.delegate;
     if ([d respondsToSelector:@selector(sceneHost:didPublishSceneStack:keyboardStack:bundleId:generation:)]) {
@@ -504,7 +605,7 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, FBSceneHostManager 
     if (!foreground) {
         SLLog(@"[host] 前台失守 ⇒ 重新置前 gen=%lu", (unsigned long)gen);
         SLProtectScene(scene);
-        SLUpdateSceneSettings(scene, YES);
+        SLUpdateSceneSettings(scene, YES, _hostedOrientation);
         SEL actSel = NSSelectorFromString(@"activate");
         if ([scene respondsToSelector:actSel]) {
             @try { ((void (*)(id, SEL))objc_msgSend)(scene, actSel); } @catch (NSException *e) {}
@@ -661,15 +762,15 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
             if (_currentSceneStack && _currentSceneStack.subviews.count > 0) {
                 stack = _currentSceneStack;
             } else {
-                stack = [[UIView alloc] initWithFrame:(CGRect){ CGPointZero, SLCanonicalSceneFrame().size }];
+                stack = [[UIView alloc] initWithFrame:SLHostedCanvasFrame(_hostedLandscape)];
                 _presenterHostView.frame = stack.bounds;
                 [stack addSubview:_presenterHostView];
             }
-            keyboardStack = SLBuildKeyboardStack(_scene);
+            keyboardStack = SLBuildKeyboardStack(_scene, SLHostedCanvasFrame(_hostedLandscape).size);
         } else {
-            stack = SLBuildSceneStack(_scene, &keyboardStack);
+            stack = SLBuildSceneStack(_scene, SLHostedCanvasFrame(_hostedLandscape).size, &keyboardStack);
             if (!stack && _fallbackHostView) {
-                stack = [[UIView alloc] initWithFrame:(CGRect){ CGPointZero, SLCanonicalSceneFrame().size }];
+                stack = [[UIView alloc] initWithFrame:SLHostedCanvasFrame(_hostedLandscape)];
                 [stack addSubview:_fallbackHostView];
             }
         }
@@ -684,7 +785,7 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
     if (!_currentSceneStack) return NO;
     _lastKeyboardSignature = kbSig;
     BOOL hasKb = kbSig.length > 1;
-    UIView *keyboardStack = hasKb ? SLBuildKeyboardStack(_scene) : nil;
+    UIView *keyboardStack = hasKb ? SLBuildKeyboardStack(_scene, SLHostedCanvasFrame(_hostedLandscape).size) : nil;
     _currentKeyboardStack = keyboardStack;
     [self publishStack:_currentSceneStack keyboardStack:keyboardStack generation:gen];
     return YES;
@@ -724,7 +825,7 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
 - (void)enableFallbackHosting {
     if (_hostingEnabled) return;
     FBSceneHostManager *hm = nil;
-    _fallbackHostView = SLEnableHostingAndGetFallback(_scene, &hm);
+    _fallbackHostView = SLEnableHostingAndGetFallback(_scene, SLHostedCanvasFrame(_hostedLandscape).size, &hm);
     if (hm) _hostManager = hm;
     _hostingEnabled = YES;
     _layerWaitSeq = 0;
@@ -752,7 +853,7 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
         _presenterHostView = host;
         _presenterResolved = YES;
         _hostingEnabled = YES;
-        host.frame = (CGRect){ CGPointZero, SLCanonicalSceneFrame().size };
+        host.frame = (CGRect){ CGPointZero, SLHostedCanvasFrame(_hostedLandscape).size };
         host.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         host.userInteractionEnabled = NO;
         SLLog(@"[host] presenter 宿主就绪 host=%@ manager=%@ presenter=%@",
@@ -788,7 +889,7 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
     if (!_settingsApplied) {
         // v0.1.6：开窗即保护托管场景，避免打开其他 App 时被 SpringBoard 降级丢 layer 变黑。
         SLProtectScene(scene);
-        SLUpdateSceneSettings(scene, YES);
+        SLUpdateSceneSettings(scene, YES, _hostedOrientation);
         // v0.1.53（对齐 flyme prepareFloatingScene）：presenter 创建前先让场景激活。
         SEL actSel = NSSelectorFromString(@"activate");
         if ([scene respondsToSelector:actSel]) {
@@ -799,6 +900,67 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
     if (!_observingLayers) [self startObservingLayers:scene];
     [self acquirePresenterForGeneration:gen];
     [self pollLayersForGeneration:gen];
+}
+
+#pragma mark - v0.1.102 托管 App 方向监测与场景方向契约
+
+/// 轻量轮询 scene.clientSettings：优酷等 App 点「全屏播放」时，即使系统仍竖屏，
+/// clientSettings 的 sb_effectiveInterfaceOrientation / preferredInterfaceOrientation 也会切横屏。
+- (void)pollHostedOrientationForGeneration:(NSUInteger)gen {
+    if (gen != _generation || _orientationPollSeq != gen ||
+        _state == SLHostStateIdle || _state == SLHostStateReleasing || !_scene) return;
+    if (_state == SLHostStateLive) {
+        UIInterfaceOrientation o = SLHostedClientOrientation(_scene);
+        if (SLOrientationIsConcrete(o) && o != _lastClientOrientation) {
+            _lastClientOrientation = o;
+            SLLog(@"[host] 托管 App 方向变化 ⇒ %ld bundle=%@ gen=%lu（系统不变）",
+                  (long)o, _activeBundleId ?: @"?", (unsigned long)gen);
+            id<SLSceneHostDelegate> d = self.delegate;
+            if ([d respondsToSelector:@selector(sceneHost:didObserveHostedOrientation:bundleId:generation:)]) {
+                [d sceneHost:self didObserveHostedOrientation:o
+                    bundleId:_activeBundleId generation:gen];
+            }
+        }
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [self pollHostedOrientationForGeneration:gen];
+    });
+}
+
+/// 宿主浮窗切入/退出横屏：只改托管 scene 的 orientation contract + 宿主画布尺寸，不改系统方向。
+- (void)setHostedLandscape:(BOOL)landscape orientation:(UIInterfaceOrientation)orientation {
+    if (landscape && !SLOrientationIsConcrete(orientation)) orientation = UIInterfaceOrientationLandscapeRight;
+    if (!landscape) orientation = UIInterfaceOrientationPortrait;
+    BOOL changed = (landscape != _hostedLandscape) || (orientation != _hostedOrientation);
+    _hostedLandscape = landscape;
+    _hostedOrientation = orientation;
+    if (!_scene || !changed) return;
+
+    SLLog(@"[host] 托管场景横竖切换 ⇒ %@ orientation=%ld（仅托管 scene，系统仍竖屏）gen=%lu",
+          landscape ? @"横屏浮窗" : @"竖屏浮窗", (long)orientation, (unsigned long)_generation);
+    SLUpdateSceneSettings(_scene, YES, orientation);
+
+    CGSize canvas = SLHostedCanvasFrame(landscape).size;
+    UIView *stack = [[UIView alloc] initWithFrame:(CGRect){ CGPointZero, canvas }];
+    UIView *hostView = _presenterHostView ?: _fallbackHostView;
+    if (hostView) {
+        hostView.frame = stack.bounds;
+        hostView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [stack addSubview:hostView];
+    } else {
+        UIView *kb = nil;
+        UIView *rebuilt = SLBuildSceneStack(_scene, canvas, &kb);
+        if (rebuilt) {
+            stack = rebuilt;
+            _currentKeyboardStack = kb;
+            [self publishStack:stack keyboardStack:kb generation:_generation];
+            return;
+        }
+    }
+    _currentSceneStack = stack;
+    _currentKeyboardStack = SLBuildKeyboardStack(_scene, canvas);
+    [self publishStack:stack keyboardStack:_currentKeyboardStack generation:_generation];
 }
 
 #pragma mark - layerManager KVO

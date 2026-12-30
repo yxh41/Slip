@@ -31,10 +31,17 @@
 - (void)setDeviceOrientationEventsEnabled:(BOOL)enabled;
 - (UIEdgeInsets)safeAreaInsetsPortrait;
 - (void)setSafeAreaInsetsPortrait:(UIEdgeInsets)insets;
+/// v0.1.102：PullOver-X 同款托管场景方向契约（只写托管场景，不改系统方向）
+- (void)setInterfaceOrientation:(NSInteger)orientation;
+- (void)setDeviceOrientation:(NSInteger)orientation;
 @end
 
 @interface UIMutableApplicationSceneClientSettings : NSObject
 - (void)setInterfaceOrientation:(NSInteger)orientation;
+- (NSInteger)interfaceOrientation;
+- (NSInteger)sb_effectiveInterfaceOrientation;
+- (NSInteger)preferredInterfaceOrientation;
+- (NSUInteger)supportedInterfaceOrientations;
 @end
 
 @interface FBSSceneIdentity : NSObject
@@ -70,6 +77,7 @@
 - (FBSceneLayerManager *)layerManager;
 - (id)settings;
 - (id)mutableSettings;
+- (id)clientSettings;
 - (void)updateSettings:(id)settings withTransitionContext:(id)context;
 - (void)updateSettings:(id)settings withTransitionContext:(id)context completion:(void (^)(void))completion;
 - (void)invalidate;

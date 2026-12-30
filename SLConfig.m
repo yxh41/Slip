@@ -398,11 +398,33 @@ static UIWindowScene *SLActiveWindowScene(void) {
     return fallback;
 }
 
+BOOL SLVideoLandscapeEnabled(void) {
+    return SLSettingBool(@"videoLandscape", YES);
+}
+
+void SLSetVideoLandscapeEnabled(BOOL enabled) {
+    SLSetSettingBool(@"videoLandscape", enabled);
+}
+
 CGSize SLSceneCanvasSize(void) {
     CGSize s = UIScreen.mainScreen.bounds.size;
     CGFloat w = MIN(s.width, s.height);
     CGFloat h = MAX(s.width, s.height);
     if (w < 1.0 || h < 1.0) { w = 390.0; h = 844.0; }
+    return CGSizeMake(w, h);
+}
+
+CGSize SLVideoLandscapeCanvasSize(void) {
+    CGSize p = SLSceneCanvasSize();
+    return CGSizeMake(p.height, p.width);
+}
+
+CGSize SLVideoLandscapeCardSize(void) {
+    CGSize s = UIScreen.mainScreen.bounds.size;
+    CGFloat sw = MIN(s.width, s.height);
+    CGSize canvas = SLVideoLandscapeCanvasSize();
+    CGFloat w = round(sw * 0.94);
+    CGFloat h = round(w * canvas.height / MAX(1.0, canvas.width));
     return CGSizeMake(w, h);
 }
 

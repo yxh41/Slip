@@ -5,7 +5,7 @@
 extern "C" {
 #endif
 
-#define SL_VERSION "0.1.101"
+#define SL_VERSION "0.1.102"
 
 /// 外部唤起通知名（可在越狱终端 `notifyutil -p com.yxh41.slip.open` 触发）
 #define SL_OPEN_NOTIFICATION "com.yxh41.slip.open"
@@ -78,9 +78,19 @@ extern const CGFloat SLCardShadowLevelMax;
 CGFloat SLCardShadowLevel(void);
 void SLSetCardShadowLevel(CGFloat level);
 
+/// v0.1.102：竖屏下托管 App 自己进入横屏（如视频全屏播放）时，浮窗自动变横屏宽条。
+/// 只改托管 scene 的 orientation contract 与 Slip 自己的卡片，不改系统方向。
+/// 存 com.yxh41.slip.settings 键 videoLandscape，默认开。
+BOOL SLVideoLandscapeEnabled(void);
+void SLSetVideoLandscapeEnabled(BOOL enabled);
+
 /// 场景逻辑画布尺寸：App 始终按整屏（竖屏 390x844）布局并渲染，
 /// 卡片只是等比缩放呈现面（v0.1.4：内容随小窗整体缩放，不再裁切错位）。
 CGSize SLSceneCanvasSize(void);
+/// v0.1.102：横屏浮窗态的托管画布（844x390，与竖屏画布互换长短边）。
+CGSize SLVideoLandscapeCanvasSize(void);
+/// v0.1.102：横屏浮窗可视尺寸（宽 94% 屏宽，按真实横屏画布比例推导高度，居中）。
+CGSize SLVideoLandscapeCardSize(void);
 
 /// 居中浮卡尺寸（与画布同比例，按当前窗口场景计算）
 CGSize SLCardFloatSize(void);

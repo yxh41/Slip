@@ -15,6 +15,13 @@
      didFailBundleId:(NSString *)bundleId
               reason:(NSString *)reason
           generation:(NSUInteger)generation;
+@optional
+/// v0.1.102：读到托管 App 自己上报的方向变化（优酷点全屏播放 ⇒ 横屏）。
+/// orientation 为具体 UIInterfaceOrientation；系统方向不变。
+- (void)sceneHost:(id)host
+ didObserveHostedOrientation:(UIInterfaceOrientation)orientation
+                bundleId:(NSString *)bundleId
+               generation:(NSUInteger)generation;
 @end
 
 /// v0.1.35 D4：单个托管会话（一个窗口一条会话，独立 scene / layer stack / generation）。
@@ -23,6 +30,9 @@
 @property (nonatomic, readonly, copy) NSString *activeBundleId;
 @property (nonatomic, readonly) NSUInteger generation;
 - (void)openBundleId:(NSString *)bundleId;
+/// v0.1.102：切换托管场景方向契约与画布（横屏浮窗 ⇄ 竖屏浮窗）。
+/// 只写托管 scene settings 的 interfaceOrientation/deviceOrientation，系统仍竖屏。
+- (void)setHostedLandscape:(BOOL)landscape orientation:(UIInterfaceOrientation)orientation;
 - (void)close;
 /// v0.1.70：同名 App 全屏去重关窗专用 —— 只解除保护并释放 presenter/宿主视图，
 /// 不把 scene 改回后台（此时系统已把同名 App 全屏激活，改后台会黑屏）。
