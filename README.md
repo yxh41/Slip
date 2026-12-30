@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.113）
+# 轻窗 Slip（PoC · v0.1.114）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -88,17 +88,12 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
-- **v0.1.113**：恢复 v0.1.103~106 的横竖视频管线修复 + 方向契约守卫 + **横屏宽条全屏 App 内可拖动**
-  - **背景**：v0.1.112 是纯 v0.1.102 基线；真机反馈抖音问题仍在（竖屏浮窗里「全屏观看」的视频黑屏停在 00:00；点全屏后宽条里画面转 90°、半屏黑），且横屏宽条**桌面上能拖、全屏 App 前台时不能拖**。
-  - **基线**：以 **v0.1.106** 为准（= v0.1.102 + v0.1.103 自动画中画抑制与连续几何弹簧 + v0.1.104 宿主视图原地复用与收尾方向校正 + v0.1.105 撤 CATransition + v0.1.106 跨方向 orientation map resolver）。**不带回** v0.1.107~111 的 scene 重试接管、`FBScene updateSettings` 强制钩子与 Live 上膛（真机已证实那套会引发 scene 反复销毁/崩溃重载）。
-  - **① 方向契约守卫（v0.1.113 新增，`SLSceneHost.m`）**：抖音在全屏/退出全屏/冷启动重建播放器时会自己 `updateSettings` 把 Slip 写入的 `interfaceOrientation` 或规范 frame 改回竖屏，而 `SLWindow` 的宿主画布/卡片已经按横屏 844×390 摆好 ⇒ App 在竖屏物理坐标里把横屏 UI 转 90° 渲染，表现为宽条画面歪 90°、半边黑、退出后黑屏卡 00:00。现在在原有 0.25s 轮询（仅 `Live` 后）里核对托管 scene **自己的** `settings.interfaceOrientation` 与 frame：与目标不符就补推一次 `SLUpdateSceneSettings`（0.5s 冷却，日志 `[host] 方向契约漂移 settings报=… 目标=… 帧=… ⇒ 重新强制（只托管 scene） gen=…`）。只读检查 + 补推，不 swizzle 任何系统方法、不碰系统方向。
-  - **② 横屏宽条可拖动（`SLWindow.m`）**：v0.1.102/103 横屏态把把手命中区整体排除，`cornerGripsVisible`、`sl_controlWindowForPoint:kind:`、`hasSlipControlAtPoint:`、`hitTest:`、`sl_pointInTopHandle:` 全都不认——桌面能拖是因为本地 `_topPan` 还留着 v0.1.102 的旧判定，v0.1.106 把它也关了；而全屏 App 前台只能靠 `_UISystemGestureManager` 全局手势通道，通道又不认宽条把手 ⇒ 拖不动。现在横屏宽条（弹簧收尾后，`_videoChromeHidden=NO`）在本地与全局通道**都**认领 `topHandleHitFrameForCardFrame:`（108×56）为 `SLControlKindGrabber`，与竖屏浮卡拖把手完全同一条 `sl_handleGrabberPanPhase:` 路径（跟手位移、夹屏、松手停在当前位置）；横屏态不触发上/下快滑变形、不吸附挂靠、不切形态、点按把手不触发切换/关闭，右上「退出横屏」按钮行为不变。
-  - **验收**：① 抖音竖屏浮窗点全屏 → 宽条内视频**方向正确、铺满横条**；退出全屏回竖卡视频续播不黑屏、进度不归 00:00；日志出现 `[host] 方向映射 跨方向 … ⇒ mode=1 resolver=BSCanonicalOrientationMapResolver` 与（若 App 改写 settings 时）`[host] 方向契约漂移 … ⇒ 重新强制`。② 横屏宽条在**桌面**与**全屏 App 前台**都能按住顶部把手区拖动、松手停住；拖动不触发关窗/展开/挂靠；「退出横屏」仍可点。③ 不带回 v0.1.107~111 的日志：不应出现 `[keeper] 方向契约 上膛`、`scene 销毁 ⇒ 重试接管`、`scene 重生 重发启动`。④ 其余回归：自动画中画抑制 `SBAllowAutoPIP`、横竖连续弹簧、宿主视图复用（`横竖切换 复用宿主视图`）、挂靠/收纳/键盘全屏/双窗口。
-
-- **v0.1.112**：整体回退到 **v0.1.102 源码基线**（去掉 v0.1.103~111 的全部改动）
-  - 背景：v0.1.108~111 在 v0.1.103 基线上叠加 FloatSplit 式方向契约 / `FBScene updateSettings` 强制钩子 / Live 上膛 / scene 销毁重试接管后，真机表现为打开浮窗后托管 App 的 scene 反复被系统销毁（`受保护 scene 被销毁` → `scene 重生 重发启动` 循环），App 崩溃重载。
-  - 本版把 9 个变更文件全部还原为 v0.1.102 原样（`SLSceneHost.m` / `SLConfig.m` / `SLConfig.h` / `Tweak.xm` / `SLWindow.m` / `SLAppSettings.m` / `SLSceneHost.h` / `control` / `README.md`），只把版本号改为 `0.1.112` 并追加本条记录；不包含 v0.1.103 自动画中画抑制与横竖连续弹簧、v0.1.104 宿主视图原地复用、v0.1.105 撤 CATransition、v0.1.106 跨方向映射、v0.1.107~111 的 scene 重试/强制钩子。
-  - 验证：日志应只出现 `Slip 0.1.112 ctor` 与 v0.1.102 原有的 `[host]` / `[keeper]` / `[window]` 日志；打开浮窗后不应再出现 `scene 销毁 ⇒ 重试接管`、`scene 重生 重发启动` 循环，也不应出现 `FBScene updateSettings` 强制改写（v0.1.102 无此钩子）。
+- **v0.1.114**：回到 **v0.1.102 稳定基线**，只保留「横屏宽条可拖动」与双窗口保护修复
+  - **背景**：v0.1.113 把 v0.1.103~106 的方向契约 / orientation map resolver / 收尾校正 + 新增的方向契约守卫带回来后真机再次秒崩溃；为确保稳定，本版把全部 9 个文件恢复为 v0.1.102 原样（不动任何 `FBScene` settings / 方向契约写入路径），仅叠加两处纯本地改动。
+  - **① 横屏宽条拖动（`SLWindow.m`）**：v0.1.102 横屏态的 `sl_controlWindowForPoint:kind:` 与 `hasSlipControlAtPoint:` 只认右上「退出横屏」按钮 ⇒ 桌面靠本地 `_topPan` 能拖，全屏 App 前台走 `_UISystemGestureManager` 全局通道却拖不动。现在横屏宽条在全局通道也认领 `topHandleHitFrameForCardFrame:`（108×56）为 `SLControlKindGrabber`，与竖屏浮卡共用 `sl_handleGrabberPanPhase:`；松手停在当前中心（不吸附/不切形态/不快滑变形），点按把手不触发切形态或关闭，退出横屏按钮不变。
+  - **② 双窗口保护清理（`SLSceneHost.m`）**：`closeSessionBackgroundingApplication:` 在本会话 `_scene=nil` 时旧代码调 `SLClearProtectedScene(nil)` 会清掉**所有**窗口的保护；改为只在 `scene != nil` 时清理本条，避免开第二个窗口时把第一个窗口的 scene 保护清掉。
+  - **明确不包含**：v0.1.103~111 的全部改动（自动画中画抑制、连续几何弹簧、宿主视图原地复用、撤 CATransition、跨方向 orientation map、收尾校正、方向契约守卫、scene 重试接管、`FBScene` 强制钩子、Live 上膛）。
+  - **验收**：打开浮窗不再秒崩溃/秒消散；横屏宽条在桌面与全屏 App 前台都能按住顶部中间把手区拖动、松手停住；双窗口互不清除保护；退出横屏按钮正常。
 
 - **v0.1.102**：竖屏下浮窗看视频，App 内点全屏播放 ⇒ **浮窗自己变横屏宽条**（系统仍竖屏）
   - **参考来源**：PullOver-X 的「托管场景方向契约 + 窗口级旋转」机制（`POSetInterfaceOrientationOnSettings` / `POSetDeviceOrientationOnSettings`、`handleHostedClientSettingsUpdateForScene:`、`hostedCanvasSizeForOrientation:`、`POOrientationTransform`）。Free 只有横屏小窗位置/缩放策略，flyme 是浮窗→系统整屏 handoff，都不是本需求。
