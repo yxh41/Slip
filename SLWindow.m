@@ -2010,6 +2010,14 @@ static NSTimer *sSLDedupeTimer = nil;
         _dockHint = [[SLDockHintView alloc] initWithFrame:CGRectZero];
         _dockHint.hidden = YES;
         [vc.view addSubview:_dockHint];
+
+        // v0.1.101：监听系统键盘起收通知（SpringBoard 进程同样会收到远程键盘的通知），
+        // 收键盘开始时立刻与键盘同步缩回浮窗，而不是等键盘层撤除后才开始收缩。
+        NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+        [nc addObserver:self selector:@selector(sl_keyboardWillChangeFrame:)
+                   name:UIKeyboardWillChangeFrameNotification object:nil];
+        [nc addObserver:self selector:@selector(sl_keyboardWillHide:)
+                   name:UIKeyboardWillHideNotification object:nil];
     }
     return self;
 }
@@ -4136,6 +4144,46 @@ static NSTimer *sSLDedupeTimer = nil;
     return (host == _session);
 }
 
+/// v0.1.101：键盘结束帧是否仍与屏幕相交（隐藏时系统给出的结束帧在屏外 / 高度 0）。
+- (BOOL)sl_keyboardEndFrameVisible:(CGRect)frame {
+    if (CGRectIsNull(frame) || CGRectIsEmpty(frame)) return NO;
+    CGRect bounds = self.bounds;
+    CGRect inter = CGRectIntersection(bounds, frame);
+    if (CGRectIsNull(inter) || CGRectIsEmpty(inter)) return NO;
+    return CGRectGetHeight(inter) > 1.0 && CGRectGetWidth(inter) > 1.0;
+}
+
+/// v0.1.101：键盘准备收起（WillChangeFrame 结束帧不可见 / WillHide）⇒ 与键盘动画同时开始缩回浮窗，
+/// 不再等键盘层从 scene layers 撤除（那通常在系统收键盘动画结束后才发生）。
+- (void)sl_keyboardWillChangeFrame:(NSNotification *)note {
+    if (!_open || _closing) return;
+    NSValue *fv = note.userInfo[UIKeyboardFrameEndUserInfoKey];
+    if (![fv isKindOfClass:[NSValue class]]) return;
+    CGRect frame = [fv CGRectValue];
+    BOOL visible = [self sl_keyboardEndFrameVisible:frame];
+    if (visible) {
+        // 收起动画刚起手又弹回键盘（键盘层还在）⇒ 无缝回到全屏输入
+        if ((!_keyboardFullscreen || !_keyboardDesired) && _keyboardSeen &&
+            _state == SLWindowStateFloat && !_dockRestoreBlocking) {
+            SLLog(@"[window] 键盘重新出现 ⇒ 提前铺满全屏 槽=%ld", (long)_slot);
+            [self sl_animateKeyboardFullscreen:YES];
+        }
+        return;
+    }
+    if (_keyboardFullscreen && _keyboardDesired) {
+        SLLog(@"[window] 键盘开始收起（WillChangeFrame 不可见）⇒ 与键盘同时缩回浮窗 槽=%ld", (long)_slot);
+        [self sl_animateKeyboardFullscreen:NO];
+    }
+}
+
+- (void)sl_keyboardWillHide:(NSNotification *)note {
+    if (!_open || _closing) return;
+    if (_keyboardFullscreen && _keyboardDesired) {
+        SLLog(@"[window] 键盘开始收起（WillHide）⇒ 与键盘同时缩回浮窗 槽=%ld", (long)_slot);
+        [self sl_animateKeyboardFullscreen:NO];
+    }
+}
+
 /// v0.1.100：键盘弹出 ⇒ 居中浮卡丝滑铺满全屏；收起 ⇒ 缩回浮窗。
 /// ① 仅浮卡态响应（悬挂/收纳态不进入键盘全屏；悬挂仍靠点一下回浮卡）；
 /// ② 过渡期间保持操作件隐藏，到位后才恢复，避免把手/圆弧在旧位置提前弹出；
@@ -4150,7 +4198,7 @@ static NSTimer *sSLDedupeTimer = nil;
         }
         if (_keyboardFullscreen && _keyboardDesired) return;   // 已在全屏/正在展开
     } else {
-        if (!_keyboardFullscreen) return;
+        if (!_keyboardFullscreen || !_keyboardDesired) return; // 未展开或已在收起
     }
 
     NSUInteger seq = ++_keyboardSeq;
@@ -4184,7 +4232,7 @@ static NSTimer *sSLDedupeTimer = nil;
         _keyboardFullscreen = YES;
         [self syncChromeFrame];   // 立即隐藏把手/圆弧/收纳条/交互盾，放开宿主与键盘交互
     }
-    SLLog(@"[window] 键盘 %@ ⇒ %@（弹簧过渡 刚度150 阻尼22） 槽=%ld",
+    SLLog(@"[window] 键盘 %@ ⇒ %@（弹簧过渡 刚度200 阻尼26） 槽=%ld",
           expand ? @"弹出" : @"收起", expand ? @"铺满全屏" : @"缩回浮窗", (long)_slot);
 
     // 3) 模型值直接落目标；SLCardLayer.setCornerRadius 同步更新画布圆角与 shadowPath
@@ -4194,8 +4242,8 @@ static NSTimer *sSLDedupeTimer = nil;
     CGFloat targetClipRadius = clipLayer.cornerRadius;
     CGPathRef toShadow = SLCreateRoundedRectPath(cardBounds, targetRadius);
 
-    // 4) 同一组弹簧参数驱动所有属性（无 overshoot 的顺滑收尾）
-    CGFloat mass = 1.0, stiffness = 150.0, damping = 22.0;
+    // 4) 同一组弹簧参数驱动所有属性（v0.1.101：比 150/22 稍快约 15%，仍保持顺滑收尾）
+    CGFloat mass = 1.0, stiffness = 200.0, damping = 26.0;
     NSTimeInterval settle = 0.0;
 
     CASpringAnimation *posA = [CASpringAnimation animationWithKeyPath:@"position"];
