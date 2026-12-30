@@ -406,6 +406,61 @@ void SLSetVideoLandscapeEnabled(BOOL enabled) {
     SLSetSettingBool(@"videoLandscape", enabled);
 }
 
+BOOL SLSuppressAutoPiPEnabled(void) {
+    return SLSettingBool(@"suppressAutoPiP", YES);
+}
+
+void SLSetSuppressAutoPiPEnabled(BOOL enabled) {
+    SLSetSettingBool(@"suppressAutoPiP", enabled);
+}
+
+// v0.1.103：SpringBoard 的「设置 → 通用 → 画中画 → 自动启动画中画」开关，
+// 与上滑停驻悬挂用的是同一个手势（全屏视频上滑离开 ⇒ 自动 PIP）。
+// 只在 Slip 确认停住到悬挂过渡完成这段时间内临时关掉，结束立刻恢复用户原值，
+// 手动点 App 内画中画按钮不受影响。
+static BOOL sSlAutoPIPSuppressed = NO;
+static BOOL sSlAutoPIPOriginal = YES;
+static BOOL sSlAutoPIPKeyExisted = NO;
+static NSUInteger sSlAutoPIPRestoreSeq = 0;
+
+void SLSlSetAutoPIPSuppressed(BOOL suppress) {
+    if (!SLSuppressAutoPiPEnabled()) return;
+    CFStringRef domain = CFSTR("com.apple.springboard");
+    CFStringRef key = CFSTR("SBAllowAutoPIP");
+    if (suppress) {
+        sSlAutoPIPRestoreSeq++;
+        if (sSlAutoPIPSuppressed) return;
+        CFPropertyListRef cur = CFPreferencesCopyAppValue(key, domain);
+        sSlAutoPIPKeyExisted = (cur != NULL);
+        sSlAutoPIPOriginal = (cur == kCFBooleanFalse) ? NO : YES;
+        if (cur) CFRelease(cur);
+        CFPreferencesSetAppValue(key, kCFBooleanFalse, domain);
+        Boolean ok = CFPreferencesAppSynchronize(domain);
+        sSlAutoPIPSuppressed = YES;
+        SLLog(@"[config] 上滑悬挂 临时抑制系统自动画中画 SBAllowAutoPIP=0 原值=%d 同步=%d 键存在=%d",
+              sSlAutoPIPOriginal, (int)ok, sSlAutoPIPKeyExisted);
+    } else if (sSlAutoPIPSuppressed) {
+        sSlAutoPIPSuppressed = NO;
+        if (sSlAutoPIPKeyExisted) {
+            CFPreferencesSetAppValue(key, sSlAutoPIPOriginal ? kCFBooleanTrue : kCFBooleanFalse, domain);
+        } else {
+            CFPreferencesSetAppValue(key, NULL, domain);
+        }
+        Boolean ok = CFPreferencesAppSynchronize(domain);
+        SLLog(@"[config] 上滑悬挂 恢复系统自动画中画 SBAllowAutoPIP=%d 同步=%d",
+              sSlAutoPIPOriginal, (int)ok);
+    }
+}
+
+void SLSlScheduleAutoPIPRestore(void) {
+    if (!sSlAutoPIPSuppressed) return;
+    NSUInteger seq = ++sSlAutoPIPRestoreSeq;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (seq == sSlAutoPIPRestoreSeq) SLSlSetAutoPIPSuppressed(NO);
+    });
+}
+
 CGSize SLSceneCanvasSize(void) {
     CGSize s = UIScreen.mainScreen.bounds.size;
     CGFloat w = MIN(s.width, s.height);

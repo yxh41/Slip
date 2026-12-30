@@ -681,6 +681,9 @@ static void SLSlStartHomeSwipeSampler(NSUInteger token) {
         sSlHomeSwipeHotLostAt = 0.0;
         [SLWindow showTopRightDockHint:YES hot:NO];
         [sSlHomeSwipeSystemGesture activateLock];   // v0.1.66：此刻才压住系统主屏手势并锁定后续 Moved
+        // v0.1.103：全屏视频上滑悬挂与系统「自动启动画中画」是同一手势（设置→通用→画中画），
+        // 此刻临时抑制 SBAllowAutoPIP，等悬挂过渡完成再恢复，避免抖音同时弹出系统画中画。
+        SLSlSetAutoPIPSuppressed(YES);
         SLLog(@"[window] 上滑停驻 悬停确认 已成卡片且停稳 上滑=%.0fpt 卡片=%@ 前台=%@ 漂移=%.1fpt 上移=%.1fpt ⇒ 显示右上角占位框（继续让卡片触及才高亮「松手悬挂」）",
               up, NSStringFromCGRect(card), sSlHomeSwipeFront, maxDrift, upDelta);
     });
@@ -712,6 +715,8 @@ static void SLSlResetHomeSwipe(void) {
     sSlHomeSwipeHotLostAt = 0.0;
     for (NSInteger i = 0; i < SLHomeSwipeStillSamples; i++) sSlHomeSwipeSamples[i] = CGPointZero;
     [SLWindow showTopRightDockHint:NO hot:NO];
+    // v0.1.103：手势结束（悬挂/取消）后延迟恢复系统自动画中画开关，覆盖整个悬挂过渡
+    SLSlScheduleAutoPIPRestore();
 }
 
 /// v0.1.63：SpringBoard 进程里系统手势网关会把同一根手指分发出两份 UITouch 对象

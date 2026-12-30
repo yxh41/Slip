@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.102）
+# 轻窗 Slip（PoC · v0.1.103）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -88,6 +88,14 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.103**：修抖音上滑悬挂触发系统自动画中画 + 横竖浮窗转换动画连续化
+  - **画中画冲突根因**：iOS「设置 → 通用 → 画中画 → 自动启动画中画」（SpringBoard 偏好 `com.apple.springboard` / `SBAllowAutoPIP`）与 Slip 的「全屏视频上滑停驻 ⇒ 收成小窗」是**同一个手势**——上滑离开全屏视频时系统同时请求自动 PiP，Slip 随后把托管 scene 重新前台挂到小窗，屏幕上就同时剩下系统画中画。
+  - **临时抑制 + 自动恢复**：`Tweak.xm` 在 `上滑停驻 悬停确认`（比系统卡片缩小还早约 0.5s）调用 `SLSlSetAutoPIPSuppressed(YES)`，把 `SBAllowAutoPIP` 临时写为 0 并同步；`SLSlResetHomeSwipe()` 在手势结束（悬挂或取消）后延迟 1.5s 调 `SLSlScheduleAutoPIPRestore()` 恢复用户原值（原本没有该键则删除键）。覆盖完整悬挂过渡，不影响 App 内手动点画中画按钮。
+  - **设置**：设置 → 卡片手势 →「上滑悬挂抑制画中画」开关（键 `suppressAutoPiP`，默认开）；显示日志增加 `suppressAutoPiP=%d`。
+  - **横竖动画跳变根因**：v0.1.102 先切托管画布（`_card.bounds` 281×608 ⇄ 844×390）再跑弹簧，动画却沿用旧坐标的 `transform.scale` 和 `fromTransform`，第 0 帧视觉尺寸瞬间变成 844×390（或收起时缩成 122×264），再弹到目标 367×170（或 283×612），观感是「先跳一下再动」。
+  - **连续几何弹簧**：`sl_setVideoLandscape:` 在切画布前先抓视觉中心/尺寸/逻辑 bounds，切完后换算成新 bounds 下的 `fromSX/fromSY`（非等比）与视觉等价圆角，和 `toSX/toSY` 一起用同一组 CASpringAnimation（刚度 200 / 阻尼 26）驱动，第 0 帧零跳变、宽高连续形变；画布重排叠加 0.18s `kCATransitionFade` 消除内容硬切。
+  - **横屏态命中收口**：新增 `_videoChromeHidden` 让把手/圆弧/悬挂盾/收纳条在**整个横竖过渡**期间保持隐藏，弹簧收尾后才允许出现；`hitTest:`、`sl_pointInTopHandle:`、`cornerGripsVisible`、全局控制通道横屏/过渡期间只认「退出横屏」按钮，彻底消除 `[window] 顶部区触摸 hit=操作区` / `[window] 把手拖动开始` / `[window] 横屏浮窗中 忽略形态切换` 冲突。
+  - 日志：`[config] 上滑悬挂 临时抑制系统自动画中画 SBAllowAutoPIP=0 原值=… 同步=… 键存在=…` / `恢复系统自动画中画`、`[window] 视频横屏 展开/收起 ⇒ …（连续几何弹簧 刚度200 阻尼26）`。
 - **v0.1.102**：竖屏下浮窗看视频，App 内点全屏播放 ⇒ **浮窗自己变横屏宽条**（系统仍竖屏）
   - **参考来源**：PullOver-X 的「托管场景方向契约 + 窗口级旋转」机制（`POSetInterfaceOrientationOnSettings` / `POSetDeviceOrientationOnSettings`、`handleHostedClientSettingsUpdateForScene:`、`hostedCanvasSizeForOrientation:`、`POOrientationTransform`）。Free 只有横屏小窗位置/缩放策略，flyme 是浮窗→系统整屏 handoff，都不是本需求。
   - **触发检测**：`SLSceneSession` 以 0.25s 轻量轮询托管 `FBScene.clientSettings`，按 `sb_effectiveInterfaceOrientation → preferredInterfaceOrientation → 唯一 supported mask` 读取托管 App 自己上报的方向（优酷点全屏播放时 App 报横屏，系统仍竖屏），变化经新增 delegate `didObserveHostedOrientation:bundleId:generation:` 上报 `SLWindow`。
@@ -1223,6 +1231,12 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
     - 浮卡出现时**看不到**两枚圆弧（不常显）；手指按到卡片左下/右下角的圆弧位置（约 40×40 命中框内）⇒ 圆弧亮出，日志 `[window] 角落手柄 碰到圆弧 ⇒ 显示（侧=左/右）`；按住不放一直显示；松手约 0.6s 后淡出（`[window] 角落手柄 松手 0.6s 后淡出隐藏（碰圆弧再出现）`）。
     - 按住圆弧拖动 ⇒ 照旧拉伸改变卡片大小；松手后 0.6s 圆弧淡出。
     - 抓横条把手拖动卡片 ⇒ 圆弧**不出现**（若正好在显示会立刻收起，日志 `[window] 角落手柄 把手移动中 ⇒ 收起不显示`）；松手停住后圆弧也不自动冒出来。
+26q. **v0.1.103 逐项验收（抖音画中画不冲突 + 横竖动画连续）**：
+    - 抖音全屏看视频 → 底部中段上滑停驻，出现右上角占位框并拖触高亮 → 松手直接右上挂靠：日志先出 `[config] 上滑悬挂 临时抑制系统自动画中画 SBAllowAutoPIP=0 原值=1 …`，随后 `上滑停驻 松手（卡片正接触右上角占位框 …）⇒ 直接悬挂右上角`、`收成小窗`；约 1.5s 后 `[config] 上滑悬挂 恢复系统自动画中画 SBAllowAutoPIP=1`；**屏幕上不额外弹出 iOS 系统画中画小窗**，只有 Slip 右上角挂靠小窗在播。
+    - 正常快速上滑回主屏、普通非视频 App 上滑悬挂、手动点抖音内画中画按钮均不受影响；设置 → 卡片手势 →「上滑悬挂抑制画中画」关掉后恢复系统原行为。
+    - 竖屏浮卡点视频全屏播放 ⇒ 卡片从 283×612 连续形变为 367×170，第 0 帧不突然放大到 844×390、不先缩成极小再弹回；画面随 0.18s 淡入淡出切到横屏，日志 `[window] 视频横屏 展开 ⇒ …（连续几何弹簧 刚度200 阻尼26）`。
+    - 横屏期间点视频区域不会打印 `顶部区触摸 hit=操作区` / `把手拖动开始` / `横屏浮窗中 忽略形态切换`；只有右上外侧「退出横屏」按钮有响应。
+    - 退出横屏（自动或点按钮）⇒ 卡片连续缩放到 283×612，**把手与角落圆弧在过渡全程不出现**，日志 `[window] 视频横屏过渡完成 ⇒ 竖屏浮卡` 之后才恢复把手。
 26p. **v0.1.102 逐项验收（竖屏浮窗 → 视频全屏自动横屏浮窗）**：
     - 系统保持竖屏（状态栏/桌面方向不变），用浮窗打开优酷等视频 App，在浮窗内点击视频的「全屏播放」⇒ 日志先出现 `[host] 托管 App 方向变化 ⇒ …（系统不变）`、`[window] 托管 App 方向上报 横=是 … ⇒ 浮窗转横屏`，随后 `[host] 托管场景横竖切换 ⇒ 横屏浮窗 orientation=…（仅托管 scene，系统仍竖屏）`、`[window] 托管画布切换 ⇒ 844x390 …`、`[window] 视频横屏 展开 ⇒ 366x169 …`。
     - 浮窗变为居中横屏宽条（宽约屏宽 94%、高约 169pt），视频画面**横屏铺满该宽条、方向与比例正确、不拉伸、不倒置**；横屏期间看不到横条把手与两枚角落圆弧，卡片内视频进度条/按钮可正常点按。

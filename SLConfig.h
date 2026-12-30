@@ -5,7 +5,7 @@
 extern "C" {
 #endif
 
-#define SL_VERSION "0.1.102"
+#define SL_VERSION "0.1.103"
 
 /// 外部唤起通知名（可在越狱终端 `notifyutil -p com.yxh41.slip.open` 触发）
 #define SL_OPEN_NOTIFICATION "com.yxh41.slip.open"
@@ -83,6 +83,14 @@ void SLSetCardShadowLevel(CGFloat level);
 /// 存 com.yxh41.slip.settings 键 videoLandscape，默认开。
 BOOL SLVideoLandscapeEnabled(void);
 void SLSetVideoLandscapeEnabled(BOOL enabled);
+
+/// v0.1.103：上滑停驻收成小窗期间临时抑制系统「自动启动画中画」（com.apple.springboard 的 SBAllowAutoPIP），
+/// 避免抖音等全屏视频在上滑悬挂时同时弹出系统画中画；手势结束后延迟恢复原值（不影响手动点画中画按钮）。
+/// 存 com.yxh41.slip.settings 键 suppressAutoPiP，默认开。
+BOOL SLSuppressAutoPiPEnabled(void);
+void SLSetSuppressAutoPiPEnabled(BOOL enabled);
+void SLSlSetAutoPIPSuppressed(BOOL suppress);
+void SLSlScheduleAutoPIPRestore(void);
 
 /// 场景逻辑画布尺寸：App 始终按整屏（竖屏 390x844）布局并渲染，
 /// 卡片只是等比缩放呈现面（v0.1.4：内容随小窗整体缩放，不再裁切错位）。
