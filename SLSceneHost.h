@@ -52,18 +52,7 @@
 - (void)closeSessionKeepingApplication:(SLSceneSession *)session;
 /// v0.1.6：钩子发现受保护 FBScene 被系统销毁时调用；逐会话判定并让其窗口 fail-close，避免留黑卡。
 - (void)protectedSceneDidDie;
-/// v0.1.108：FBScene client:didUpdateClientSettings: 钩子回调（主线程）——立即检测托管方向变化。
-- (void)hostedSceneClientSettingsDidUpdate:(id)scene;
 @end
-
-#ifdef __cplusplus
-extern "C" {
-#endif
-/// v0.1.108：FBScene 客户端设置更新钩子入口（任意线程调用，内部切主线程）。
-void SLHostedSceneClientSettingsDidUpdate(id scene);
-#ifdef __cplusplus
-}
-#endif
 
 /// v0.1.14：把 App 交还全屏（上滑收起小窗后调用）。
 void SLBringBundleToForeground(NSString *bundleId);

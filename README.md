@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.111）
+# 轻窗 Slip（PoC · v0.1.112）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -88,48 +88,11 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
-- **v0.1.111**：重试接管被打开 10s 看门狗提前杀掉 —— **`_recovering` 期间跳过 10s 超时 + 重试窗口扩到约 10s**
-  - **真机日志（v0.1.110）**：`21:07:49.125 LIVE` → `49.919 右下挂靠` → `50.695 受保护 scene 被销毁` → `50.695 scene 销毁 ⇒ 重试接管 …（最多约 7s，不关窗）` → `51.107 重发启动 attempt=2` → `52.680 重发启动 attempt=5` → **`54.521 [host] 失败 10s 内未拿到可用 FBScene` → `托管失败` → 关窗**。重试刚进行 3.8s，就被 `openBundleId:` 开头注册的 **10s 开窗看门狗**（44.502 + 10s = 54.502，只判断 `_state != Live` 就判失败）提前杀掉了；重试窗口 7s 本身也偏短（抖音冷启动 scene 要约 4.5s 才出现）。
-  - **修法 ①**：`SLSceneSession` 新增 `_recovering` 标记，`protectedSceneDidDie` 进入重试时置 YES，接管成功 / 最终失败 / 开窗 / 关窗时清 NO；`openBundleId:` 的 10s 超时闭包遇到 `_recovering` 直接返回，不再提前判失败。
-  - **修法 ②**：重试退避延长到 11 挡（0.15…1.90s，合计约 10.3s），重发启动节点扩为 attempt 2 / 5 / 8；日志 `[host] scene 销毁 ⇒ 重试接管 %@（最多约 10s，不关窗） gen=%lu`。
-  - **修法 ③（v0.1.110 已有）**：重试前 `SLFindScene` 只认有效 scene（失效 default scene 记 -100 分不再抢占）；`probeForGeneration` 拿到失效 scene 视为未找到继续退避。
-- **v0.1.110**：打开浮窗秒关真因修复 —— **scene 被系统销毁后重试接管（重发启动）**，基线仍为 v0.1.103
-  - **真机日志（v0.1.109）**：`20:18:00.647 [host] LIVE gen=2` → `[keeper] 方向契约 上膛` → `20:18:01.443 形态 右下挂靠` → `20:18:01.544 [keeper] 受保护 scene 被销毁` → `[window] 托管失败 受保护 scene 被系统销毁` → `close 动画=粒子消散`。即：打开链路、Live 上膛、强制钩子都正常（上膛后没有出现强制改写日志），是托管 scene 在 Live 约 0.9s 后被系统真的销毁了，旧版直接判失败关窗 ⇒ 秒关。v0.1.109 去掉重试接管后该路径必然关窗。
-  - **修法**：恢复 `protectedSceneDidDie` 的重试接管（约 7s 退避窗口：0.15/0.25/0.35/0.5/0.7/0.9/1.1/1.3/1.5s），窗口不关；逐次 `SLFindScene` 找回同 App 新 scene（有效 scene 优先，跳过已失效 default scene），拿到即走 `activateScene:` 重新保护 → 方向契约 → presenter/宿主 → 重新发布画面；找不到时在第 2、5 次尝试重发 `SLLaunchTarget`（App 进程可能随 scene 一起退出），全部失败才 `didFailBundleId` 关窗。
-  - **保留 v0.1.109 的修复**：强制钩子 Live 才上膛、降级/amend 钩子恢复基础保护、`SLFindScene`/`probeForGeneration` 跳过失效 scene。
-- **v0.1.109**：打开浮窗秒关修复 —— **基线退回 v0.1.103**，强制钩子改为「Live 后才上膛」
-  - **为什么退回 103**：v0.1.108 打开浮窗仍会秒关；以 v0.1.103 为基线（保留 v0.1.104 宿主视图原地复用 + 收尾方向校正、v0.1.105 撤 CATransition、v0.1.106 跨方向映射；**去掉 v0.1.107 的 scene 重生重试接管**）。
-  - **秒关根因（按 108 代码定位）**：v0.1.108 的 `FBScene updateSettings:` 强制钩子在会话还没 Live（冷启动/建 scene/激活阶段）就改写受保护 scene 的 settings，且降级管理器 `_setDeactivationReasons:onScene:withSettings:reason:` 里也写了 frame/interfaceOrientation 契约——在 SpringBoard 建 scene 的关键路径上改 settings，会干扰场景激活；scene 被销毁后 v0.1.107 的重试又因 `SLFindScene` 会直接返回已失效的 default scene 而拿不到新 scene，最终判失败关窗（体感就是打开浮窗秒关）。
-  - **修法 ①（Live 上膛）**：保护槽位新增 `live` 标记（默认 NO），`publishStack:` 首次 Live 时 `SLSetProtectedSceneLive(_scene, YES)`；`SLPatchHostedSceneSettingsCopy`（FBScene 强制钩子入口）在未 Live 时**原样返回 settings**，打开阶段完全不碰 scene settings。
-  - **修法 ②（钩子回退）**：`_setDeactivationReasons:` / `amendSceneSettings:forScene:` 钩子退回 v0.1.103 的 `SLPatchProtectedSceneSettings`（只做零降级 + 前台保护），不在降级关键路径碰 frame/方向。
-  - **修法 ③（SLFindScene）**：枚举 scene 时有效 scene 优先（失效 default scene 记 -100 分不再抢占），`probeForGeneration:` 拿到失效 scene 直接视为没找到继续退避探测。
-  - **保留**：即时方向检测钩子（`client:didUpdateClientSettings:` → 立即检测 + 0.5s 切换防抖）、Live 后持续强制方向契约、跨方向映射、宿主栈复用、连续几何弹簧、自动画中画抑制。
-- **v0.1.108**：按 FloatSplit 思路整体整改托管方向管线（回到 v0.1.105 基线 + 即时钩子 / 持续强制 / 跨方向映射 / scene 重生接管）
-  - **基线**：先恢复到 v0.1.105（保留 v0.1.103 自动画中画抑制 + 连续几何弹簧、v0.1.104 宿主视图原地复用 + 收尾方向校正、v0.1.105 撤 CATransition）。
-  - **即时检测**：hook `FBScene -client:didUpdateClientSettings:withDiff:transitionContext:`，客户端一上报方向变化就立即走 `checkHostedOrientationNowForGeneration:`，不再等 0.25s 轮询（轮询保留作兜底）。
-  - **持续强制**：hook `FBScene -updateSettings:withTransitionContext:(completion:)`，对受保护托管 scene 的**每次**设置都按方向契约改写（前台 / 零降级 / 竖屏规范 frame / `interfaceOrientation` / `deviceOrientation` / 显示配置 / 跨方向映射）；`UIApplicationSceneDeactivationManager` 与 `amendSceneSettings:` 钩子也改成 `SLPatchHostedSceneSettings`（基础保护 + 方向契约）。Slip 自己写 settings 时用 `SLHostedForceBypassPush/Pop` 绕过，避免自触发。
-  - **方向契约**：保护槽位新增每 scene 的期望方向（默认竖屏），`setHostedLandscape:` 切换时同步写入；`SLApplyHostedSettingsContract` 成为唯一实现，`SLUpdateSceneSettings` 与强制钩子共用。
-  - **跨方向映射**（v0.1.106 内容）：契约里同时写 `interfaceOrientationMode=1` + `BSCanonicalOrientationMapResolver(系统方向, 托管方向)`，退出横屏回同向时归 0 / nil；避免系统竖屏、托管 scene 横屏时坐标空间与契约打架导致退出全屏卡加载。
-  - **scene 重生接管**（v0.1.107 内容）：受保护 scene 被系统销毁时不再直接判失败，按 bundleId 退避重试（约 3.6s）找回同 App 新 scene 接管，超时才关窗。
-- **v0.1.105**：撤回 v0.1.103 的 `CATransition` 画布淡入淡出——**这才是抖音退出全屏回竖屏卡加载的真凶**
-  - **真凶确认**：v0.1.104 日志证实宿主视图已原地复用（`横竖切换 复用宿主视图（不重挂）`、`主栈=复用`，不再出现 `sceneStack 构造`），但抖音视频**依旧卡加载** ⇒ 排除「重挂宿主视图」这个假设。再往回对 v0.1.102（当时正常）→ v0.1.103 的差异，退出路径里**唯一改变托管层树渲染方式**的改动，就是 v0.1.103 加在 `_card.sceneContainer.layer`（宿主视图的父层）上的 0.18s `CATransition`（`kCATransitionFade`）；其余全是卡片几何弹簧、命中收口等纯 Slip 自身视图状态。
-  - **为什么 CATransition 会弄坏视频**：`kCATransitionFade` 要求 Core Animation 把整棵子树合成到离屏缓冲再交叉淡化，而 container 的子视图正是远程 context 的宿主视图（抖音没抢到 presenter，走 `_UIContextLayerHostView`）。合成重绑后抖音那个独立视频 context（日志第二个 `contextID`）不再出帧，播放器拿不到可见画面就一直转圈「加载中」，滑到下一条视频重建播放器才恢复。v0.1.102 没有这个动画，所以一开始是正常的。
-  - **修法**：`didPublishSceneStack:` 画布切换处只保留 `performWithoutAnimation` 里的 bounds 重排，删掉 `CATransition` 与 `slCanvasSwitchFade` 键；关窗复位里的同名 `removeAnimationForKey:` 一并删。卡片形变仍由 v0.1.103 的连续几何弹簧负责（弹簧只动 `_card` 的 position/transform/cornerRadius/shadowPath，不会合成子树）。
-  - **纪律**：宿主画布（含宿主视图的任一层）上禁止 `CATransition`；要淡化只能动 `alpha`（Slip 开窗/上滑消散一直在用，安全）。
-  - 保留 v0.1.104 的「横竖切换原地复用宿主视图」与「收尾方向校正」，它们本身是净收益。
-- **v0.1.104**：修抖音「退出全屏回竖屏浮窗后视频一直加载，要滑到下一个视频才恢复」
-  - **根因**：v0.1.102 起横竖切换走 `SLSceneSession setHostedLandscape:orientation:`，它**每次都重新 new 一份 `sceneStack`**：presenter 通道会把 `_UIScenePresentationView` 从旧父视图摘下来再挂到新栈；退化的 layer 通道（例如抖音这种开窗 0.1s 内就拿到 layer、没抢到 presenter 的会话走 `SLBuildSceneStack`）更是整批销毁并重建 `_UIContextLayerHostView`（真机日志 `sceneStack 构造 main=2` + `已装入 sceneStack gen=2 主栈=重挂`）。抖音把视频画面挂在独立 context 上，宿主视图被销毁重建就丢了渲染面：横屏那一下 App 自己在做全屏转场、会重建播放视图，所以看着正常；退出全屏回竖屏后播放器就卡在「加载中」，必须滑到下一个视频重建播放器才恢复。
-  - **横竖切换不再重挂宿主视图**：`setHostedLandscape:` 改为原地复用已有的 `_currentSceneStack`，只把栈与子视图的 frame 改成新画布尺寸（390×844 ⇄ 844×390）；键盘层同样复用已有栈（没有才重建）；日志 `[host] 横竖切换 复用宿主视图（不重挂） 画布=… 主视图=… gen=…`。只有确实没有可用栈时才回退到原来的重建路径。
-  - **画布帧对齐**：`SLWindow` 在复用同一个栈（`mainChanged == NO`）时也把 `stack.frame` 对齐到 `container.bounds`，避免画布尺寸与容器不一致。
-  - **收尾校正**：新增 `settleHostedOrientationForGeneration:attempt:`——切换后 0.45s / 1.30s 各查一次 `clientSettings` 上报的方向，与目标不符就补推一次方向契约（一致则只记日志不动）；日志 `[host] 横竖收尾校正 第N次 App 报=… 目标=… ⇒ 补推方向契约 gen=…`。
-- **v0.1.103**：修抖音上滑悬挂触发系统自动画中画 + 横竖浮窗转换动画连续化
-  - **画中画冲突根因**：iOS「设置 → 通用 → 画中画 → 自动启动画中画」（SpringBoard 偏好 `com.apple.springboard` / `SBAllowAutoPIP`）与 Slip 的「全屏视频上滑停驻 ⇒ 收成小窗」是**同一个手势**——上滑离开全屏视频时系统同时请求自动 PiP，Slip 随后把托管 scene 重新前台挂到小窗，屏幕上就同时剩下系统画中画。
-  - **临时抑制 + 自动恢复**：`Tweak.xm` 在 `上滑停驻 悬停确认`（比系统卡片缩小还早约 0.5s）调用 `SLSlSetAutoPIPSuppressed(YES)`，把 `SBAllowAutoPIP` 临时写为 0 并同步；`SLSlResetHomeSwipe()` 在手势结束（悬挂或取消）后延迟 1.5s 调 `SLSlScheduleAutoPIPRestore()` 恢复用户原值（原本没有该键则删除键）。覆盖完整悬挂过渡，不影响 App 内手动点画中画按钮。
-  - **设置**：设置 → 卡片手势 →「上滑悬挂抑制画中画」开关（键 `suppressAutoPiP`，默认开）；显示日志增加 `suppressAutoPiP=%d`。
-  - **横竖动画跳变根因**：v0.1.102 先切托管画布（`_card.bounds` 281×608 ⇄ 844×390）再跑弹簧，动画却沿用旧坐标的 `transform.scale` 和 `fromTransform`，第 0 帧视觉尺寸瞬间变成 844×390（或收起时缩成 122×264），再弹到目标 367×170（或 283×612），观感是「先跳一下再动」。
-  - **连续几何弹簧**：`sl_setVideoLandscape:` 在切画布前先抓视觉中心/尺寸/逻辑 bounds，切完后换算成新 bounds 下的 `fromSX/fromSY`（非等比）与视觉等价圆角，和 `toSX/toSY` 一起用同一组 CASpringAnimation（刚度 200 / 阻尼 26）驱动，第 0 帧零跳变、宽高连续形变；画布重排叠加 0.18s `kCATransitionFade` 消除内容硬切。
-  - **横屏态命中收口**：新增 `_videoChromeHidden` 让把手/圆弧/悬挂盾/收纳条在**整个横竖过渡**期间保持隐藏，弹簧收尾后才允许出现；`hitTest:`、`sl_pointInTopHandle:`、`cornerGripsVisible`、全局控制通道横屏/过渡期间只认「退出横屏」按钮，彻底消除 `[window] 顶部区触摸 hit=操作区` / `[window] 把手拖动开始` / `[window] 横屏浮窗中 忽略形态切换` 冲突。
-  - 日志：`[config] 上滑悬挂 临时抑制系统自动画中画 SBAllowAutoPIP=0 原值=… 同步=… 键存在=…` / `恢复系统自动画中画`、`[window] 视频横屏 展开/收起 ⇒ …（连续几何弹簧 刚度200 阻尼26）`。
+- **v0.1.112**：整体回退到 **v0.1.102 源码基线**（去掉 v0.1.103~111 的全部改动）
+  - 背景：v0.1.108~111 在 v0.1.103 基线上叠加 FloatSplit 式方向契约 / `FBScene updateSettings` 强制钩子 / Live 上膛 / scene 销毁重试接管后，真机表现为打开浮窗后托管 App 的 scene 反复被系统销毁（`受保护 scene 被销毁` → `scene 重生 重发启动` 循环），App 崩溃重载。
+  - 本版把 9 个变更文件全部还原为 v0.1.102 原样（`SLSceneHost.m` / `SLConfig.m` / `SLConfig.h` / `Tweak.xm` / `SLWindow.m` / `SLAppSettings.m` / `SLSceneHost.h` / `control` / `README.md`），只把版本号改为 `0.1.112` 并追加本条记录；不包含 v0.1.103 自动画中画抑制与横竖连续弹簧、v0.1.104 宿主视图原地复用、v0.1.105 撤 CATransition、v0.1.106 跨方向映射、v0.1.107~111 的 scene 重试/强制钩子。
+  - 验证：日志应只出现 `Slip 0.1.112 ctor` 与 v0.1.102 原有的 `[host]` / `[keeper]` / `[window]` 日志；打开浮窗后不应再出现 `scene 销毁 ⇒ 重试接管`、`scene 重生 重发启动` 循环，也不应出现 `FBScene updateSettings` 强制改写（v0.1.102 无此钩子）。
+
 - **v0.1.102**：竖屏下浮窗看视频，App 内点全屏播放 ⇒ **浮窗自己变横屏宽条**（系统仍竖屏）
   - **参考来源**：PullOver-X 的「托管场景方向契约 + 窗口级旋转」机制（`POSetInterfaceOrientationOnSettings` / `POSetDeviceOrientationOnSettings`、`handleHostedClientSettingsUpdateForScene:`、`hostedCanvasSizeForOrientation:`、`POOrientationTransform`）。Free 只有横屏小窗位置/缩放策略，flyme 是浮窗→系统整屏 handoff，都不是本需求。
   - **触发检测**：`SLSceneSession` 以 0.25s 轻量轮询托管 `FBScene.clientSettings`，按 `sb_effectiveInterfaceOrientation → preferredInterfaceOrientation → 唯一 supported mask` 读取托管 App 自己上报的方向（优酷点全屏播放时 App 报横屏，系统仍竖屏），变化经新增 delegate `didObserveHostedOrientation:bundleId:generation:` 上报 `SLWindow`。
@@ -1265,46 +1228,6 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
     - 浮卡出现时**看不到**两枚圆弧（不常显）；手指按到卡片左下/右下角的圆弧位置（约 40×40 命中框内）⇒ 圆弧亮出，日志 `[window] 角落手柄 碰到圆弧 ⇒ 显示（侧=左/右）`；按住不放一直显示；松手约 0.6s 后淡出（`[window] 角落手柄 松手 0.6s 后淡出隐藏（碰圆弧再出现）`）。
     - 按住圆弧拖动 ⇒ 照旧拉伸改变卡片大小；松手后 0.6s 圆弧淡出。
     - 抓横条把手拖动卡片 ⇒ 圆弧**不出现**（若正好在显示会立刻收起，日志 `[window] 角落手柄 把手移动中 ⇒ 收起不显示`）；松手停住后圆弧也不自动冒出来。
-26w. **v0.1.111 逐项验收（重试接管不再被 10s 看门狗提前杀掉）**：
-    - 冷开抖音浮窗：若仍出现 `[keeper] 受保护 scene 被销毁`，应看到 `[host] scene 销毁 ⇒ 重试接管 com.ss.iphone.ugc.Aweme（最多约 10s，不关窗） gen=…`，随后允许出现 1~3 次 `[host] scene 重生 重发启动 … attempt=2/5/8`，**不再出现** `[host] 失败 10s 内未拿到可用 FBScene` 提前关窗；拿到新 scene 后出现 `[host] scene 重生 接管 …` → `[host] LIVE gen=…` → `[keeper] 方向契约 上膛（Live…）` → `[window] 已装入 sceneStack …`，窗口保持打开。
-    - 重试窗口内确实没有任何可用 scene：约 10s 后才出现 `[host] scene 重生失败 …` 与 `[window] 托管失败 受保护 scene 被系统销毁` 关窗。
-    - 横屏视频整改回归：抖音全屏即时响应、横屏期间持续强制方向契约、退出全屏不卡加载、横竖切换复用宿主视图正常。
-    - 其余回归：悬挂/收纳/键盘全屏、多窗口、关窗重开均正常。
-26v. **v0.1.110 逐项验收（scene 被销毁后重试接管，打开浮窗不再关窗）**：
-    - 冷启动从桌面打开抖音浮窗：若日志出现 `[keeper] 受保护 scene 被销毁`，应紧跟 `[host] scene 销毁 ⇒ 重试接管 com.ss.iphone.ugc.Aweme（最多约 7s，不关窗） gen=…`，随后（必要时 `[host] scene 重生 重发启动 …` 后）出现 `[host] scene 重生 接管 sceneID:… attempt=… gen=…`、`[host] LIVE gen=…`、`[keeper] 方向契约 上膛（Live…）`、`[window] 已装入 sceneStack …`，窗口**不关闭**、正常显示并播放。
-    - 打开优酷/微信等其他 App 浮窗同样不秒关；若 7s 内确实拿不到任何可用 scene，才出现 `[host] scene 重生失败 …` 与 `[window] 托管失败 …` 关窗。
-    - 横屏视频整改回归：抖音全屏即时响应、横屏期间持续强制方向契约、退出全屏不卡加载、`横竖切换 复用宿主视图（不重挂）` 正常。
-    - 其余回归：悬挂/收纳/键盘全屏、多窗口、关窗重开均正常。
-26u. **v0.1.109 逐项验收（打开浮窗不再秒关 + 保持 108 的横屏整改）**：
-    - 冷启动打开浮窗（桌面/App 内触发，抖音、优酷、Safari 各试几次）：浮窗正常加载并停留，不再秒关；日志应看到 `[keeper] 方向契约 上膛（Live，允许强制 settings） scene=…`，且在 `LIVE` 之前**不出现** `[keeper] 方向契约 强制 settings … 第N次`。
-    - 打开阶段日志不应出现 `[host] 受保护 scene 被销毁` 紧接 `[window] 托管失败 …`；若出现 `[host] 命中 scene=…` 后紧接激活失败，应能看到探测继续退避重试。
-    - 横屏视频整改项回归：抖音全屏即时响应、横屏期间持续强制不掉回竖屏（`[keeper] 方向契约 强制 settings …`、`[keeper] 方向映射 跨方向 …`）、退出全屏不卡加载、`[host] 横竖切换 复用宿主视图（不重挂）` 仍正常。
-    - 其余回归：悬挂/收纳/键盘全屏、多窗口、关窗重开均正常。
-26t. **v0.1.108 逐项验收（即时钩子 + 持续强制 + 跨方向映射 + scene 重生接管）**：
-    - 浮窗打开抖音 → 点视频全屏 ⇒ 响应明显更快（不再有 0.25s 的延迟感），日志 `[host] 托管 App 方向变化 ⇒ …` 紧跟 `[window] 托管 App 方向上报 横=是 …`。
-    - 横屏宽条播放期间，抖音自己刷新场景（切视频/点屏幕控件）后画面方向不再被它改回竖屏；日志前几次可见 `[keeper] 方向契约 强制 settings 方向=… frame=390x844 第N次`、`[keeper] 方向契约 3 ⇒ 1` / `1 ⇒ 3`、`[keeper] 方向映射 跨方向 系统=1 托管=3 ⇒ mode=1 resolver=…`。
-    - 退出全屏回竖屏 ⇒ 不再卡「加载中」，视频直接续播；日志 `[keeper] 方向映射 同向 系统=1 托管=1 ⇒ mode=0 resolver=nil`、`[host] 托管场景横竖切换 ⇒ 竖屏浮窗 …`、`[window] 视频横屏 收起 …`。
-    - 冷开浮窗不再刚出现就粒子消散：若日志出现 `[keeper] 受保护 scene 被销毁`，应紧跟 `[host] scene 销毁 ⇒ 重试接管 …` 与 `[host] scene 重生 接管 …`，窗口保留；确实无新 scene 约 3.6s 后才失败关窗。
-    - 其余回归：优酷/其他 App 横竖切换、点「退出横屏」按钮、悬挂/收纳/键盘全屏、多窗口、关窗重开均正常；未托管/已关窗 scene 的 updateSettings 不受影响（无强制日志）。
-26s. **v0.1.105 逐项验收（撤回 CATransition，抖音退出全屏回竖屏直接续播）**：
-    - 浮窗打开抖音 → 点视频全屏（变 367×170 横屏宽条）→ 退出全屏回竖屏浮卡：**视频直接续播**，不转圈「加载中」、不用滑到下一条。
-    - 反复横竖切换 5 次以上（App 自己退出全屏 / 点 Slip「退出横屏」两条路径都试）都能续播。
-    - 日志对照：横竖切换只有 `托管场景横竖切换 ⇒`、`settings …`、`横竖切换 复用宿主视图（不重挂）`、`托管画布切换 ⇒ …`、`已装入 sceneStack … 主栈=复用`、`视频横屏 展开/收起 ⇒ …（连续几何弹簧 刚度200 阻尼26）`、`视频横屏过渡完成 ⇒ …`，不再出现 `sceneStack 构造 main=…` 与 `主栈=重挂`。
-    - 卡片形变仍连续（第 0 帧不跳、不先缩成极小），只是画布内容从横排切到竖排时不再做交叉淡化（硬切，可接受）。
-    - 优酷等走 presenter 通道的 App 复测正常；挂靠/收纳/键盘全屏/多窗口/关窗重开均无残留。
-26r. **v0.1.104 逐项验收（退出全屏回竖屏不再卡加载）**：
-    - 浮窗打开抖音 → 点视频全屏（浮窗变 367×170 横屏宽条）→ 退出全屏回竖屏浮卡：**视频继续播放**，不再一直转圈「加载中」，也不需要滑到下一个视频才恢复。
-    - 反复横竖切换 3 次以上（含 App 自己退出全屏与点 Slip「退出横屏」按钮两条路径）均不应卡加载。
-    - 日志对照：横竖切换时**不再出现** `[host] sceneStack 构造 main=…` 与 `[window] 已装入 sceneStack gen=… 主栈=重挂`，改为 `[host] 横竖切换 复用宿主视图（不重挂） 画布=… 主视图=… gen=…`，紧随 `[window] 托管画布切换 ⇒ 844x390 / 390x844 …` 与 `[window] 已装入 sceneStack gen=… 主栈=复用 …`。
-    - 若 App 偶发旋转到一半，应看到 `[host] 横竖收尾校正 第1次 App 报=… 目标=… ⇒ 补推方向契约 gen=…`，且随后画面恢复正确方向；方向本来就一致时不应打印该行。
-    - 打开优酷等走 presenter 通道的 App 复测：横屏浮窗与退出后的画面、触摸、键盘弹出均正常（presenter 宿主视图不再被摘挂重建）。
-    - 其余回归：挂靠/收纳/键盘全屏、多窗口、关窗重开不残留横屏画布或「退出横屏」按钮。
-26q. **v0.1.103 逐项验收（抖音画中画不冲突 + 横竖动画连续）**：
-    - 抖音全屏看视频 → 底部中段上滑停驻，出现右上角占位框并拖触高亮 → 松手直接右上挂靠：日志先出 `[config] 上滑悬挂 临时抑制系统自动画中画 SBAllowAutoPIP=0 原值=1 …`，随后 `上滑停驻 松手（卡片正接触右上角占位框 …）⇒ 直接悬挂右上角`、`收成小窗`；约 1.5s 后 `[config] 上滑悬挂 恢复系统自动画中画 SBAllowAutoPIP=1`；**屏幕上不额外弹出 iOS 系统画中画小窗**，只有 Slip 右上角挂靠小窗在播。
-    - 正常快速上滑回主屏、普通非视频 App 上滑悬挂、手动点抖音内画中画按钮均不受影响；设置 → 卡片手势 →「上滑悬挂抑制画中画」关掉后恢复系统原行为。
-    - 竖屏浮卡点视频全屏播放 ⇒ 卡片从 283×612 连续形变为 367×170，第 0 帧不突然放大到 844×390、不先缩成极小再弹回；画面随 0.18s 淡入淡出切到横屏，日志 `[window] 视频横屏 展开 ⇒ …（连续几何弹簧 刚度200 阻尼26）`。
-    - 横屏期间点视频区域不会打印 `顶部区触摸 hit=操作区` / `把手拖动开始` / `横屏浮窗中 忽略形态切换`；只有右上外侧「退出横屏」按钮有响应。
-    - 退出横屏（自动或点按钮）⇒ 卡片连续缩放到 283×612，**把手与角落圆弧在过渡全程不出现**，日志 `[window] 视频横屏过渡完成 ⇒ 竖屏浮卡` 之后才恢复把手。
 26p. **v0.1.102 逐项验收（竖屏浮窗 → 视频全屏自动横屏浮窗）**：
     - 系统保持竖屏（状态栏/桌面方向不变），用浮窗打开优酷等视频 App，在浮窗内点击视频的「全屏播放」⇒ 日志先出现 `[host] 托管 App 方向变化 ⇒ …（系统不变）`、`[window] 托管 App 方向上报 横=是 … ⇒ 浮窗转横屏`，随后 `[host] 托管场景横竖切换 ⇒ 横屏浮窗 orientation=…（仅托管 scene，系统仍竖屏）`、`[window] 托管画布切换 ⇒ 844x390 …`、`[window] 视频横屏 展开 ⇒ 366x169 …`。
     - 浮窗变为居中横屏宽条（宽约屏宽 94%、高约 169pt），视频画面**横屏铺满该宽条、方向与比例正确、不拉伸、不倒置**；横屏期间看不到横条把手与两枚角落圆弧，卡片内视频进度条/按钮可正常点按。

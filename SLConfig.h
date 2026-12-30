@@ -5,7 +5,7 @@
 extern "C" {
 #endif
 
-#define SL_VERSION "0.1.111"
+#define SL_VERSION "0.1.112"
 
 /// 外部唤起通知名（可在越狱终端 `notifyutil -p com.yxh41.slip.open` 触发）
 #define SL_OPEN_NOTIFICATION "com.yxh41.slip.open"
@@ -84,14 +84,6 @@ void SLSetCardShadowLevel(CGFloat level);
 BOOL SLVideoLandscapeEnabled(void);
 void SLSetVideoLandscapeEnabled(BOOL enabled);
 
-/// v0.1.103：上滑停驻收成小窗期间临时抑制系统「自动启动画中画」（com.apple.springboard 的 SBAllowAutoPIP），
-/// 避免抖音等全屏视频在上滑悬挂时同时弹出系统画中画；手势结束后延迟恢复原值（不影响手动点画中画按钮）。
-/// 存 com.yxh41.slip.settings 键 suppressAutoPiP，默认开。
-BOOL SLSuppressAutoPiPEnabled(void);
-void SLSetSuppressAutoPiPEnabled(BOOL enabled);
-void SLSlSetAutoPIPSuppressed(BOOL suppress);
-void SLSlScheduleAutoPIPRestore(void);
-
 /// 场景逻辑画布尺寸：App 始终按整屏（竖屏 390x844）布局并渲染，
 /// 卡片只是等比缩放呈现面（v0.1.4：内容随小窗整体缩放，不再裁切错位）。
 CGSize SLSceneCanvasSize(void);
@@ -124,24 +116,6 @@ void SLClearProtectedScene(id sceneOrNil);
 BOOL SLIsProtectedScene(id object);
 id SLProtectedScene(void);
 void SLPatchProtectedSceneSettings(id settings);
-/// v0.1.108：托管 scene 方向契约（线程安全）。会话切换横竖时写入，FBScene updateSettings 钩子
-/// 按契约把每次场景更新都改写成「前台 + 零降级 + 竖屏规范 frame + 目标 interfaceOrientation」。
-void SLSetProtectedSceneOrientation(id scene, UIInterfaceOrientation orientation);
-BOOL SLProtectedSceneOrientationFor(id scene, UIInterfaceOrientation *outOrientation);
-/// v0.1.109：会话进入 Live（首次发布画面）后才对 FBScene 设置钩子「上膛」，
-/// 避免冷启动/打开浮窗阶段被强制改写 settings 干扰系统建 scene（打开浮窗秒关根因）。
-void SLSetProtectedSceneLive(id scene, BOOL live);
-BOOL SLProtectedSceneIsLive(id scene);
-/// v0.1.108：把方向契约写进一份可变 scene settings（frame/interfaceOrientation/deviceOrientation/映射）。
-void SLApplyHostedSettingsContract(id settings, UIInterfaceOrientation orientation);
-/// v0.1.108：降级管理器 / amendSceneSettings 钩子用：基础保护 + 方向契约。
-void SLPatchHostedSceneSettings(id scene, id settings);
-/// v0.1.108：FBScene updateSettings 钩子用：非受保护 scene 原样返回，受保护 scene 返回改写后的可变副本。
-id SLPatchHostedSceneSettingsCopy(id scene, id settings);
-/// v0.1.108：Slip 自己写 settings 时绕过上面的强制钩子（避免自触发/重复改写）。
-void SLHostedForceBypassPush(void);
-void SLHostedForceBypassPop(void);
-BOOL SLHostedForceBypassed(void);
 /// 记一次“降级管理器命中受保护场景”（前 3 次）；reasons==0 也记，用于确认钩子真的被调到。
 void SLLogProtectedHit(unsigned long long reasons);
 /// 记一次降级钩子进入（前 2 次，任意场景），用于确认钩子已装上且在工作。

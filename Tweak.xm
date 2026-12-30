@@ -72,8 +72,6 @@ static SLTriggerView *SLEnsureTriggerOnView(UIView *hostView) {
         SLLogProtectedHit(reasons);
         // v0.1.70：这里只补 settings，绝不做关窗/改 scene 等重活（参考 flyme SceneLifecycle.xm）——
         // 在降级管理器回调里同步关窗会重入 scene 更新，SpringBoard 直接异常进安全模式。
-        // v0.1.109：回到 v0.1.103 基线，这里只做基础保护（deactivationReasons/foreground/backgrounded），
-        // 方向契约改由 FBScene updateSettings 钩子在 Live 后强制，不在降级管理器的关键路径里碰 frame/方向。
         SLPatchProtectedSceneSettings(settings);
         %orig(0, scene, settings, reason);
         return;
@@ -86,34 +84,6 @@ static SLTriggerView *SLEnsureTriggerOnView(UIView *hostView) {
     if (SLIsProtectedScene(scene)) {
         SLPatchProtectedSceneSettings(settings);
     }
-}
-
-%end
-
-// v0.1.109：对齐 FloatSplit 的 FBScene 钩子（保留 v0.1.108 思路，但只在会话 Live 后生效）——
-// ① 托管 scene 的每次 updateSettings 按方向契约强制改写（前台 / 零降级 / 规范 frame /
-//    interfaceOrientation / deviceOrientation / 跨方向映射），未 Live 时原样放行（修打开浮窗秒关）；
-// ② client:didUpdateClientSettings: 客户端上报方向一变就立即检测，不再等 0.25s 轮询。
-%hook FBScene
-
-- (void)updateSettings:(id)settings withTransitionContext:(id)context completion:(id)completion {
-    if (settings && !SLHostedForceBypassed() && SLIsProtectedScene(self)) {
-        settings = SLPatchHostedSceneSettingsCopy(self, settings);
-    }
-    %orig(settings, context, completion);
-}
-
-
-- (void)updateSettings:(id)settings withTransitionContext:(id)context {
-    if (settings && !SLHostedForceBypassed() && SLIsProtectedScene(self)) {
-        settings = SLPatchHostedSceneSettingsCopy(self, settings);
-    }
-    %orig(settings, context);
-}
-
-- (void)client:(id)client didUpdateClientSettings:(id)settings withDiff:(id)diff transitionContext:(id)context {
-    %orig;
-    SLHostedSceneClientSettingsDidUpdate(self);
 }
 
 %end
@@ -711,9 +681,6 @@ static void SLSlStartHomeSwipeSampler(NSUInteger token) {
         sSlHomeSwipeHotLostAt = 0.0;
         [SLWindow showTopRightDockHint:YES hot:NO];
         [sSlHomeSwipeSystemGesture activateLock];   // v0.1.66：此刻才压住系统主屏手势并锁定后续 Moved
-        // v0.1.103：全屏视频上滑悬挂与系统「自动启动画中画」是同一手势（设置→通用→画中画），
-        // 此刻临时抑制 SBAllowAutoPIP，等悬挂过渡完成再恢复，避免抖音同时弹出系统画中画。
-        SLSlSetAutoPIPSuppressed(YES);
         SLLog(@"[window] 上滑停驻 悬停确认 已成卡片且停稳 上滑=%.0fpt 卡片=%@ 前台=%@ 漂移=%.1fpt 上移=%.1fpt ⇒ 显示右上角占位框（继续让卡片触及才高亮「松手悬挂」）",
               up, NSStringFromCGRect(card), sSlHomeSwipeFront, maxDrift, upDelta);
     });
@@ -745,8 +712,6 @@ static void SLSlResetHomeSwipe(void) {
     sSlHomeSwipeHotLostAt = 0.0;
     for (NSInteger i = 0; i < SLHomeSwipeStillSamples; i++) sSlHomeSwipeSamples[i] = CGPointZero;
     [SLWindow showTopRightDockHint:NO hot:NO];
-    // v0.1.103：手势结束（悬挂/取消）后延迟恢复系统自动画中画开关，覆盖整个悬挂过渡
-    SLSlScheduleAutoPIPRestore();
 }
 
 /// v0.1.63：SpringBoard 进程里系统手势网关会把同一根手指分发出两份 UITouch 对象

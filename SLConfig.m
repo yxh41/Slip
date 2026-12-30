@@ -406,61 +406,6 @@ void SLSetVideoLandscapeEnabled(BOOL enabled) {
     SLSetSettingBool(@"videoLandscape", enabled);
 }
 
-BOOL SLSuppressAutoPiPEnabled(void) {
-    return SLSettingBool(@"suppressAutoPiP", YES);
-}
-
-void SLSetSuppressAutoPiPEnabled(BOOL enabled) {
-    SLSetSettingBool(@"suppressAutoPiP", enabled);
-}
-
-// v0.1.103：SpringBoard 的「设置 → 通用 → 画中画 → 自动启动画中画」开关，
-// 与上滑停驻悬挂用的是同一个手势（全屏视频上滑离开 ⇒ 自动 PIP）。
-// 只在 Slip 确认停住到悬挂过渡完成这段时间内临时关掉，结束立刻恢复用户原值，
-// 手动点 App 内画中画按钮不受影响。
-static BOOL sSlAutoPIPSuppressed = NO;
-static BOOL sSlAutoPIPOriginal = YES;
-static BOOL sSlAutoPIPKeyExisted = NO;
-static NSUInteger sSlAutoPIPRestoreSeq = 0;
-
-void SLSlSetAutoPIPSuppressed(BOOL suppress) {
-    if (!SLSuppressAutoPiPEnabled()) return;
-    CFStringRef domain = CFSTR("com.apple.springboard");
-    CFStringRef key = CFSTR("SBAllowAutoPIP");
-    if (suppress) {
-        sSlAutoPIPRestoreSeq++;
-        if (sSlAutoPIPSuppressed) return;
-        CFPropertyListRef cur = CFPreferencesCopyAppValue(key, domain);
-        sSlAutoPIPKeyExisted = (cur != NULL);
-        sSlAutoPIPOriginal = (cur == kCFBooleanFalse) ? NO : YES;
-        if (cur) CFRelease(cur);
-        CFPreferencesSetAppValue(key, kCFBooleanFalse, domain);
-        Boolean ok = CFPreferencesAppSynchronize(domain);
-        sSlAutoPIPSuppressed = YES;
-        SLLog(@"[config] 上滑悬挂 临时抑制系统自动画中画 SBAllowAutoPIP=0 原值=%d 同步=%d 键存在=%d",
-              sSlAutoPIPOriginal, (int)ok, sSlAutoPIPKeyExisted);
-    } else if (sSlAutoPIPSuppressed) {
-        sSlAutoPIPSuppressed = NO;
-        if (sSlAutoPIPKeyExisted) {
-            CFPreferencesSetAppValue(key, sSlAutoPIPOriginal ? kCFBooleanTrue : kCFBooleanFalse, domain);
-        } else {
-            CFPreferencesSetAppValue(key, NULL, domain);
-        }
-        Boolean ok = CFPreferencesAppSynchronize(domain);
-        SLLog(@"[config] 上滑悬挂 恢复系统自动画中画 SBAllowAutoPIP=%d 同步=%d",
-              sSlAutoPIPOriginal, (int)ok);
-    }
-}
-
-void SLSlScheduleAutoPIPRestore(void) {
-    if (!sSlAutoPIPSuppressed) return;
-    NSUInteger seq = ++sSlAutoPIPRestoreSeq;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        if (seq == sSlAutoPIPRestoreSeq) SLSlSetAutoPIPSuppressed(NO);
-    });
-}
-
 CGSize SLSceneCanvasSize(void) {
     CGSize s = UIScreen.mainScreen.bounds.size;
     CGFloat w = MIN(s.width, s.height);
@@ -545,11 +490,6 @@ static NSMutableArray *sSLProtectedScenes = nil;      // 强引用持有 scene �
 static NSMutableArray *sSLProtectedSceneHandles = nil; // handle 或 NSNull
 static NSMutableArray *sSLProtectedSceneIdents = nil;  // identifier 或 NSNull
 static NSMutableArray *sSLProtectedVetoCounts = nil;   // NSNumber（每槽命中计数）
-// v0.1.108：每槽的方向契约（NSNumber UIInterfaceOrientation）；默认竖屏 1
-static NSMutableArray *sSLProtectedSceneOrientations = nil;
-// v0.1.109：每槽是否已上膛（会话 Live 后才允许 FBScene 强制钩子改写 settings）
-static NSMutableArray *sSLProtectedSceneLives = nil;
-static volatile int sSLHostedForceBypass = 0;
 static int sSLProtectedVetoLogs = 0;
 static int sSLDeactivationHookLogs = 0;
 static pthread_mutex_t sSLProtectLock = PTHREAD_MUTEX_INITIALIZER;
@@ -583,8 +523,6 @@ static void SLEnsureProtectSlots(void) {
     sSLProtectedSceneHandles = [NSMutableArray array];
     sSLProtectedSceneIdents = [NSMutableArray array];
     sSLProtectedVetoCounts = [NSMutableArray array];
-    sSLProtectedSceneOrientations = [NSMutableArray array];
-    sSLProtectedSceneLives = [NSMutableArray array];
 }
 
 /// 调用方必须已持锁：看 object 是否命中第 idx 条槽位（指针 / handle / identifier 三级匹配）。
@@ -640,12 +578,6 @@ void SLProtectScene(id scene) {
         sSLProtectedSceneHandles[idx] = handle ?: (id)[NSNull null];
         sSLProtectedSceneIdents[idx] = ident ?: (id)[NSNull null];
         sSLProtectedVetoCounts[idx] = @0;
-        if (idx < sSLProtectedSceneOrientations.count) {
-            sSLProtectedSceneOrientations[idx] = sSLProtectedSceneOrientations[idx] ?: @(UIInterfaceOrientationPortrait);
-        } else {
-            [sSLProtectedSceneOrientations addObject:@(UIInterfaceOrientationPortrait)];
-        }
-        while (sSLProtectedSceneLives.count <= idx) [sSLProtectedSceneLives addObject:@NO];
         slot = idx;
     } else {
         if (sSLProtectedScenes.count >= SL_MAX_PROTECTED) {
@@ -655,18 +587,12 @@ void SLProtectScene(id scene) {
             [sSLProtectedSceneHandles removeObjectAtIndex:0];
             [sSLProtectedSceneIdents removeObjectAtIndex:0];
             [sSLProtectedVetoCounts removeObjectAtIndex:0];
-            if (sSLProtectedSceneOrientations.count > 0) [sSLProtectedSceneOrientations removeObjectAtIndex:0];
-            if (sSLProtectedSceneLives.count > 0) [sSLProtectedSceneLives removeObjectAtIndex:0];
             evicted = oldScene;
         }
         [sSLProtectedScenes addObject:scene];
         [sSLProtectedSceneHandles addObject:handle ?: (id)[NSNull null]];
         [sSLProtectedSceneIdents addObject:ident ?: (id)[NSNull null]];
         [sSLProtectedVetoCounts addObject:@0];
-        // v0.1.108：新保护场景方向契约默认竖屏，会话切横屏时再改
-        [sSLProtectedSceneOrientations addObject:@(UIInterfaceOrientationPortrait)];
-        // v0.1.109：新保护场景先不上膛，等首次发布（Live）才允许强制钩子改写
-        [sSLProtectedSceneLives addObject:@NO];
         slot = sSLProtectedScenes.count - 1;
     }
     pthread_mutex_unlock(&sSLProtectLock);
@@ -685,8 +611,6 @@ void SLClearProtectedScene(id sceneOrNil) {
         [sSLProtectedSceneHandles removeAllObjects];
         [sSLProtectedSceneIdents removeAllObjects];
         [sSLProtectedVetoCounts removeAllObjects];
-        [sSLProtectedSceneOrientations removeAllObjects];
-        [sSLProtectedSceneLives removeAllObjects];
     } else {
         for (NSInteger i = (NSInteger)sSLProtectedScenes.count - 1; i >= 0; i--) {
             if (!SLProtectedSlotMatches((NSUInteger)i, sceneOrNil)) continue;
@@ -696,12 +620,6 @@ void SLClearProtectedScene(id sceneOrNil) {
             [sSLProtectedSceneHandles removeObjectAtIndex:(NSUInteger)i];
             [sSLProtectedSceneIdents removeObjectAtIndex:(NSUInteger)i];
             [sSLProtectedVetoCounts removeObjectAtIndex:(NSUInteger)i];
-            if ((NSUInteger)i < sSLProtectedSceneOrientations.count) {
-                [sSLProtectedSceneOrientations removeObjectAtIndex:(NSUInteger)i];
-            }
-            if ((NSUInteger)i < sSLProtectedSceneLives.count) {
-                [sSLProtectedSceneLives removeObjectAtIndex:(NSUInteger)i];
-            }
         }
     }
     pthread_mutex_unlock(&sSLProtectLock);
@@ -744,262 +662,6 @@ void SLPatchProtectedSceneSettings(id settings) {
             ((void (*)(id, SEL, BOOL))objc_msgSend)(settings, @selector(setBackgrounded:), NO);
         }
     } @catch (NSException *e) {}
-}
-
-#pragma mark - v0.1.108 托管 scene 方向契约与持续强制（对齐 FloatSplit 的 FBScene 钩子思路）
-
-static BOOL SLContractOrientationValid(UIInterfaceOrientation o) {
-    return o == UIInterfaceOrientationPortrait || o == UIInterfaceOrientationPortraitUpsideDown ||
-           o == UIInterfaceOrientationLandscapeLeft || o == UIInterfaceOrientationLandscapeRight;
-}
-
-static NSInteger SLHostedDeviceOrientationForInterface(UIInterfaceOrientation o) {
-    switch (o) {
-        case UIInterfaceOrientationPortrait:            return 1;   // UIDeviceOrientationPortrait
-        case UIInterfaceOrientationPortraitUpsideDown:  return 2;   // UIDeviceOrientationPortraitUpsideDown
-        case UIInterfaceOrientationLandscapeLeft:       return 4;   // UIDeviceOrientationLandscapeRight
-        case UIInterfaceOrientationLandscapeRight:      return 3;   // UIDeviceOrientationLandscapeLeft
-        default:                                        return 1;
-    }
-}
-
-/// 读取槽位里的方向契约（调用方不得持锁）。
-BOOL SLProtectedSceneOrientationFor(id scene, UIInterfaceOrientation *outOrientation) {
-    if (!scene) return NO;
-    BOOL found = NO;
-    NSInteger value = UIInterfaceOrientationPortrait;
-    pthread_mutex_lock(&sSLProtectLock);
-    SLEnsureProtectSlots();
-    for (NSUInteger i = 0; i < sSLProtectedScenes.count; i++) {
-        if (!SLProtectedSlotMatches(i, scene)) continue;
-        found = YES;
-        if (i < sSLProtectedSceneOrientations.count) value = [sSLProtectedSceneOrientations[i] integerValue];
-        break;
-    }
-    pthread_mutex_unlock(&sSLProtectLock);
-    if (!found) return NO;
-    if (!SLContractOrientationValid((UIInterfaceOrientation)value)) value = UIInterfaceOrientationPortrait;
-    if (outOrientation) *outOrientation = (UIInterfaceOrientation)value;
-    return YES;
-}
-
-void SLSetProtectedSceneOrientation(id scene, UIInterfaceOrientation orientation) {
-    if (!scene) return;
-    if (!SLContractOrientationValid(orientation)) orientation = UIInterfaceOrientationPortrait;
-    BOOL changed = NO;
-    NSInteger old = orientation;
-    pthread_mutex_lock(&sSLProtectLock);
-    SLEnsureProtectSlots();
-    for (NSUInteger i = 0; i < sSLProtectedScenes.count; i++) {
-        if (!SLProtectedSlotMatches(i, scene)) continue;
-        if (i >= sSLProtectedSceneOrientations.count) {
-            while (sSLProtectedSceneOrientations.count <= i) [sSLProtectedSceneOrientations addObject:@(UIInterfaceOrientationPortrait)];
-        }
-        NSInteger prev = [sSLProtectedSceneOrientations[i] integerValue];
-        if (prev != (NSInteger)orientation) {
-            sSLProtectedSceneOrientations[i] = @(orientation);
-            old = prev;
-            changed = YES;
-        }
-        break;
-    }
-    pthread_mutex_unlock(&sSLProtectLock);
-    if (changed) {
-        SLLog(@"[keeper] 方向契约 %ld ⇒ %ld", (long)old, (long)orientation);
-    }
-}
-
-/// v0.1.109：会话首次发布画面（Live）后给方向契约「上膛」；关窗/场景销毁随保护槽位一起清掉。
-void SLSetProtectedSceneLive(id scene, BOOL live) {
-    if (!scene) return;
-    BOOL changed = NO;
-    pthread_mutex_lock(&sSLProtectLock);
-    SLEnsureProtectSlots();
-    for (NSUInteger i = 0; i < sSLProtectedScenes.count; i++) {
-        if (!SLProtectedSlotMatches(i, scene)) continue;
-        while (sSLProtectedSceneLives.count <= i) [sSLProtectedSceneLives addObject:@NO];
-        BOOL prev = [sSLProtectedSceneLives[i] boolValue];
-        if (prev != live) {
-            sSLProtectedSceneLives[i] = @(live);
-            changed = YES;
-        }
-        break;
-    }
-    pthread_mutex_unlock(&sSLProtectLock);
-    if (changed) SLLog(@"[keeper] 方向契约 %@ scene=%@", live ? @"上膛（Live，允许强制 settings）" : @"退膛", SLSceneBrief(scene));
-}
-
-BOOL SLProtectedSceneIsLive(id scene) {
-    if (!scene) return NO;
-    BOOL live = NO;
-    pthread_mutex_lock(&sSLProtectLock);
-    SLEnsureProtectSlots();
-    for (NSUInteger i = 0; i < sSLProtectedScenes.count; i++) {
-        if (!SLProtectedSlotMatches(i, scene)) continue;
-        if (i < sSLProtectedSceneLives.count) live = [sSLProtectedSceneLives[i] boolValue];
-        break;
-    }
-    pthread_mutex_unlock(&sSLProtectLock);
-    return live;
-}
-
-/// v0.1.108：仿 FloatSplit 的 BypassEnter/Exit —— Slip 自己写 settings 时绕开强制钩子，避免自触发。
-void SLHostedForceBypassPush(void) {
-    __atomic_add_fetch(&sSLHostedForceBypass, 1, __ATOMIC_SEQ_CST);
-}
-
-void SLHostedForceBypassPop(void) {
-    __atomic_sub_fetch(&sSLHostedForceBypass, 1, __ATOMIC_SEQ_CST);
-}
-
-BOOL SLHostedForceBypassed(void) {
-    return __atomic_load_n(&sSLHostedForceBypass, __ATOMIC_SEQ_CST) > 0;
-}
-
-/// 竖屏规范画布（线程安全缓存）；hook 可能在非主线程被调到，避免在后台线程碰 UIScreen。
-static CGSize sSLHostedCanvasCache = {0, 0};
-static CGSize SLHostedCanonicalCanvasSize(void) {
-    if ([NSThread isMainThread]) {
-        CGSize c = SLSceneCanvasSize();
-        if (c.width > 1.0 && c.height > 1.0) sSLHostedCanvasCache = c;
-    }
-    if (sSLHostedCanvasCache.width < 1.0 || sSLHostedCanvasCache.height < 1.0) return CGSizeMake(390.0, 844.0);
-    return sSLHostedCanvasCache;
-}
-
-/// 系统界面方向（Slip 不转系统，正常恒为竖屏）；只缓存最近一次主线程读到的值供后台线程使用。
-static volatile NSInteger sSLHostedSystemOrientationCache = UIInterfaceOrientationPortrait;
-static UIInterfaceOrientation SLHostedSystemInterfaceOrientation(void) {
-    if (![NSThread isMainThread]) return (UIInterfaceOrientation)sSLHostedSystemOrientationCache;
-    UIInterfaceOrientation o = UIInterfaceOrientationPortrait;
-    @try {
-        UIApplication *app = [UIApplication sharedApplication];
-        UIWindow *key = nil;
-        for (UIWindow *w in [app windows]) {
-            if (w.isKeyWindow) { key = w; break; }
-        }
-        UIWindowScene *ws = key.windowScene;
-        if (ws && [ws respondsToSelector:@selector(interfaceOrientation)]) {
-            UIInterfaceOrientation wo = (UIInterfaceOrientation)ws.interfaceOrientation;
-            if (SLContractOrientationValid(wo)) o = wo;
-        }
-    } @catch (NSException *e) {}
-    sSLHostedSystemOrientationCache = (NSInteger)o;
-    return o;
-}
-
-static BOOL SLHostedOrientationCategoriesMatch(UIInterfaceOrientation a, UIInterfaceOrientation b) {
-    if (!SLContractOrientationValid(a) || !SLContractOrientationValid(b)) return YES;
-    return UIInterfaceOrientationIsPortrait(a) == UIInterfaceOrientationIsPortrait(b);
-}
-
-/// v0.1.106 起的跨方向映射（PullOver-X POApplyCrossOrientationMapToSettings）：
-/// 系统竖屏、托管 scene 横屏时必须带 interfaceOrientationMode=1 + BSCanonicalOrientationMapResolver，
-/// 否则几何坐标空间和 interfaceOrientation 契约打架，App 退出全屏时旋转状态机卡住（一直「加载中」）。
-static void SLApplyHostedOrientationMap(id settings, UIInterfaceOrientation hosted) {
-    SEL setModeSel = NSSelectorFromString(@"setInterfaceOrientationMode:");
-    SEL setResolverSel = NSSelectorFromString(@"setInterfaceOrientationMapResolver:");
-    if (![settings respondsToSelector:setModeSel] || ![settings respondsToSelector:setResolverSel]) return;
-
-    UIInterfaceOrientation system = SLHostedSystemInterfaceOrientation();
-    BOOL cross = SLContractOrientationValid(system) && SLContractOrientationValid(hosted) &&
-                 !SLHostedOrientationCategoriesMatch(system, hosted);
-    static int slMapLogCount = 0;
-    BOOL shouldLog = __atomic_load_n(&slMapLogCount, __ATOMIC_SEQ_CST) < 6;
-    if (!cross) {
-        ((void (*)(id, SEL, NSInteger))objc_msgSend)(settings, setModeSel, 0);
-        ((void (*)(id, SEL, id))objc_msgSend)(settings, setResolverSel, nil);
-        if (shouldLog && __atomic_add_fetch(&slMapLogCount, 1, __ATOMIC_SEQ_CST) < 6) {
-            SLLog(@"[keeper] 方向映射 同向 系统=%ld 托管=%ld ⇒ mode=0 resolver=nil", (long)system, (long)hosted);
-        }
-        return;
-    }
-    Class resolverClass = NSClassFromString(@"BSCanonicalOrientationMapResolver");
-    SEL initSel = NSSelectorFromString(@"initWithTargetOrientation:currentOrientation:");
-    if (!resolverClass || ![resolverClass instancesRespondToSelector:initSel]) {
-        if (shouldLog && __atomic_add_fetch(&slMapLogCount, 1, __ATOMIC_SEQ_CST) < 6) {
-            SLLog(@"[keeper] 方向映射 拿不到 BSCanonicalOrientationMapResolver（跨方向无法建立映射）");
-        }
-        return;
-    }
-    id resolver = ((id (*)(id, SEL, NSInteger, NSInteger))objc_msgSend)(
-        [resolverClass alloc], initSel, (NSInteger)system, (NSInteger)hosted);
-    if (!resolver) return;
-    ((void (*)(id, SEL, NSInteger))objc_msgSend)(settings, setModeSel, 1);
-    ((void (*)(id, SEL, id))objc_msgSend)(settings, setResolverSel, resolver);
-    if (shouldLog && __atomic_add_fetch(&slMapLogCount, 1, __ATOMIC_SEQ_CST) < 6) {
-        SLLog(@"[keeper] 方向映射 跨方向 系统=%ld 托管=%ld ⇒ mode=1 resolver=%@",
-              (long)system, (long)hosted, NSStringFromClass([resolver class]));
-    }
-}
-
-void SLApplyHostedSettingsContract(id settings, UIInterfaceOrientation orientation) {
-    if (!settings) return;
-    @try {
-        UIInterfaceOrientation want = SLContractOrientationValid(orientation) ? orientation : UIInterfaceOrientationPortrait;
-        CGSize canvas = SLHostedCanonicalCanvasSize();
-        SEL frameSel = NSSelectorFromString(@"setFrame:");
-        if ([settings respondsToSelector:frameSel]) {
-            ((void (*)(id, SEL, CGRect))objc_msgSend)(settings, frameSel,
-                                                      CGRectMake(0, 0, canvas.width, canvas.height));
-        }
-        SEL devEventsSel = NSSelectorFromString(@"setDeviceOrientationEventsEnabled:");
-        if ([settings respondsToSelector:devEventsSel]) {
-            ((void (*)(id, SEL, BOOL))objc_msgSend)(settings, devEventsSel, YES);
-        }
-        SEL ioSel = NSSelectorFromString(@"setInterfaceOrientation:");
-        if ([settings respondsToSelector:ioSel]) {
-            ((void (*)(id, SEL, NSInteger))objc_msgSend)(settings, ioSel, (NSInteger)want);
-        }
-        SEL devSel = NSSelectorFromString(@"setDeviceOrientation:");
-        if ([settings respondsToSelector:devSel]) {
-            ((void (*)(id, SEL, NSInteger))objc_msgSend)(settings, devSel, SLHostedDeviceOrientationForInterface(want));
-        }
-        if ([NSThread isMainThread]) {
-            SEL dcSel = NSSelectorFromString(@"displayConfiguration");
-            SEL setDcSel = NSSelectorFromString(@"setDisplayConfiguration:");
-            if ([UIScreen.mainScreen respondsToSelector:dcSel] && [settings respondsToSelector:setDcSel]) {
-                id dc = ((id (*)(id, SEL))objc_msgSend)(UIScreen.mainScreen, dcSel);
-                if (dc) ((void (*)(id, SEL, id))objc_msgSend)(settings, setDcSel, dc);
-            }
-        }
-        SLApplyHostedOrientationMap(settings, want);
-        SLPatchProtectedSceneSettings(settings);
-        static int slApplyLogCount = 0;
-        if (__atomic_load_n(&slApplyLogCount, __ATOMIC_SEQ_CST) < 8) {
-            int n = __atomic_add_fetch(&slApplyLogCount, 1, __ATOMIC_SEQ_CST);
-            if (n <= 8) {
-                SLLog(@"[keeper] 方向契约 强制 settings 方向=%ld frame=%.0fx%.0f 第%d次",
-                      (long)want, canvas.width, canvas.height, n);
-            }
-        }
-    } @catch (NSException *e) {}
-}
-
-void SLPatchHostedSceneSettings(id scene, id settings) {
-    if (!settings) return;
-    UIInterfaceOrientation want = UIInterfaceOrientationPortrait;
-    if (scene && SLProtectedSceneOrientationFor(scene, &want)) {
-        SLApplyHostedSettingsContract(settings, want);
-        return;
-    }
-    SLPatchProtectedSceneSettings(settings);
-}
-
-id SLPatchHostedSceneSettingsCopy(id scene, id settings) {
-    if (!scene || !settings || SLHostedForceBypassed()) return settings;
-    // v0.1.109：冷启动/打开浮窗阶段（尚未 Live）完全不碰 scene settings，
-    // 避免强制 rewrite 干扰 SpringBoard 建 scene / 激活（v0.1.108 打开浮窗秒关的根因）。
-    if (!SLProtectedSceneIsLive(scene)) return settings;
-    UIInterfaceOrientation want = UIInterfaceOrientationPortrait;
-    if (!SLProtectedSceneOrientationFor(scene, &want)) return settings;
-    id mutable = settings;
-    if ([settings respondsToSelector:@selector(mutableCopy)]) {
-        id copy = [settings mutableCopy];
-        if (copy) mutable = copy;
-    }
-    SLApplyHostedSettingsContract(mutable, want);
-    return mutable;
 }
 
 void SLLogProtectedHit(unsigned long long reasons) {
