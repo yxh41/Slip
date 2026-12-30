@@ -56,8 +56,14 @@
 - (void)hostedSceneClientSettingsDidUpdate:(id)scene;
 @end
 
+#ifdef __cplusplus
+extern "C" {
+#endif
 /// v0.1.108：FBScene 客户端设置更新钩子入口（任意线程调用，内部切主线程）。
 void SLHostedSceneClientSettingsDidUpdate(id scene);
+#ifdef __cplusplus
+}
+#endif
 
 /// v0.1.14：把 App 交还全屏（上滑收起小窗后调用）。
 void SLBringBundleToForeground(NSString *bundleId);
