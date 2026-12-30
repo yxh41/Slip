@@ -13,6 +13,15 @@
 #import <dlfcn.h>
 #import <mach/mach_time.h>
 
+/// v0.1.118：横竖切换动画起始态（在托管画布瞬切之前从 presentationLayer 抓取）
+typedef struct {
+    CGPoint center;
+    CGRect bounds;
+    CATransform3D transform;
+    CGFloat cardRadius;
+    CGFloat clipRadius;
+} SLLandscapeFromState;
+
 typedef NS_ENUM(NSInteger, SLWindowState) {
     SLWindowStateFloat = 0,
     SLWindowStateDockedRight,
@@ -4467,23 +4476,29 @@ static NSTimer *sSLDedupeTimer = nil;
     _autoDockPending = NO;
     _autoDockSeq++;
     _videoLandscape = enable;
+    // v0.1.118：必须在 setHostedLandscape 同步改 _card.bounds / container.bounds 之前抓呈现态，
+    // 否则旧 transform 配新 bounds 会让卡片先瞬间放大/缩小再弹回（不丝滑的根因）。
+    SLLandscapeFromState from;
+    CALayer *cardLayer = _card.layer;
+    CALayer *cardPL = cardLayer.presentationLayer ?: cardLayer;
+    from.center = cardPL.position;
+    from.bounds = cardPL.bounds;
+    from.transform = cardPL.transform;
+    from.cardRadius = cardPL.cornerRadius;
+    CALayer *clipLayer = _card.sceneContainer.layer;
+    CALayer *clipPL = clipLayer.presentationLayer ?: clipLayer;
+    from.clipRadius = clipPL.cornerRadius;
     [_session setHostedLandscape:enable orientation:orientation];
-    [self sl_animateVideoLandscape:enable seq:seq];
+    [self sl_animateVideoLandscape:enable seq:seq from:from];
 }
 
 /// 与 v0.1.101 键盘全屏同款弹簧过渡，同步驱动 position / transform / 圆角 / 阴影 / 裁切圆角。
-- (void)sl_animateVideoLandscape:(BOOL)expand seq:(NSUInteger)seq {
+/// v0.1.118：对齐 FloatSplit AnimateLayerLayoutChange —— 0.35s easeInEaseOut 连续插值
+/// position / bounds / transform / 圆角 / 阴影 / 裁切圆角，并给内容加短淡入掩盖方向瞬时翻转。
+- (void)sl_animateVideoLandscape:(BOOL)expand seq:(NSUInteger)seq from:(SLLandscapeFromState)from {
     CALayer *cardLayer = _card.layer;
-    CALayer *cardPL = cardLayer.presentationLayer ?: cardLayer;
-    CGPoint fromCenter = cardPL.position;
-    CATransform3D fromTransform = cardPL.transform;
-    CGFloat fromCardRadius = cardPL.cornerRadius;
-    CGRect cardBounds = cardLayer.bounds;
-    CGPathRef fromShadow = SLCreateRoundedRectPath(cardBounds, fromCardRadius);
     UIView *clip = _card.sceneContainer;
     CALayer *clipLayer = clip.layer;
-    CALayer *clipPL = clipLayer.presentationLayer ?: clipLayer;
-    CGFloat fromClipRadius = clipPL.cornerRadius;
     [cardLayer removeAllAnimations];
     [clipLayer removeAllAnimations];
 
@@ -4498,62 +4513,59 @@ static NSTimer *sSLDedupeTimer = nil;
     }
     CGFloat targetRadius = SLCardCornerRadius();
     CGPoint targetCenter = CGPointMake(CGRectGetMidX(target), CGRectGetMidY(target));
-    CGFloat scale = cardBounds.size.width > 0.0 ? target.size.width / cardBounds.size.width : 1.0;
+    CGRect targetBounds = cardLayer.bounds;     // didPublishSceneStack 已同步到目标画布
+    CGFloat scale = targetBounds.size.width > 0.0 ? target.size.width / targetBounds.size.width : 1.0;
     CATransform3D targetTransform = CATransform3DMakeScale(scale, scale, 1.0);
+    CGPathRef fromShadow = SLCreateRoundedRectPath(from.bounds, from.cardRadius);
+    CGPathRef toShadow = SLCreateRoundedRectPath(targetBounds, targetRadius);
+    CGFloat targetClipRadius = clipLayer.cornerRadius;
 
     [self syncChromeFrame];
-    SLLog(@"[window] 视频横屏 %@ ⇒ %.0fx%.0f 方向=%ld（弹簧过渡 刚度200 阻尼26） 槽=%ld",
+    SLLog(@"[window] 视频横屏 %@ ⇒ %.0fx%.0f 方向=%ld（0.35s 缓动 连续几何） 槽=%ld",
           expand ? @"展开" : @"收起", target.size.width, target.size.height,
           (long)_videoLandscapeOrientation, (long)_slot);
 
     _card.center = targetCenter;
     _card.transform = CGAffineTransformMakeScale(scale, scale);
     cardLayer.cornerRadius = targetRadius;
-    CGPathRef toShadow = SLCreateRoundedRectPath(cardBounds, targetRadius);
-    CGFloat targetClipRadius = clipLayer.cornerRadius;
 
-    CGFloat mass = 1.0, stiffness = 200.0, damping = 26.0;
-    NSTimeInterval settle = 0.0;
-    CASpringAnimation *posA = [CASpringAnimation animationWithKeyPath:@"position"];
-    posA.mass = mass; posA.stiffness = stiffness; posA.damping = damping; posA.initialVelocity = 0.0;
-    posA.fromValue = [NSValue valueWithCGPoint:fromCenter];
-    posA.toValue = [NSValue valueWithCGPoint:targetCenter];
-    posA.duration = posA.settlingDuration;
-    settle = posA.duration;
-    [cardLayer addAnimation:posA forKey:@"slVideoLandscapePosition"];
-
-    CASpringAnimation *tfA = [CASpringAnimation animationWithKeyPath:@"transform"];
-    tfA.mass = mass; tfA.stiffness = stiffness; tfA.damping = damping; tfA.initialVelocity = 0.0;
-    tfA.fromValue = [NSValue valueWithCATransform3D:fromTransform];
-    tfA.toValue = [NSValue valueWithCATransform3D:targetTransform];
-    tfA.duration = tfA.settlingDuration;
-    [cardLayer addAnimation:tfA forKey:@"slVideoLandscapeTransform"];
-
-    CASpringAnimation *radA = [CASpringAnimation animationWithKeyPath:@"cornerRadius"];
-    radA.mass = mass; radA.stiffness = stiffness; radA.damping = damping; radA.initialVelocity = 0.0;
-    radA.fromValue = @(fromCardRadius);
-    radA.toValue = @(targetRadius);
-    radA.duration = radA.settlingDuration;
-    [cardLayer addAnimation:radA forKey:@"slVideoLandscapeCorner"];
-
-    CASpringAnimation *shA = [CASpringAnimation animationWithKeyPath:@"shadowPath"];
-    shA.mass = mass; shA.stiffness = stiffness; shA.damping = damping; shA.initialVelocity = 0.0;
-    shA.fromValue = (__bridge id)fromShadow;
-    shA.toValue = (__bridge id)toShadow;
-    shA.duration = shA.settlingDuration;
-    [cardLayer addAnimation:shA forKey:@"slVideoLandscapeShadow"];
+    NSTimeInterval dur = 0.35;
+    CAMediaTimingFunction *ease = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    CABasicAnimation * (^makeAnim)(NSString *, id, id) = ^(NSString *key, id a, id b) {
+        CABasicAnimation *an = [CABasicAnimation animationWithKeyPath:key];
+        an.fromValue = a;
+        an.toValue = b;
+        an.duration = dur;
+        an.timingFunction = ease;
+        return an;
+    };
+    [cardLayer addAnimation:makeAnim(@"position",
+                                     [NSValue valueWithCGPoint:from.center],
+                                     [NSValue valueWithCGPoint:targetCenter])
+                     forKey:@"slVideoLandscapePosition"];
+    [cardLayer addAnimation:makeAnim(@"bounds",
+                                     [NSValue valueWithCGRect:from.bounds],
+                                     [NSValue valueWithCGRect:targetBounds])
+                     forKey:@"slVideoLandscapeBounds"];
+    [cardLayer addAnimation:makeAnim(@"transform",
+                                     [NSValue valueWithCATransform3D:from.transform],
+                                     [NSValue valueWithCATransform3D:targetTransform])
+                     forKey:@"slVideoLandscapeTransform"];
+    [cardLayer addAnimation:makeAnim(@"cornerRadius", @(from.cardRadius), @(targetRadius))
+                     forKey:@"slVideoLandscapeCorner"];
+    [cardLayer addAnimation:makeAnim(@"shadowPath", (__bridge id)fromShadow, (__bridge id)toShadow)
+                     forKey:@"slVideoLandscapeShadow"];
     CGPathRelease(fromShadow);
     CGPathRelease(toShadow);
-
-    CASpringAnimation *clipA = [CASpringAnimation animationWithKeyPath:@"cornerRadius"];
-    clipA.mass = mass; clipA.stiffness = stiffness; clipA.damping = damping; clipA.initialVelocity = 0.0;
-    clipA.fromValue = @(fromClipRadius);
-    clipA.toValue = @(targetClipRadius);
-    clipA.duration = clipA.settlingDuration;
-    [clipLayer addAnimation:clipA forKey:@"slVideoLandscapeClipCorner"];
+    [clipLayer addAnimation:makeAnim(@"cornerRadius", @(from.clipRadius), @(targetClipRadius))
+                     forKey:@"slVideoLandscapeClipCorner"];
+    // 内容切横/竖那一帧会瞬时换方向，短淡入让视觉过渡更顺
+    CABasicAnimation *fade = makeAnim(@"opacity", @(0.70), @(1.0));
+    fade.duration = 0.20;
+    [clipLayer addAnimation:fade forKey:@"slVideoLandscapeContentFade"];
 
     __weak SLWindow *weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MAX(0.05, settle + 0.02) * NSEC_PER_SEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(dur + 0.02) * NSEC_PER_SEC),
                    dispatch_get_main_queue(), ^{
         SLWindow *ss = weakSelf;
         if (!ss || seq != ss->_videoLandscapeSeq || !ss->_open || ss->_closing) return;
@@ -4748,6 +4760,7 @@ static NSTimer *sSLDedupeTimer = nil;
     NSString *bid = fan.selectedBundleId;
     if (isMore) SLLog(@"[radial] 松手 ⇒ 更多（应用选择器）");
     else SLLog(@"[radial] 松手 ⇒ 打开小窗 %@", bid);
+    SLSlConfirmFeedback();   // v0.1.118：松手确认选中 App 时震动
     [fan retract];
     [self commitBundleId:bid isMore:isMore];
 }

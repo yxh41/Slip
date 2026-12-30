@@ -300,6 +300,16 @@ static UIView *SLBuildSceneStack(FBScene *scene, CGSize canvasSize, UIView **key
                             v.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
                             [sceneStack addSubview:v];
                             mainCount++;
+                            // v0.1.118：抖音 main=2、B站 main=1，记前几条 layer 明细用于定位 B/C 残留
+                            static NSUInteger sLayerDiagCount = 0;
+                            if (sLayerDiagCount < 12) {
+                                sLayerDiagCount++;
+                                NSValue *lv = nil;
+                                @try { lv = [layer valueForKey:@"frame"]; } @catch (NSException *e2) {}
+                                SLLog(@"[host] 主画面 layer 明细 #%lu cls=%@ frame=%@",
+                                      (unsigned long)mainCount, NSStringFromClass([layer class]),
+                                      lv ? NSStringFromCGRect([lv CGRectValue]) : @"未读到");
+                            }
                         }
                     }
                 }
@@ -991,6 +1001,13 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
         unsigned long long curR = hasR ? ((unsigned long long (*)(id, SEL))objc_msgSend)(settings, gR) : 0;
         BOOL need = (hasI && curI != wantIface) || (hasD && curD != wantDev) ||
                     (hasF && !curF) || (hasB && curB) || (hasR && curR != 0);
+        static NSUInteger sCheckLogCount = 0;
+        if (sCheckLogCount < 12) {
+            sCheckLogCount++;
+            SLLog(@"[host] 定向检查 iface=%ld dev=%ld fg=%d bg=%d reasons=%llu 目标=%ld 漂移=%d gen=%lu",
+                  (long)curI, (long)curD, (int)curF, (int)curB, curR, (long)wantIface,
+                  (int)need, (unsigned long)_generation);
+        }
         if (!need) return;
 
         id mutable = [settings mutableCopy];
@@ -1220,6 +1237,20 @@ void SLHostedSceneClientSettingsDidUpdate(id scene) {
 /// 绝不在 FBS 回调线程内联改 settings / 抛异常：原样 %orig 后再异步回主队列做窄范围校正。
 void SLHostedSceneSettingsDidUpdate(id scene) {
     if (!scene || sSLReconcileBypass) return;
+    static NSUInteger sHookLogCount = 0;
+    if (sHookLogCount < 8) {
+        sHookLogCount++;
+        @try {
+            SEL sSel = NSSelectorFromString(@"settings");
+            id st = [scene respondsToSelector:sSel] ? ((id (*)(id, SEL))objc_msgSend)(scene, sSel) : nil;
+            SEL gI = NSSelectorFromString(@"interfaceOrientation");
+            long iface = (st && [st respondsToSelector:gI])
+                ? ((long (*)(id, SEL))objc_msgSend)(st, gI) : -1;
+            SLLog(@"[host] updateSettings 钩子进入 iface=%ld scene=%@", iface, scene);
+        } @catch (NSException *e) {
+            SLLog(@"[host] updateSettings 钩子诊断异常: %@", e.reason);
+        }
+    }
     id sc = scene;
     dispatch_async(dispatch_get_main_queue(), ^{
         [[SLSceneHost shared] settingsDidUpdateForScene:sc];

@@ -5,7 +5,7 @@
 extern "C" {
 #endif
 
-#define SL_VERSION "0.1.117"
+#define SL_VERSION "0.1.118"
 
 /// 外部唤起通知名（可在越狱终端 `notifyutil -p com.yxh41.slip.open` 触发）
 #define SL_OPEN_NOTIFICATION "com.yxh41.slip.open"
@@ -15,8 +15,11 @@ extern "C" {
 /// 诊断日志（同时落盘 + NSLog，便于真机抓）
 void SLLog(NSString *fmt, ...);
 
-/// v0.1.117：底角手势达标接管时的触发震动（桌面 / 全屏 App 系统手势两条通道共用）
+/// v0.1.118：底角手势触觉反馈（对齐 GraceSplit gsHaptic / PullOver-X selectionFeedback）
+/// 常驻 generator：触发用 Medium impact、滑选用 UISelectionFeedbackGenerator、松手确认用 Heavy impact。
 void SLSlCornerFeedback(void);
+void SLSlSelectionFeedback(void);
+void SLSlConfirmFeedback(void);
 
 /// 本次要托管的目标 App。读 ~/Library/Preferences/com.yxh41.slip.target 纯文本，
 /// 未配置时默认 Safari。写目标时只写这一行 bundleID，不带引号与换行也行。

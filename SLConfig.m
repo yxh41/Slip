@@ -1,5 +1,4 @@
 #import "SLConfig.h"
-#import <AudioToolbox/AudioToolbox.h>
 #import <math.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
@@ -892,24 +891,64 @@ BOOL SLInteractionBlocked(void) {
     return NO;
 }
 
-/// v0.1.117：底角手势达标接管的触发震动。
-/// 优先系统短震（kSystemSoundID_Vibrate = 4095，SpringBoard 下稳定），
-/// 异常时退回 UIImpactFeedbackGenerator；只记前 8 次便于日志确认。
+/// v0.1.118：常驻触觉反馈器（参照 GraceSplit 05 gsHaptic / PullOver-X POQuickSwitchSelectionFeedback）
+static UIImpactFeedbackGenerator *sSLCornerImpact = nil;
+static UIImpactFeedbackGenerator *sSLConfirmImpact = nil;
+static UISelectionFeedbackGenerator *sSLSelectionFeedback = nil;
+
+static void SLSlEnsureFeedbackGenerators(void) {
+    if (!sSLCornerImpact) {
+        sSLCornerImpact = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+    }
+    if (!sSLConfirmImpact) {
+        sSLConfirmImpact = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleHeavy];
+    }
+    if (!sSLSelectionFeedback) {
+        sSLSelectionFeedback = [[UISelectionFeedbackGenerator alloc] init];
+    }
+}
+
+/// 底角手势达标接管时震动（桌面 / 全屏 App 系统手势两条通道共用）
 void SLSlCornerFeedback(void) {
     static NSUInteger sCount = 0;
     @try {
-        AudioServicesPlaySystemSound(kSystemSoundID_Vibrate);
-    } @catch (NSException *e) {
-        @try {
-            UIImpactFeedbackGenerator *fb =
-                [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
-            [fb prepare];
-            [fb impactOccurred];
-        } @catch (NSException *e2) {
+        SLSlEnsureFeedbackGenerators();
+        [sSLCornerImpact impactOccurred];
+        [sSLCornerImpact prepare];
+        if (sCount < 8) {
+            sCount++;
+            SLLog(@"[arc] 触发震动（底角手势接管）");
         }
+    } @catch (NSException *e) {
     }
-    if (sCount < 8) {
-        sCount++;
-        SLLog(@"[arc] 触发震动（底角手势达标）");
+}
+
+/// 扇形菜单手指滑选到某个 App 槽位时震动
+void SLSlSelectionFeedback(void) {
+    static NSUInteger sCount = 0;
+    @try {
+        SLSlEnsureFeedbackGenerators();
+        [sSLSelectionFeedback selectionChanged];
+        [sSLSelectionFeedback prepare];
+        if (sCount < 12) {
+            sCount++;
+            SLLog(@"[arc] 滑选震动");
+        }
+    } @catch (NSException *e) {
+    }
+}
+
+/// 松手确认选中 App / 更多时震动
+void SLSlConfirmFeedback(void) {
+    static NSUInteger sCount = 0;
+    @try {
+        SLSlEnsureFeedbackGenerators();
+        [sSLConfirmImpact impactOccurred];
+        [sSLConfirmImpact prepare];
+        if (sCount < 8) {
+            sCount++;
+            SLLog(@"[arc] 确认震动");
+        }
+    } @catch (NSException *e) {
     }
 }
