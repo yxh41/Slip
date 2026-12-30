@@ -4,6 +4,8 @@
 #import <objc/message.h>
 
 static NSString * const SLRequester = @"com.yxh41.slip";
+// v0.1.117：定向校正自身触发的 updateSettings 不再递归进通知（FBS 回调线程读，原子_bool）
+static volatile BOOL sSLReconcileBypass = NO;
 
 typedef NS_ENUM(NSInteger, SLHostState) {
     SLHostStateIdle = 0,
@@ -463,6 +465,9 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     UIInterfaceOrientation _lastClientOrientation;
     NSUInteger _orientationPollSeq;
     NSUInteger _canvasSwitchSeq;
+    // v0.1.117：横屏态 settings 定向校正节流与日志限次
+    CFAbsoluteTime _lastReconcileTime;
+    NSUInteger _reconcileLogCount;
 }
 
 - (instancetype)init {
@@ -496,6 +501,8 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     _lastClientOrientation = UIInterfaceOrientationUnknown;
     _orientationPollSeq = 0;
     _canvasSwitchSeq = 0;
+    _lastReconcileTime = 0;
+    _reconcileLogCount = 0;
     [self invalidatePresenter];
     SLLog(@"[host] open bundle=%@ gen=%lu", bundleId, (unsigned long)gen);
 
@@ -947,6 +954,81 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
     [self observeHostedOrientationForGeneration:_generation];
 }
 
+/// v0.1.117：FBScene updateSettings 后的窄范围定向校正（只在主队列、只对 Live 横屏态托管 scene）。
+/// 只钉住 interfaceOrientation / deviceOrientation / foreground / backgrounded / deactivationReasons，
+/// 不改 frame、不碰 orientation map resolver、不重建宿主栈，且全程 @try 隔离，避免 NSException
+/// 穿过 FBS 的 C++ 边界（v0.1.113 崩溃根因）。
+- (void)reconcileHostedSettingsForScene:(id)scene {
+    if (!scene || scene != _scene) return;
+    if (_state != SLHostStateLive || !_hostedLandscape || !SLOrientationIsConcrete(_hostedOrientation)) return;
+    // 安全闸：单会话最多 24 次，防止与系统设置持续互相覆盖（v0.1.108~113 的风险点）
+    if (_reconcileLogCount >= 24) return;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (now - _lastReconcileTime < 0.20) return;
+
+    @try {
+        SEL settingsSel = NSSelectorFromString(@"settings");
+        if (![scene respondsToSelector:settingsSel]) return;
+        id settings = ((id (*)(id, SEL))objc_msgSend)(scene, settingsSel);
+        if (!settings) return;
+
+        NSInteger wantIface = (NSInteger)_hostedOrientation;
+        NSInteger wantDev = SLDeviceOrientationForInterfaceOrientation(_hostedOrientation);
+        SEL gI = NSSelectorFromString(@"interfaceOrientation");
+        SEL gD = NSSelectorFromString(@"deviceOrientation");
+        SEL gF = NSSelectorFromString(@"foreground");
+        SEL gB = NSSelectorFromString(@"backgrounded");
+        SEL gR = NSSelectorFromString(@"deactivationReasons");
+        BOOL hasI = [settings respondsToSelector:gI];
+        BOOL hasD = [settings respondsToSelector:gD];
+        BOOL hasF = [settings respondsToSelector:gF];
+        BOOL hasB = [settings respondsToSelector:gB];
+        BOOL hasR = [settings respondsToSelector:gR];
+        NSInteger curI = hasI ? ((NSInteger (*)(id, SEL))objc_msgSend)(settings, gI) : wantIface;
+        NSInteger curD = hasD ? ((NSInteger (*)(id, SEL))objc_msgSend)(settings, gD) : wantDev;
+        BOOL curF = hasF ? ((BOOL (*)(id, SEL))objc_msgSend)(settings, gF) : YES;
+        BOOL curB = hasB ? ((BOOL (*)(id, SEL))objc_msgSend)(settings, gB) : NO;
+        unsigned long long curR = hasR ? ((unsigned long long (*)(id, SEL))objc_msgSend)(settings, gR) : 0;
+        BOOL need = (hasI && curI != wantIface) || (hasD && curD != wantDev) ||
+                    (hasF && !curF) || (hasB && curB) || (hasR && curR != 0);
+        if (!need) return;
+
+        id mutable = [settings mutableCopy];
+        if (!mutable) return;
+        SEL sI = NSSelectorFromString(@"setInterfaceOrientation:");
+        SEL sD = NSSelectorFromString(@"setDeviceOrientation:");
+        SEL sF = NSSelectorFromString(@"setForeground:");
+        SEL sB = NSSelectorFromString(@"setBackgrounded:");
+        SEL sR = NSSelectorFromString(@"setDeactivationReasons:");
+        if (hasI && [mutable respondsToSelector:sI]) ((void (*)(id, SEL, NSInteger))objc_msgSend)(mutable, sI, wantIface);
+        if (hasD && [mutable respondsToSelector:sD]) ((void (*)(id, SEL, NSInteger))objc_msgSend)(mutable, sD, wantDev);
+        if (hasF && [mutable respondsToSelector:sF]) ((void (*)(id, SEL, BOOL))objc_msgSend)(mutable, sF, YES);
+        if (hasB && [mutable respondsToSelector:sB]) ((void (*)(id, SEL, BOOL))objc_msgSend)(mutable, sB, NO);
+        if (hasR && [mutable respondsToSelector:sR]) ((void (*)(id, SEL, unsigned long long))objc_msgSend)(mutable, sR, 0);
+
+        _lastReconcileTime = now;
+        sSLReconcileBypass = YES;
+        @try {
+            if ([scene respondsToSelector:@selector(updateSettings:withTransitionContext:completion:)]) {
+                [scene updateSettings:mutable withTransitionContext:nil completion:nil];
+            } else if ([scene respondsToSelector:@selector(updateSettings:withTransitionContext:)]) {
+                [scene updateSettings:mutable withTransitionContext:nil];
+            }
+        } @finally {
+            sSLReconcileBypass = NO;
+        }
+        if (_reconcileLogCount < 24) {
+            _reconcileLogCount++;
+            SLLog(@"[host] 定向校正 interface=%ld→%ld device=%ld→%ld fg=%d→%d bg=%d→%d reasons=%llu→%llu gen=%lu",
+                  (long)curI, (long)wantIface, (long)curD, (long)wantDev,
+                  (int)curF, 1, (int)curB, 0, curR, 0ULL, (unsigned long)_generation);
+        }
+    } @catch (NSException *e) {
+        sSLReconcileBypass = NO;
+        SLLog(@"[host] 定向校正异常: %@", e.reason);
+    }
+}
+
 - (void)pollHostedOrientationForGeneration:(NSUInteger)gen {
     if (gen != _generation || _orientationPollSeq != gen ||
         _state == SLHostStateIdle || _state == SLHostStateReleasing || !_scene) return;
@@ -1114,6 +1196,14 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
     }
 }
 
+/// v0.1.117：FBScene updateSettings 后分发（仅 Live 横屏态做窄范围定向校正）
+- (void)settingsDidUpdateForScene:(id)scene {
+    if (!scene) return;
+    for (SLSceneSession *s in [_sessions copy]) {
+        [s reconcileHostedSettingsForScene:scene];
+    }
+}
+
 @end
 
 /// v0.1.116：由 %hook FBScene client:didUpdateClientSettings: 调用（纯读，不改 settings）。
@@ -1123,6 +1213,16 @@ void SLHostedSceneClientSettingsDidUpdate(id scene) {
     id sc = scene;
     dispatch_async(dispatch_get_main_queue(), ^{
         [[SLSceneHost shared] clientSettingsDidUpdateForScene:sc];
+    });
+}
+
+/// v0.1.117：由 %hook FBScene updateSettings:withTransitionContext:(completion:) 调用。
+/// 绝不在 FBS 回调线程内联改 settings / 抛异常：原样 %orig 后再异步回主队列做窄范围校正。
+void SLHostedSceneSettingsDidUpdate(id scene) {
+    if (!scene || sSLReconcileBypass) return;
+    id sc = scene;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[SLSceneHost shared] settingsDidUpdateForScene:sc];
     });
 }
 

@@ -55,10 +55,12 @@
 @end
 
 /// v0.1.116：FBScene client:didUpdateClientSettings: 即时方向检测入口（纯读，不改 settings）。
+/// v0.1.117：FBScene updateSettings 后通知（仅 Live 横屏态做窄范围定向校正，不内联改 FBS settings）。
 #ifdef __cplusplus
 extern "C" {
 #endif
 void SLHostedSceneClientSettingsDidUpdate(id scene);
+void SLHostedSceneSettingsDidUpdate(id scene);
 #ifdef __cplusplus
 }
 #endif

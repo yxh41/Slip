@@ -4758,6 +4758,7 @@ static NSTimer *sSLDedupeTimer = nil;
         case UIGestureRecognizerStateBegan: {
             _fanActive = YES;
             [[SLFanMenu shared] showLeftCorner:g.leftCorner atPoint:p];
+            SLSlCornerFeedback();   // v0.1.117：底角手势达标触发震动
             SLLog(@"[radial] 角手势开始 角=%@ 起点=(%.0f,%.0f)",
                   g.leftCorner ? @"左下" : @"右下", g.downPoint.x, g.downPoint.y);
             break;

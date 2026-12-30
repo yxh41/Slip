@@ -58,11 +58,20 @@ static SLTriggerView *SLEnsureTriggerOnView(UIView *hostView) {
 %end
 
 // v0.1.116：对齐 FloatSplit —— 托管 App clientSettings 一变就即时检测方向（纯读，不写任何 settings）。
-// 只做方向观察、不拦截/改写 updateSettings，保持 v0.1.114 不崩基线。
+// v0.1.117：updateSettings 两入口原样 %orig 后再通知主队列，仅对 Live 横屏态托管 scene 做窄范围定向校正
+// （不内联改写 FBS settings、不碰 resolver、不重建宿主栈，全程 @try 隔离）。
 %hook FBScene
 - (void)client:(id)client didUpdateClientSettings:(id)settings withDiff:(id)diff transitionContext:(id)context {
     %orig;
     SLHostedSceneClientSettingsDidUpdate(self);
+}
+- (void)updateSettings:(id)settings withTransitionContext:(id)context {
+    %orig;
+    SLHostedSceneSettingsDidUpdate(self);
+}
+- (void)updateSettings:(id)settings withTransitionContext:(id)context completion:(id)completion {
+    %orig;
+    SLHostedSceneSettingsDidUpdate(self);
 }
 %end
 
@@ -339,6 +348,7 @@ static void SLSlEndDockTapSuppression(void);
                 // 接管后取消送往视图/前台 App 的触摸（判定期间保持 NO 不挡输入）
                 g.cancelsTouchesInView = YES;
                 [[SLFanMenu shared] showLeftCorner:sSlArcLeft atPoint:p];
+                SLSlCornerFeedback();   // v0.1.117：底角手势达标触发震动（系统通道）
                 if (sSlArcClaimLogCount < 16) {
                     sSlArcClaimLogCount++;
                     SLLog(@"[radial] 系统通道 角手势开始 角=%@ 起点=(%.0f,%.0f) inward=%.0f upward=%.0f",

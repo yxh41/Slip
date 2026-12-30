@@ -88,6 +88,12 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.117**：补齐参考项目真正起作用的「settings 持续权威」+ 底角手势触发震动
+  - **v0.1.116 真机日志结论**：24 次横竖切换、24 次收尾重发、`orientation=3 device=3` 与 FloatSplit 完全一致、零异常/零崩溃，拖动正常，但 B/C 只「好一些」。对照 FloatSplit / PullOver-X / GraceSplit 后发现决定性差异：三者都在 `FBScene updateSettings`（两入口）里持续把托管 `interfaceOrientation` / `foreground` 钉回去（FloatSplit `ForceHostedSettings`、PullOver-X `reconcileHostedInterfaceOrientationInSettings`、GraceSplit `gsSceneInterceptUpdate`），而 Slip 只在切换那一帧推一次 settings，后续被系统/抖音的 settings 更新覆盖 ⇒ App 侧旋转状态机看到不一致契约（B 歪 90°/半黑、C 退出全屏卡 00:00）。Flyme 只 hook `UIApplicationSceneDeactivationManager`（Slip 已有），且不做浮窗内全屏横屏视频。
+  - **窄范围定向校正**（不照抄 v0.1.113 的广义强制/resolver，避开 Aweme NSException→abort）：`%hook FBScene` 的 `updateSettings:withTransitionContext:` 与 `...completion:` 两个入口**原样 `%orig` 后**经 `SLHostedSceneSettingsDidUpdate` 异步回主队列；仅对当前 Live 托管 scene 且 `_hostedLandscape==YES` 生效；只在 `settings` 的 `interfaceOrientation` / `deviceOrientation` / `foreground` / `backgrounded` / `deactivationReasons` 漂移时定向写回这五项。**不改 frame、不碰 `BSCanonicalOrientationMapResolver`、不重建宿主栈、不内联改 FBS settings**；全程 `@try/@catch` 隔离、`sSLReconcileBypass` 防自激、0.20s 节流、单 gen 最多 24 次安全闸。日志 `[host] 定向校正 interface=…→… device=…→… fg=… reasons=… gen=…`。
+  - **底角手势触发震动**：新增 `SLSlCornerFeedback()`（AudioToolbox `kSystemSoundID_Vibrate`，异常退回 `UIImpactFeedbackGenerator`），在桌面本地 `SLRadialGestureRecognizer` 达标（`SLWindow handleArcGesture:` Began）与全屏 App 前台系统手势通道达标（`Tweak.xm handleDockGesture:` 认领）两条链路各接一次，日志 `[arc] 触发震动（底角手势达标）` 限前 8 次。Makefile 补 `AudioToolbox` framework。
+  - **验收**：抖音全屏宽条转正/铺满、退出全屏续播不黑屏；不崩溃；底角斜向拉出扇形菜单时震动；未达标松手/桌面普通点击不震动。
+
 - **v0.1.116**：按 FloatSplit 0.4.98 补齐「即时检测 + 0.35s 收尾 + 宿主视图标志」，回退 v0.1.115 的 device 误改
   - **v0.1.115 复盘**：iOS 枚举交叉编号（`UIInterfaceOrientationLandscapeRight=3`、`UIDeviceOrientationLandscapeLeft=3`），v0.1.102/114 的反向映射在横屏写出的 device 数值本来就是 3，与 FloatSplit 的 `setDeviceOrientation: orientation` 完全一致；v0.1.115 改成「同枚举名」反而写出 `device=4`（真机日志已证实），偏离参考实现，故回退。
   - **对照 FloatSplit 0.4.98 后确认三项真正差异**（settings 三元组已一致，不再是数值问题）：

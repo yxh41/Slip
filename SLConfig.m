@@ -1,4 +1,5 @@
 #import "SLConfig.h"
+#import <AudioToolbox/AudioToolbox.h>
 #import <math.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
@@ -889,4 +890,26 @@ BOOL SLInteractionBlocked(void) {
         if (vis) return YES;
     }
     return NO;
+}
+
+/// v0.1.117：底角手势达标接管的触发震动。
+/// 优先系统短震（kSystemSoundID_Vibrate = 4095，SpringBoard 下稳定），
+/// 异常时退回 UIImpactFeedbackGenerator；只记前 8 次便于日志确认。
+void SLSlCornerFeedback(void) {
+    static NSUInteger sCount = 0;
+    @try {
+        AudioServicesPlaySystemSound(kSystemSoundID_Vibrate);
+    } @catch (NSException *e) {
+        @try {
+            UIImpactFeedbackGenerator *fb =
+                [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+            [fb prepare];
+            [fb impactOccurred];
+        } @catch (NSException *e2) {
+        }
+    }
+    if (sCount < 8) {
+        sCount++;
+        SLLog(@"[arc] 触发震动（底角手势达标）");
+    }
 }

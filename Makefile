@@ -10,7 +10,7 @@ include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = Slip
 Slip_FILES = Tweak.xm SLConfig.m SLSceneHost.m SLWindow.m SLAppPicker.m SLAppSettings.m SLFanMenu.m SLRadial.m SLRadialGesture.m SLRadialSettings.m SLRadialPreview.m SLRadialCornerOverlay.m
-Slip_FRAMEWORKS = UIKit Foundation CoreFoundation QuartzCore
+Slip_FRAMEWORKS = UIKit Foundation CoreFoundation QuartzCore AudioToolbox
 Slip_CFLAGS = -fobjc-arc -Wno-unused-parameter -Wno-unused-variable -Wno-deprecated-declarations
 
 include $(THEOS_MAKE_PATH)/tweak.mk
