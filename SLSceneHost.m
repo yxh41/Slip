@@ -623,21 +623,21 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     [self protectedSceneDidDie];
 }
 
-/// v0.1.109：回到 v0.1.103 的基线处理（不再做 v0.1.107 的 scene 重生重试）——
-/// v0.1.108 实测打开浮窗仍会秒关，恢复基线后由 Live 上膛的强制钩子只作用于已发布画面的场景。
+/// v0.1.110：真机日志证实冷开抖音时场景会在 Live 后约 0.9s 被系统销毁（`受保护 scene 被销毁`），
+/// 直接判失败就是「打开浮窗秒关」。这里恢复 v0.1.107 的重试接管思路并修正两点：
+/// ① SLFindScene 不再把已失效的 default scene 当命中；② 重试期间按需重发启动（App 进程可能已死），窗口不关。
 - (void)protectedSceneDidDie {
     if (_state == SLHostStateIdle || _state == SLHostStateReleasing) return;
+    if (!_scene) return;
     NSUInteger gen = _generation;
     NSString *bundleId = [_activeBundleId copy];
     FBScene *deadScene = _scene;
     SLLog(@"[host] 受保护 scene 被销毁 gen=%lu bundle=%@", (unsigned long)gen, bundleId ?: @"nil");
     FBSceneHostManager *hm = _hostManager;
     [self invalidatePresenter];
-    _state = SLHostStateIdle;
     _scene = nil;
     _hostManager = nil;
     _fallbackHostView = nil;
-    _activeBundleId = nil;
     _lastMainSignature = nil;
     _lastKeyboardSignature = nil;
     _currentSceneStack = nil;
@@ -645,11 +645,71 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     _settingsApplied = NO;
     _hostingEnabled = NO;
     _layerWaitSeq = 0;
+    _orientationPollSeq = 0;
+    _lastClientOrientation = UIInterfaceOrientationUnknown;
+    _hostedSwitchAt = 0.0;
     [self stopObservingLayers];
     if (deadScene) SLClearProtectedScene(deadScene);
     if (hm && [hm respondsToSelector:@selector(disableHostingForRequester:)]) {
         @try { [hm disableHostingForRequester:SLRequester]; } @catch (NSException *e) {}
     }
+    if (bundleId.length > 1 && gen == _generation && _state != SLHostStateReleasing) {
+        _state = SLHostStatePreparing;
+        _probeSeq = 0;
+        SLLog(@"[host] scene 销毁 ⇒ 重试接管 %@（最多约 7s，不关窗） gen=%lu", bundleId, (unsigned long)gen);
+        [self recoverSceneForGeneration:gen bundleId:bundleId attempt:0];
+        return;
+    }
+    [self failAfterSceneDeathForGeneration:gen bundleId:bundleId];
+}
+
+/// 找回同一 App 的新 scene 接管；找不到就退避重试并按需重发启动，超时才判失败。
+- (void)recoverSceneForGeneration:(NSUInteger)gen bundleId:(NSString *)bundleId attempt:(NSUInteger)attempt {
+    if (gen != _generation || _state == SLHostStateReleasing || _state == SLHostStateIdle) return;
+    static const NSTimeInterval delays[] = { 0.15, 0.25, 0.35, 0.50, 0.70, 0.90, 1.10, 1.30, 1.50 };
+    NSUInteger count = sizeof(delays) / sizeof(delays[0]);
+    FBScene *scene = (attempt == 0) ? nil : SLFindScene(bundleId);   // attempt 0 先等一退避，别抓到正在销毁的那条
+    BOOL alive = scene != nil;
+    if (alive && [scene respondsToSelector:@selector(isValid)]) alive = [scene isValid];
+    if (alive) {
+        _state = SLHostStatePreparing;
+        _scene = nil;
+        _settingsApplied = NO;
+        _hostingEnabled = NO;
+        _layerWaitSeq = 0;
+        _probeSeq = 0;
+        _lastMainSignature = nil;
+        _lastKeyboardSignature = nil;
+        _currentSceneStack = nil;
+        _currentKeyboardStack = nil;
+        _orientationPollSeq = 0;
+        _lastClientOrientation = UIInterfaceOrientationUnknown;
+        _hostedSwitchAt = 0.0;
+        [self invalidatePresenter];
+        SLLog(@"[host] scene 重生 接管 %@ attempt=%lu gen=%lu", [scene identifier], (unsigned long)attempt, (unsigned long)gen);
+        [self activateScene:scene generation:gen];
+        return;
+    }
+    if (attempt >= count) {
+        SLLog(@"[host] scene 重生失败（重试 %lu 次仍无可用 scene）⇒ 判失败 gen=%lu", (unsigned long)count, (unsigned long)gen);
+        [self failAfterSceneDeathForGeneration:gen bundleId:bundleId];
+        return;
+    }
+    // App 进程可能随 scene 一起退出：在若干次尝试节点重新拉起（失败也无妨，继续探测）
+    if (attempt == 2 || attempt == 5) {
+        SLLog(@"[host] scene 重生 重发启动 %@ attempt=%lu gen=%lu", bundleId, (unsigned long)attempt, (unsigned long)gen);
+        SLLaunchTarget(bundleId);
+    }
+    NSTimeInterval delay = delays[attempt];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [self recoverSceneForGeneration:gen bundleId:bundleId attempt:attempt + 1];
+    });
+}
+
+- (void)failAfterSceneDeathForGeneration:(NSUInteger)gen bundleId:(NSString *)bundleId {
+    _state = SLHostStateIdle;
+    _activeBundleId = nil;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (gen != _generation) return;
         id<SLSceneHostDelegate> d = self.delegate;
