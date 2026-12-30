@@ -3092,7 +3092,6 @@ static NSTimer *sSLDedupeTimer = nil;
         [_card.layer removeAnimationForKey:@"slVideoLandscapeCorner"];
         [_card.layer removeAnimationForKey:@"slVideoLandscapeShadow"];
         [_card.sceneContainer.layer removeAnimationForKey:@"slVideoLandscapeClipCorner"];
-        [_card.sceneContainer.layer removeAnimationForKey:@"slCanvasSwitchFade"];
         [UIView performWithoutAnimation:^{
             _card.bounds = (CGRect){ CGPointZero, SLCardFloatSize() };
             _card.sceneContainer.bounds = (CGRect){ CGPointZero, SLSceneCanvasSize() };
@@ -4589,12 +4588,13 @@ static NSTimer *sSLDedupeTimer = nil;
         fabs(stackSize.height - containerSize.height) > 0.5) {
         BOOL landscape = stackSize.width > stackSize.height;
         CGSize cardBounds = landscape ? SLVideoLandscapeCanvasSize() : SLCardFloatSize();
-        // v0.1.103：画布横竖重排做 0.18s 淡入淡出，配合卡片连续几何弹簧，避免画面瞬间硬切
-        CATransition *canvasFade = [CATransition animation];
-        canvasFade.type = kCATransitionFade;
-        canvasFade.duration = 0.18;
-        canvasFade.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-        [container.layer addAnimation:canvasFade forKey:@"slCanvasSwitchFade"];
+        // 🔴 v0.1.105：这里绝对不能加 CATransition（哪怕只是 kCATransitionFade）。
+        // v0.1.103 为了「画布重排不硬切」在 container.layer 上挂了 0.18s CATransition，
+        // 而 container 正是宿主视图（_UIContextLayerHostView / _UIScenePresentationView）的父层：
+        // 过渡动画要求 CA 把整棵子树合成到离屏缓冲再交叉淡化，远程 context 的宿主层被重绑，
+        // 抖音这类走 layer 通道、视频画面挂独立 context 的 App 会直接丢渲染面，
+        // 退出全屏回竖屏后播放器不再出帧、一直转圈「加载中」，必须滑下一条视频重建播放器才恢复
+        //（v0.1.102 没有这个动画，所以正常）。淡化只能做在不会合成的属性上（如 alpha），不许用 CATransition。
         [UIView performWithoutAnimation:^{
             container.bounds = (CGRect){ CGPointZero, stackSize };
             _card.bounds = (CGRect){ CGPointZero, cardBounds };
