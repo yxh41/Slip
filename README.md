@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.108）
+# 轻窗 Slip（PoC · v0.1.109）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -88,6 +88,13 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.109**：打开浮窗秒关修复 —— **基线退回 v0.1.103**，强制钩子改为「Live 后才上膛」
+  - **为什么退回 103**：v0.1.108 打开浮窗仍会秒关；以 v0.1.103 为基线（保留 v0.1.104 宿主视图原地复用 + 收尾方向校正、v0.1.105 撤 CATransition、v0.1.106 跨方向映射；**去掉 v0.1.107 的 scene 重生重试接管**）。
+  - **秒关根因（按 108 代码定位）**：v0.1.108 的 `FBScene updateSettings:` 强制钩子在会话还没 Live（冷启动/建 scene/激活阶段）就改写受保护 scene 的 settings，且降级管理器 `_setDeactivationReasons:onScene:withSettings:reason:` 里也写了 frame/interfaceOrientation 契约——在 SpringBoard 建 scene 的关键路径上改 settings，会干扰场景激活；scene 被销毁后 v0.1.107 的重试又因 `SLFindScene` 会直接返回已失效的 default scene 而拿不到新 scene，最终判失败关窗（体感就是打开浮窗秒关）。
+  - **修法 ①（Live 上膛）**：保护槽位新增 `live` 标记（默认 NO），`publishStack:` 首次 Live 时 `SLSetProtectedSceneLive(_scene, YES)`；`SLPatchHostedSceneSettingsCopy`（FBScene 强制钩子入口）在未 Live 时**原样返回 settings**，打开阶段完全不碰 scene settings。
+  - **修法 ②（钩子回退）**：`_setDeactivationReasons:` / `amendSceneSettings:forScene:` 钩子退回 v0.1.103 的 `SLPatchProtectedSceneSettings`（只做零降级 + 前台保护），不在降级关键路径碰 frame/方向。
+  - **修法 ③（SLFindScene）**：枚举 scene 时有效 scene 优先（失效 default scene 记 -100 分不再抢占），`probeForGeneration:` 拿到失效 scene 直接视为没找到继续退避探测。
+  - **保留**：即时方向检测钩子（`client:didUpdateClientSettings:` → 立即检测 + 0.5s 切换防抖）、Live 后持续强制方向契约、跨方向映射、宿主栈复用、连续几何弹簧、自动画中画抑制。
 - **v0.1.108**：按 FloatSplit 思路整体整改托管方向管线（回到 v0.1.105 基线 + 即时钩子 / 持续强制 / 跨方向映射 / scene 重生接管）
   - **基线**：先恢复到 v0.1.105（保留 v0.1.103 自动画中画抑制 + 连续几何弹簧、v0.1.104 宿主视图原地复用 + 收尾方向校正、v0.1.105 撤 CATransition）。
   - **即时检测**：hook `FBScene -client:didUpdateClientSettings:withDiff:transitionContext:`，客户端一上报方向变化就立即走 `checkHostedOrientationNowForGeneration:`，不再等 0.25s 轮询（轮询保留作兜底）。
@@ -1249,6 +1256,11 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
     - 浮卡出现时**看不到**两枚圆弧（不常显）；手指按到卡片左下/右下角的圆弧位置（约 40×40 命中框内）⇒ 圆弧亮出，日志 `[window] 角落手柄 碰到圆弧 ⇒ 显示（侧=左/右）`；按住不放一直显示；松手约 0.6s 后淡出（`[window] 角落手柄 松手 0.6s 后淡出隐藏（碰圆弧再出现）`）。
     - 按住圆弧拖动 ⇒ 照旧拉伸改变卡片大小；松手后 0.6s 圆弧淡出。
     - 抓横条把手拖动卡片 ⇒ 圆弧**不出现**（若正好在显示会立刻收起，日志 `[window] 角落手柄 把手移动中 ⇒ 收起不显示`）；松手停住后圆弧也不自动冒出来。
+26u. **v0.1.109 逐项验收（打开浮窗不再秒关 + 保持 108 的横屏整改）**：
+    - 冷启动打开浮窗（桌面/App 内触发，抖音、优酷、Safari 各试几次）：浮窗正常加载并停留，不再秒关；日志应看到 `[keeper] 方向契约 上膛（Live，允许强制 settings） scene=…`，且在 `LIVE` 之前**不出现** `[keeper] 方向契约 强制 settings … 第N次`。
+    - 打开阶段日志不应出现 `[host] 受保护 scene 被销毁` 紧接 `[window] 托管失败 …`；若出现 `[host] 命中 scene=…` 后紧接激活失败，应能看到探测继续退避重试。
+    - 横屏视频整改项回归：抖音全屏即时响应、横屏期间持续强制不掉回竖屏（`[keeper] 方向契约 强制 settings …`、`[keeper] 方向映射 跨方向 …`）、退出全屏不卡加载、`[host] 横竖切换 复用宿主视图（不重挂）` 仍正常。
+    - 其余回归：悬挂/收纳/键盘全屏、多窗口、关窗重开均正常。
 26t. **v0.1.108 逐项验收（即时钩子 + 持续强制 + 跨方向映射 + scene 重生接管）**：
     - 浮窗打开抖音 → 点视频全屏 ⇒ 响应明显更快（不再有 0.25s 的延迟感），日志 `[host] 托管 App 方向变化 ⇒ …` 紧跟 `[window] 托管 App 方向上报 横=是 …`。
     - 横屏宽条播放期间，抖音自己刷新场景（切视频/点屏幕控件）后画面方向不再被它改回竖屏；日志前几次可见 `[keeper] 方向契约 强制 settings 方向=… frame=390x844 第N次`、`[keeper] 方向契约 3 ⇒ 1` / `1 ⇒ 3`、`[keeper] 方向映射 跨方向 系统=1 托管=3 ⇒ mode=1 resolver=…`。

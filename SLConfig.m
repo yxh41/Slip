@@ -547,6 +547,8 @@ static NSMutableArray *sSLProtectedSceneIdents = nil;  // identifier 或 NSNull
 static NSMutableArray *sSLProtectedVetoCounts = nil;   // NSNumber（每槽命中计数）
 // v0.1.108：每槽的方向契约（NSNumber UIInterfaceOrientation）；默认竖屏 1
 static NSMutableArray *sSLProtectedSceneOrientations = nil;
+// v0.1.109：每槽是否已上膛（会话 Live 后才允许 FBScene 强制钩子改写 settings）
+static NSMutableArray *sSLProtectedSceneLives = nil;
 static volatile int sSLHostedForceBypass = 0;
 static int sSLProtectedVetoLogs = 0;
 static int sSLDeactivationHookLogs = 0;
@@ -582,6 +584,7 @@ static void SLEnsureProtectSlots(void) {
     sSLProtectedSceneIdents = [NSMutableArray array];
     sSLProtectedVetoCounts = [NSMutableArray array];
     sSLProtectedSceneOrientations = [NSMutableArray array];
+    sSLProtectedSceneLives = [NSMutableArray array];
 }
 
 /// 调用方必须已持锁：看 object 是否命中第 idx 条槽位（指针 / handle / identifier 三级匹配）。
@@ -642,6 +645,7 @@ void SLProtectScene(id scene) {
         } else {
             [sSLProtectedSceneOrientations addObject:@(UIInterfaceOrientationPortrait)];
         }
+        while (sSLProtectedSceneLives.count <= idx) [sSLProtectedSceneLives addObject:@NO];
         slot = idx;
     } else {
         if (sSLProtectedScenes.count >= SL_MAX_PROTECTED) {
@@ -652,6 +656,7 @@ void SLProtectScene(id scene) {
             [sSLProtectedSceneIdents removeObjectAtIndex:0];
             [sSLProtectedVetoCounts removeObjectAtIndex:0];
             if (sSLProtectedSceneOrientations.count > 0) [sSLProtectedSceneOrientations removeObjectAtIndex:0];
+            if (sSLProtectedSceneLives.count > 0) [sSLProtectedSceneLives removeObjectAtIndex:0];
             evicted = oldScene;
         }
         [sSLProtectedScenes addObject:scene];
@@ -660,6 +665,8 @@ void SLProtectScene(id scene) {
         [sSLProtectedVetoCounts addObject:@0];
         // v0.1.108：新保护场景方向契约默认竖屏，会话切横屏时再改
         [sSLProtectedSceneOrientations addObject:@(UIInterfaceOrientationPortrait)];
+        // v0.1.109：新保护场景先不上膛，等首次发布（Live）才允许强制钩子改写
+        [sSLProtectedSceneLives addObject:@NO];
         slot = sSLProtectedScenes.count - 1;
     }
     pthread_mutex_unlock(&sSLProtectLock);
@@ -679,6 +686,7 @@ void SLClearProtectedScene(id sceneOrNil) {
         [sSLProtectedSceneIdents removeAllObjects];
         [sSLProtectedVetoCounts removeAllObjects];
         [sSLProtectedSceneOrientations removeAllObjects];
+        [sSLProtectedSceneLives removeAllObjects];
     } else {
         for (NSInteger i = (NSInteger)sSLProtectedScenes.count - 1; i >= 0; i--) {
             if (!SLProtectedSlotMatches((NSUInteger)i, sceneOrNil)) continue;
@@ -690,6 +698,9 @@ void SLClearProtectedScene(id sceneOrNil) {
             [sSLProtectedVetoCounts removeObjectAtIndex:(NSUInteger)i];
             if ((NSUInteger)i < sSLProtectedSceneOrientations.count) {
                 [sSLProtectedSceneOrientations removeObjectAtIndex:(NSUInteger)i];
+            }
+            if ((NSUInteger)i < sSLProtectedSceneLives.count) {
+                [sSLProtectedSceneLives removeObjectAtIndex:(NSUInteger)i];
             }
         }
     }
@@ -796,6 +807,40 @@ void SLSetProtectedSceneOrientation(id scene, UIInterfaceOrientation orientation
     if (changed) {
         SLLog(@"[keeper] 方向契约 %ld ⇒ %ld", (long)old, (long)orientation);
     }
+}
+
+/// v0.1.109：会话首次发布画面（Live）后给方向契约「上膛」；关窗/场景销毁随保护槽位一起清掉。
+void SLSetProtectedSceneLive(id scene, BOOL live) {
+    if (!scene) return;
+    BOOL changed = NO;
+    pthread_mutex_lock(&sSLProtectLock);
+    SLEnsureProtectSlots();
+    for (NSUInteger i = 0; i < sSLProtectedScenes.count; i++) {
+        if (!SLProtectedSlotMatches(i, scene)) continue;
+        while (sSLProtectedSceneLives.count <= i) [sSLProtectedSceneLives addObject:@NO];
+        BOOL prev = [sSLProtectedSceneLives[i] boolValue];
+        if (prev != live) {
+            sSLProtectedSceneLives[i] = @(live);
+            changed = YES;
+        }
+        break;
+    }
+    pthread_mutex_unlock(&sSLProtectLock);
+    if (changed) SLLog(@"[keeper] 方向契约 %@ scene=%@", live ? @"上膛（Live，允许强制 settings）" : @"退膛", SLSceneBrief(scene));
+}
+
+BOOL SLProtectedSceneIsLive(id scene) {
+    if (!scene) return NO;
+    BOOL live = NO;
+    pthread_mutex_lock(&sSLProtectLock);
+    SLEnsureProtectSlots();
+    for (NSUInteger i = 0; i < sSLProtectedScenes.count; i++) {
+        if (!SLProtectedSlotMatches(i, scene)) continue;
+        if (i < sSLProtectedSceneLives.count) live = [sSLProtectedSceneLives[i] boolValue];
+        break;
+    }
+    pthread_mutex_unlock(&sSLProtectLock);
+    return live;
 }
 
 /// v0.1.108：仿 FloatSplit 的 BypassEnter/Exit —— Slip 自己写 settings 时绕开强制钩子，避免自触发。
@@ -943,6 +988,9 @@ void SLPatchHostedSceneSettings(id scene, id settings) {
 
 id SLPatchHostedSceneSettingsCopy(id scene, id settings) {
     if (!scene || !settings || SLHostedForceBypassed()) return settings;
+    // v0.1.109：冷启动/打开浮窗阶段（尚未 Live）完全不碰 scene settings，
+    // 避免强制 rewrite 干扰 SpringBoard 建 scene / 激活（v0.1.108 打开浮窗秒关的根因）。
+    if (!SLProtectedSceneIsLive(scene)) return settings;
     UIInterfaceOrientation want = UIInterfaceOrientationPortrait;
     if (!SLProtectedSceneOrientationFor(scene, &want)) return settings;
     id mutable = settings;

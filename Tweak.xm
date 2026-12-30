@@ -72,8 +72,9 @@ static SLTriggerView *SLEnsureTriggerOnView(UIView *hostView) {
         SLLogProtectedHit(reasons);
         // v0.1.70：这里只补 settings，绝不做关窗/改 scene 等重活（参考 flyme SceneLifecycle.xm）——
         // 在降级管理器回调里同步关窗会重入 scene 更新，SpringBoard 直接异常进安全模式。
-        // v0.1.108：不只是零降级，还按托管方向契约把 frame / interfaceOrientation 一起强制回来。
-        SLPatchHostedSceneSettings(scene, settings);
+        // v0.1.109：回到 v0.1.103 基线，这里只做基础保护（deactivationReasons/foreground/backgrounded），
+        // 方向契约改由 FBScene updateSettings 钩子在 Live 后强制，不在降级管理器的关键路径里碰 frame/方向。
+        SLPatchProtectedSceneSettings(settings);
         %orig(0, scene, settings, reason);
         return;
     }
@@ -83,15 +84,15 @@ static SLTriggerView *SLEnsureTriggerOnView(UIView *hostView) {
 - (void)amendSceneSettings:(id)settings forScene:(id)scene {
     %orig;
     if (SLIsProtectedScene(scene)) {
-        SLPatchHostedSceneSettings(scene, settings);
+        SLPatchProtectedSceneSettings(settings);
     }
 }
 
 %end
 
-// v0.1.108：对齐 FloatSplit 的 FBScene 钩子 ——
-// ① 托管 scene 的每次 updateSettings 都按方向契约强制改写（前台 / 零降级 / 规范 frame /
-//    interfaceOrientation / deviceOrientation / 跨方向映射）；
+// v0.1.109：对齐 FloatSplit 的 FBScene 钩子（保留 v0.1.108 思路，但只在会话 Live 后生效）——
+// ① 托管 scene 的每次 updateSettings 按方向契约强制改写（前台 / 零降级 / 规范 frame /
+//    interfaceOrientation / deviceOrientation / 跨方向映射），未 Live 时原样放行（修打开浮窗秒关）；
 // ② client:didUpdateClientSettings: 客户端上报方向一变就立即检测，不再等 0.25s 轮询。
 %hook FBScene
 
