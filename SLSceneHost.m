@@ -174,16 +174,8 @@ static UIInterfaceOrientation SLHostedClientOrientation(FBScene *scene) {
     return UIInterfaceOrientationUnknown;
 }
 
-/// UIInterfaceOrientation → UIDeviceOrientation（PullOver-X POSetDeviceOrientationOnSettings 的反向映射）
-static NSInteger SLDeviceOrientationForInterfaceOrientation(UIInterfaceOrientation o) {
-    switch (o) {
-        case UIInterfaceOrientationPortrait:            return UIDeviceOrientationPortrait;
-        case UIInterfaceOrientationPortraitUpsideDown:  return UIDeviceOrientationPortraitUpsideDown;
-        case UIInterfaceOrientationLandscapeLeft:       return UIDeviceOrientationLandscapeRight;
-        case UIInterfaceOrientationLandscapeRight:      return UIDeviceOrientationLandscapeLeft;
-        default:                                        return UIDeviceOrientationPortrait;
-    }
-}
+// v0.1.108：UIInterfaceOrientation → UIDeviceOrientation 的映射已收口到 SLConfig 的
+// SLApplyHostedSettingsContract（FBScene 强制钩子共用），这里不再保留重复实现。
 
 static void SLUpdateSceneSettings(FBScene *scene, BOOL foreground, UIInterfaceOrientation orientation) {
     @try {
@@ -195,37 +187,24 @@ static void SLUpdateSceneSettings(FBScene *scene, BOOL foreground, UIInterfaceOr
 
         UIMutableApplicationSceneSettings *s = (UIMutableApplicationSceneSettings *)settings;
         if (foreground) {
-            // v0.1.102：iPhone 上 server frame 始终维持竖屏规范尺寸（PullOver-X enforceHostedServerFrameOnSettings），
-            // 横屏由 interfaceOrientation 契约驱动客户端布局，避免重建整屏画布。
-            if ([s respondsToSelector:@selector(setFrame:)]) [s setFrame:SLCanonicalSceneFrame()];
-            if ([s respondsToSelector:@selector(setDeviceOrientationEventsEnabled:)]) [s setDeviceOrientationEventsEnabled:YES];
             UIInterfaceOrientation want = SLOrientationIsConcrete(orientation) ? orientation : UIInterfaceOrientationPortrait;
-            SEL ioSel = NSSelectorFromString(@"setInterfaceOrientation:");
-            if ([s respondsToSelector:ioSel]) {
-                ((void (*)(id, SEL, NSInteger))objc_msgSend)(s, ioSel, (NSInteger)want);
-            }
-            SEL devSel = NSSelectorFromString(@"setDeviceOrientation:");
-            if ([s respondsToSelector:devSel]) {
-                ((void (*)(id, SEL, NSInteger))objc_msgSend)(s, devSel, SLDeviceOrientationForInterfaceOrientation(want));
-            }
-            SEL dcSel = NSSelectorFromString(@"displayConfiguration");
-            if ([UIScreen.mainScreen respondsToSelector:dcSel]) {
-                id dc = ((id (*)(id, SEL))objc_msgSend)(UIScreen.mainScreen, dcSel);
-                if (dc && [s respondsToSelector:@selector(setDisplayConfiguration:)]) [s setDisplayConfiguration:dc];
-            }
-            // v0.1.6：保持受保护场景零降级原因，打开其他 App 时 layer 不被回收。
-            SEL drSel = NSSelectorFromString(@"setDeactivationReasons:");
-            if ([s respondsToSelector:drSel]) {
-                ((void (*)(id, SEL, unsigned long long))objc_msgSend)(s, drSel, 0);
-            }
+            // v0.1.108：frame / interfaceOrientation / deviceOrientation / 显示配置 / 跨方向映射 / 零降级
+            // 全部收口到 SLConfig 的同一份契约，FBScene updateSettings 强制钩子也调它，避免两套写法漂移。
+            SLApplyHostedSettingsContract(s, want);
         }
         if ([s respondsToSelector:@selector(setForeground:)]) [s setForeground:foreground];
         if ([s respondsToSelector:@selector(setBackgrounded:)]) [s setBackgrounded:!foreground];
 
-        if ([scene respondsToSelector:@selector(updateSettings:withTransitionContext:completion:)]) {
-            [scene updateSettings:s withTransitionContext:nil completion:nil];
-        } else if ([scene respondsToSelector:@selector(updateSettings:withTransitionContext:)]) {
-            [scene updateSettings:s withTransitionContext:nil];
+        // v0.1.108：Slip 自己提交 settings 时绕过 FBScene 强制钩子（钩子会再强制一次，白白多拷贝一份）
+        SLHostedForceBypassPush();
+        @try {
+            if ([scene respondsToSelector:@selector(updateSettings:withTransitionContext:completion:)]) {
+                [scene updateSettings:s withTransitionContext:nil completion:nil];
+            } else if ([scene respondsToSelector:@selector(updateSettings:withTransitionContext:)]) {
+                [scene updateSettings:s withTransitionContext:nil];
+            }
+        } @finally {
+            SLHostedForceBypassPop();
         }
         SLLog(@"[host] settings foreground=%d frame=%@ orientation=%ld", (int)foreground,
               NSStringFromCGRect(SLCanonicalSceneFrame()),
@@ -444,6 +423,8 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     UIInterfaceOrientation _lastClientOrientation;
     NSUInteger _orientationPollSeq;
     NSUInteger _canvasSwitchSeq;
+    // v0.1.108：Slip 刚强制切换方向的时刻（过渡期内忽略 App 反向报告，防抖）
+    NSTimeInterval _hostedSwitchAt;
 }
 
 - (instancetype)init {
@@ -477,6 +458,7 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     _lastClientOrientation = UIInterfaceOrientationUnknown;
     _orientationPollSeq = 0;
     _canvasSwitchSeq = 0;
+    _hostedSwitchAt = 0.0;
     [self invalidatePresenter];
     SLLog(@"[host] open bundle=%@ gen=%lu", bundleId, (unsigned long)gen);
 
@@ -527,6 +509,7 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     _lastClientOrientation = UIInterfaceOrientationUnknown;
     _orientationPollSeq = 0;
     _canvasSwitchSeq = 0;
+    _hostedSwitchAt = 0.0;
     _state = SLHostStateIdle;
 
     if (hm && [hm respondsToSelector:@selector(disableHostingForRequester:)]) {
@@ -632,7 +615,10 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     [self protectedSceneDidDie];
 }
 
-/// v0.1.6：受保护场景仍被系统销毁（例如 App 崩溃/被强杀）时，清干净并通知窗口关闭，避免留黑卡。
+/// v0.1.7（v0.1.107 重写）：受保护场景被销毁。
+/// 开窗那一下的 scene 经常是**瞬态**的（App 冷启动、在 App 切换器里开窗时，SpringBoard 会先建一条
+/// 挂起 scene 再换掉/重启），旧版这里直接通知窗口失败 ⇒ 浮窗刚出现就「受保护 scene 被系统销毁」粒子消散。
+/// 现在先按 bundleId 反复找回同 App 的新 scene 接管（最多约 3.6s），确实没有才判失败让窗口关。
 - (void)protectedSceneDidDie {
     if (_state == SLHostStateIdle || _state == SLHostStateReleasing) return;
     NSUInteger gen = _generation;
@@ -641,11 +627,9 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     SLLog(@"[host] 受保护 scene 被销毁 gen=%lu bundle=%@", (unsigned long)gen, bundleId ?: @"nil");
     FBSceneHostManager *hm = _hostManager;
     [self invalidatePresenter];
-    _state = SLHostStateIdle;
     _scene = nil;
     _hostManager = nil;
     _fallbackHostView = nil;
-    _activeBundleId = nil;
     _lastMainSignature = nil;
     _lastKeyboardSignature = nil;
     _currentSceneStack = nil;
@@ -658,6 +642,56 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     if (hm && [hm respondsToSelector:@selector(disableHostingForRequester:)]) {
         @try { [hm disableHostingForRequester:SLRequester]; } @catch (NSException *e) {}
     }
+    if (bundleId.length > 1 && gen == _generation && _state != SLHostStateReleasing) {
+        _state = SLHostStatePreparing;
+        _probeSeq = 0;
+        _orientationPollSeq = 0;
+        SLLog(@"[host] scene 销毁 ⇒ 重试接管 %@（最多 3.6s，不关窗） gen=%lu", bundleId, (unsigned long)gen);
+        [self recoverSceneForGeneration:gen bundleId:bundleId attempt:0];
+        return;
+    }
+    [self failAfterSceneDeathForGeneration:gen bundleId:bundleId];
+}
+
+/// 找回同一 App 的新 scene 接管；找不到就退避重试，超时才判失败。
+- (void)recoverSceneForGeneration:(NSUInteger)gen bundleId:(NSString *)bundleId attempt:(NSUInteger)attempt {
+    if (gen != _generation || _state == SLHostStateReleasing || _state == SLHostStateIdle) return;
+    static const NSTimeInterval delays[] = { 0.15, 0.25, 0.35, 0.50, 0.70, 0.90, 1.10 };
+    NSUInteger count = sizeof(delays) / sizeof(delays[0]);
+    FBScene *scene = (attempt == 0) ? nil : SLFindScene(bundleId);   // attempt 0 先等一退避，别抓到正在销毁的那条
+    BOOL alive = scene != nil;
+    if (alive && [scene respondsToSelector:@selector(isValid)]) alive = [scene isValid];
+    if (alive) {
+        _state = SLHostStatePreparing;
+        _scene = nil;
+        _settingsApplied = NO;
+        _hostingEnabled = NO;
+        _layerWaitSeq = 0;
+        _probeSeq = 0;
+        _lastMainSignature = nil;
+        _lastKeyboardSignature = nil;
+        _currentSceneStack = nil;
+        _currentKeyboardStack = nil;
+        _orientationPollSeq = 0;
+        SLLog(@"[host] scene 重生 接管 %@ attempt=%lu gen=%lu", [scene identifier], (unsigned long)attempt, (unsigned long)gen);
+        [self activateScene:scene generation:gen];
+        return;
+    }
+    if (attempt >= count) {
+        SLLog(@"[host] scene 重生失败（重试 %lu 次仍无可用 scene）⇒ 判失败 gen=%lu", (unsigned long)count, (unsigned long)gen);
+        [self failAfterSceneDeathForGeneration:gen bundleId:bundleId];
+        return;
+    }
+    NSTimeInterval delay = delays[attempt];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [self recoverSceneForGeneration:gen bundleId:bundleId attempt:attempt + 1];
+    });
+}
+
+- (void)failAfterSceneDeathForGeneration:(NSUInteger)gen bundleId:(NSString *)bundleId {
+    _state = SLHostStateIdle;
+    _activeBundleId = nil;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (gen != _generation) return;
         id<SLSceneHostDelegate> d = self.delegate;
@@ -889,6 +923,8 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
     if (!_settingsApplied) {
         // v0.1.6：开窗即保护托管场景，避免打开其他 App 时被 SpringBoard 降级丢 layer 变黑。
         SLProtectScene(scene);
+        // v0.1.108：把当前会话的方向契约挂到保护槽位（新建会话恒为竖屏），供强制钩子读取
+        SLSetProtectedSceneOrientation(scene, _hostedOrientation);
         SLUpdateSceneSettings(scene, YES, _hostedOrientation);
         // v0.1.53（对齐 flyme prepareFloatingScene）：presenter 创建前先让场景激活。
         SEL actSel = NSSelectorFromString(@"activate");
@@ -909,23 +945,41 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
 - (void)pollHostedOrientationForGeneration:(NSUInteger)gen {
     if (gen != _generation || _orientationPollSeq != gen ||
         _state == SLHostStateIdle || _state == SLHostStateReleasing || !_scene) return;
-    if (_state == SLHostStateLive) {
-        UIInterfaceOrientation o = SLHostedClientOrientation(_scene);
-        if (SLOrientationIsConcrete(o) && o != _lastClientOrientation) {
-            _lastClientOrientation = o;
-            SLLog(@"[host] 托管 App 方向变化 ⇒ %ld bundle=%@ gen=%lu（系统不变）",
-                  (long)o, _activeBundleId ?: @"?", (unsigned long)gen);
-            id<SLSceneHostDelegate> d = self.delegate;
-            if ([d respondsToSelector:@selector(sceneHost:didObserveHostedOrientation:bundleId:generation:)]) {
-                [d sceneHost:self didObserveHostedOrientation:o
-                    bundleId:_activeBundleId generation:gen];
-            }
-        }
-    }
+    [self checkHostedOrientationNowForGeneration:gen];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         [self pollHostedOrientationForGeneration:gen];
     });
+}
+
+/// v0.1.108：立即检测一次托管 App 上报的方向（FBScene client:didUpdateClientSettings: 钩子与轮询共用）。
+/// 防抖：① 与当前托管契约同类的报告只更新去重值、不再回调（避免左右侧不同把动画反复重放）；
+/// ② Slip 刚强制切换后的 0.5s 内出现的反向报告当作 App 过渡噪声忽略，之后由轮询/下一次钩子再判。
+- (void)checkHostedOrientationNowForGeneration:(NSUInteger)gen {
+    if (gen != _generation || _orientationPollSeq != gen ||
+        _state != SLHostStateLive || !_scene) return;
+    UIInterfaceOrientation o = SLHostedClientOrientation(_scene);
+    if (!SLOrientationIsConcrete(o) || o == _lastClientOrientation) return;
+    BOOL reportedLandscape = UIInterfaceOrientationIsLandscape(o);
+    if (reportedLandscape == _hostedLandscape) {
+        _lastClientOrientation = o;
+        return;
+    }
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (_hostedSwitchAt > 0.0 && now - _hostedSwitchAt < 0.5) return;
+    _lastClientOrientation = o;
+    SLLog(@"[host] 托管 App 方向变化 ⇒ %ld bundle=%@ gen=%lu（系统不变）",
+          (long)o, _activeBundleId ?: @"?", (unsigned long)gen);
+    id<SLSceneHostDelegate> d = self.delegate;
+    if ([d respondsToSelector:@selector(sceneHost:didObserveHostedOrientation:bundleId:generation:)]) {
+        [d sceneHost:self didObserveHostedOrientation:o
+            bundleId:_activeBundleId generation:gen];
+    }
+}
+
+/// v0.1.108：FBScene 客户端设置更新钩子按指针归属会话（主线程调用）。
+- (BOOL)ownsHostedScene:(id)scene {
+    return scene && _scene && _scene == (FBScene *)scene;
 }
 
 /// 宿主浮窗切入/退出横屏：只改托管 scene 的 orientation contract + 宿主画布尺寸，不改系统方向。
@@ -936,13 +990,44 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
     _hostedLandscape = landscape;
     _hostedOrientation = orientation;
     if (!_scene || !changed) return;
+    _hostedSwitchAt = [NSDate timeIntervalSinceReferenceDate];
 
     SLLog(@"[host] 托管场景横竖切换 ⇒ %@ orientation=%ld（仅托管 scene，系统仍竖屏）gen=%lu",
           landscape ? @"横屏浮窗" : @"竖屏浮窗", (long)orientation, (unsigned long)_generation);
+    // v0.1.108：先更新保护槽位里的方向契约，再提交 settings；之后 App 每次 updateSettings
+    // 都会被钩子按同一契约强制回来，不再只靠这一次性的写入。
+    SLSetProtectedSceneOrientation(_scene, orientation);
     SLUpdateSceneSettings(_scene, YES, orientation);
 
-    CGSize canvas = SLHostedCanvasFrame(landscape).size;
-    UIView *stack = [[UIView alloc] initWithFrame:(CGRect){ CGPointZero, canvas }];
+    CGRect canvasFrame = SLHostedCanvasFrame(landscape);
+    CGSize canvas = canvasFrame.size;
+
+    // 🔴 v0.1.104：横竖切换只改画布尺寸，不重建、不重挂宿主视图。
+    // v0.1.103 及以前每次都 new 一份栈：presenter 路径会把 _UIScenePresentationView 从旧父视图摘下来再挂到新栈，
+    // layer 路径会整批销毁并重建 _UIContextLayerHostView（日志 sceneStack 构造 main=2 + 主栈=重挂）。
+    // 抖音这类把视频画面挂在独立 context 的播放器会在宿主视图重建时丢掉渲染面：
+    // 横屏（App 自己在做全屏转场、会重建播放视图）看起来正常，退出全屏回竖屏后却一直「加载中」，
+    // 必须滑到下一个视频重建播放器才恢复。这里改成原地改 frame/bounds 复用同一批宿主视图。
+    UIView *live = _currentSceneStack;
+    if (live && live.subviews.count > 0) {
+        live.frame = canvasFrame;
+        for (UIView *sub in live.subviews) sub.frame = (CGRect){ CGPointZero, canvas };
+        UIView *kb = _currentKeyboardStack;
+        if (kb && kb.subviews.count > 0) {
+            kb.frame = canvasFrame;
+            for (UIView *sub in kb.subviews) sub.frame = (CGRect){ CGPointZero, canvas };
+        } else {
+            kb = SLBuildKeyboardStack(_scene, canvas);
+            _currentKeyboardStack = kb;
+        }
+        SLLog(@"[host] 横竖切换 复用宿主视图（不重挂） 画布=%.0fx%.0f 主视图=%lu gen=%lu",
+              canvas.width, canvas.height, (unsigned long)live.subviews.count, (unsigned long)_generation);
+        [self publishStack:live keyboardStack:kb generation:_generation];
+        [self settleHostedOrientationForGeneration:_generation attempt:0];
+        return;
+    }
+
+    UIView *stack = [[UIView alloc] initWithFrame:canvasFrame];
     UIView *hostView = _presenterHostView ?: _fallbackHostView;
     if (hostView) {
         hostView.frame = stack.bounds;
@@ -955,12 +1040,33 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
             stack = rebuilt;
             _currentKeyboardStack = kb;
             [self publishStack:stack keyboardStack:kb generation:_generation];
+            [self settleHostedOrientationForGeneration:_generation attempt:0];
             return;
         }
     }
     _currentSceneStack = stack;
     _currentKeyboardStack = SLBuildKeyboardStack(_scene, canvas);
     [self publishStack:stack keyboardStack:_currentKeyboardStack generation:_generation];
+    [self settleHostedOrientationForGeneration:_generation attempt:0];
+}
+
+/// v0.1.104：横竖切换后的收尾校正。
+/// App 偶发漏吃一次接口方向契约（clientSettings 报的方向和我们要的不一致），
+/// 0.45s 与 1.30s 各补推一次契约，把 App 从「旋转到一半」拉回来；一致则只记日志不动。
+- (void)settleHostedOrientationForGeneration:(NSUInteger)gen attempt:(NSUInteger)attempt {
+    if (gen != _generation || !_scene || _state == SLHostStateIdle || _state == SLHostStateReleasing) return;
+    if (attempt > 1) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((attempt == 0 ? 0.45 : 0.85) * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (gen != _generation || !_scene || _state == SLHostStateIdle || _state == SLHostStateReleasing) return;
+        UIInterfaceOrientation want = _hostedOrientation;
+        UIInterfaceOrientation got = SLHostedClientOrientation(_scene);
+        if (SLOrientationIsConcrete(got) && got == want) return;
+        SLLog(@"[host] 横竖收尾校正 第%lu次 App 报=%ld 目标=%ld ⇒ 补推方向契约 gen=%lu",
+              (unsigned long)(attempt + 1), (long)got, (long)want, (unsigned long)gen);
+        SLUpdateSceneSettings(_scene, YES, want);
+        [self settleHostedOrientationForGeneration:gen attempt:attempt + 1];
+    });
 }
 
 #pragma mark - layerManager KVO
@@ -1063,4 +1169,23 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
     }
 }
 
+/// v0.1.108：客户端上报的 supportedInterfaceOrientations / preferredInterfaceOrientation 一变即检测，
+/// 不再等 0.25s 轮询（抖音点全屏/退出全屏的瞬间就能响应）。
+- (void)hostedSceneClientSettingsDidUpdate:(id)scene {
+    if (!scene) return;
+    for (SLSceneSession *s in [_sessions copy]) {
+        if ([s ownsHostedScene:scene]) {
+            [s checkHostedOrientationNowForGeneration:s.generation];
+            break;
+        }
+    }
+}
+
 @end
+
+void SLHostedSceneClientSettingsDidUpdate(id scene) {
+    if (!scene) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[SLSceneHost shared] hostedSceneClientSettingsDidUpdate:scene];
+    });
+}
