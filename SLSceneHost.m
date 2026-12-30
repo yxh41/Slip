@@ -185,68 +185,6 @@ static NSInteger SLDeviceOrientationForInterfaceOrientation(UIInterfaceOrientati
     }
 }
 
-/// 横/竖同类判定（PullOver-X POOrientationCategoriesMatch）
-static BOOL SLOrientationCategoriesMatch(UIInterfaceOrientation a, UIInterfaceOrientation b) {
-    if (!SLOrientationIsConcrete(a) || !SLOrientationIsConcrete(b)) return YES;
-    return UIInterfaceOrientationIsPortrait(a) == UIInterfaceOrientationIsPortrait(b);
-}
-
-/// 系统当前界面方向（Slip 不转系统，正常恒为竖屏；取 SpringBoard 自己 windowScene 的方向，取不到就按竖屏）。
-static UIInterfaceOrientation SLSystemInterfaceOrientation(void) {
-    @try {
-        UIApplication *app = [UIApplication sharedApplication];
-        UIWindow *key = nil;
-        if ([app respondsToSelector:@selector(windows)]) {
-            for (UIWindow *w in [app windows]) {
-                if (w.isKeyWindow) { key = w; break; }
-            }
-        }
-        UIWindowScene *ws = key.windowScene;
-        if (ws && [ws respondsToSelector:@selector(interfaceOrientation)]) {
-            UIInterfaceOrientation o = (UIInterfaceOrientation)ws.interfaceOrientation;
-            if (SLOrientationIsConcrete(o)) return o;
-        }
-    } @catch (NSException *e) {}
-    return UIInterfaceOrientationPortrait;
-}
-
-/// 🔴 v0.1.106：跨方向必须带 orientation map resolver（PullOver-X POApplyCrossOrientationMapToSettings）。
-/// 系统竖屏、托管 scene 横屏时，若只写 setInterfaceOrientation: 不写 map，BackBoard/UIKit 侧
-/// 仍按「系统方向 = 界面方向」的默认映射算几何，scene 的坐标空间与 interfaceOrientation 契约打架：
-/// 表现就是全屏视频布局偶发错乱（冷启动时更明显）、退出全屏后 App 旋转状态机卡住（播放器一直「加载中」）。
-/// 做法与参考实现一致：跨方向时 interfaceOrientationMode = 1 + BSCanonicalOrientationMapResolver(系统方向, 托管方向)；
-/// 同向（回到竖屏）时 mode 归 0、resolver 置 nil，恢复系统默认映射。
-static void SLApplyHostedOrientationMap(id settings, UIInterfaceOrientation hosted) {
-    if (!settings) return;
-    SEL setModeSel = NSSelectorFromString(@"setInterfaceOrientationMode:");
-    SEL setResolverSel = NSSelectorFromString(@"setInterfaceOrientationMapResolver:");
-    if (![settings respondsToSelector:setModeSel] || ![settings respondsToSelector:setResolverSel]) return;
-
-    UIInterfaceOrientation system = SLSystemInterfaceOrientation();
-    BOOL cross = SLOrientationIsConcrete(system) && SLOrientationIsConcrete(hosted) &&
-                 !SLOrientationCategoriesMatch(system, hosted);
-    if (!cross) {
-        ((void (*)(id, SEL, NSInteger))objc_msgSend)(settings, setModeSel, 0);
-        ((void (*)(id, SEL, id))objc_msgSend)(settings, setResolverSel, nil);
-        SLLog(@"[host] 方向映射 同向 系统=%ld 托管=%ld ⇒ mode=0 resolver=nil",
-              (long)system, (long)hosted);
-        return;
-    }
-    Class resolverClass = NSClassFromString(@"BSCanonicalOrientationMapResolver");
-    SEL initSel = NSSelectorFromString(@"initWithTargetOrientation:currentOrientation:");
-    if (!resolverClass || ![resolverClass instancesRespondToSelector:initSel]) {
-        SLLog(@"[host] 方向映射 拿不到 BSCanonicalOrientationMapResolver（跨方向无法建立映射）");
-        return;
-    }
-    id resolver = ((id (*)(id, SEL, NSInteger, NSInteger))objc_msgSend)(
-        [resolverClass alloc], initSel, (NSInteger)system, (NSInteger)hosted);
-    if (!resolver) return;
-    ((void (*)(id, SEL, NSInteger))objc_msgSend)(settings, setModeSel, 1);
-    ((void (*)(id, SEL, id))objc_msgSend)(settings, setResolverSel, resolver);
-    SLLog(@"[host] 方向映射 跨方向 系统=%ld 托管=%ld ⇒ mode=1 resolver=%@",
-          (long)system, (long)hosted, NSStringFromClass([resolver class]));
-}
-
 static void SLUpdateSceneSettings(FBScene *scene, BOOL foreground, UIInterfaceOrientation orientation) {
     @try {
         id settings = nil;
@@ -270,8 +208,6 @@ static void SLUpdateSceneSettings(FBScene *scene, BOOL foreground, UIInterfaceOr
             if ([s respondsToSelector:devSel]) {
                 ((void (*)(id, SEL, NSInteger))objc_msgSend)(s, devSel, SLDeviceOrientationForInterfaceOrientation(want));
             }
-            // v0.1.106：跨方向映射必须和 interfaceOrientation 同一次提交，否则几何契约自相矛盾
-            SLApplyHostedOrientationMap(s, want);
             SEL dcSel = NSSelectorFromString(@"displayConfiguration");
             if ([UIScreen.mainScreen respondsToSelector:dcSel]) {
                 id dc = ((id (*)(id, SEL))objc_msgSend)(UIScreen.mainScreen, dcSel);
@@ -696,10 +632,7 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     [self protectedSceneDidDie];
 }
 
-/// v0.1.7（v0.1.107 重写）：受保护场景被销毁。
-/// 开窗那一下的 scene 经常是**瞬态**的（App 冷启动、在 App 切换器里开窗时，SpringBoard 会先建一条
-/// 挂起 scene 再换掉/重启），旧版这里直接通知窗口失败 ⇒ 浮窗刚出现就「受保护 scene 被系统销毁」粒子消散。
-/// 现在先按 bundleId 反复找回同 App 的新 scene 接管（最多约 3.6s），确实没有才判失败让窗口关。
+/// v0.1.6：受保护场景仍被系统销毁（例如 App 崩溃/被强杀）时，清干净并通知窗口关闭，避免留黑卡。
 - (void)protectedSceneDidDie {
     if (_state == SLHostStateIdle || _state == SLHostStateReleasing) return;
     NSUInteger gen = _generation;
@@ -708,9 +641,11 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     SLLog(@"[host] 受保护 scene 被销毁 gen=%lu bundle=%@", (unsigned long)gen, bundleId ?: @"nil");
     FBSceneHostManager *hm = _hostManager;
     [self invalidatePresenter];
+    _state = SLHostStateIdle;
     _scene = nil;
     _hostManager = nil;
     _fallbackHostView = nil;
+    _activeBundleId = nil;
     _lastMainSignature = nil;
     _lastKeyboardSignature = nil;
     _currentSceneStack = nil;
@@ -723,56 +658,6 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     if (hm && [hm respondsToSelector:@selector(disableHostingForRequester:)]) {
         @try { [hm disableHostingForRequester:SLRequester]; } @catch (NSException *e) {}
     }
-    if (bundleId.length > 1 && gen == _generation && _state != SLHostStateReleasing) {
-        _state = SLHostStatePreparing;
-        _probeSeq = 0;
-        _orientationPollSeq = 0;
-        SLLog(@"[host] scene 销毁 ⇒ 重试接管 %@（最多 3.6s，不关窗） gen=%lu", bundleId, (unsigned long)gen);
-        [self recoverSceneForGeneration:gen bundleId:bundleId attempt:0];
-        return;
-    }
-    [self failAfterSceneDeathForGeneration:gen bundleId:bundleId];
-}
-
-/// 找回同一 App 的新 scene 接管；找不到就退避重试，超时才判失败。
-- (void)recoverSceneForGeneration:(NSUInteger)gen bundleId:(NSString *)bundleId attempt:(NSUInteger)attempt {
-    if (gen != _generation || _state == SLHostStateReleasing || _state == SLHostStateIdle) return;
-    static const NSTimeInterval delays[] = { 0.15, 0.25, 0.35, 0.50, 0.70, 0.90, 1.10 };
-    NSUInteger count = sizeof(delays) / sizeof(delays[0]);
-    FBScene *scene = (attempt == 0) ? nil : SLFindScene(bundleId);   // attempt 0 先等一退避，别抓到正在销毁的那条
-    BOOL alive = scene != nil;
-    if (alive && [scene respondsToSelector:@selector(isValid)]) alive = [scene isValid];
-    if (alive) {
-        _state = SLHostStatePreparing;
-        _scene = nil;
-        _settingsApplied = NO;
-        _hostingEnabled = NO;
-        _layerWaitSeq = 0;
-        _probeSeq = 0;
-        _lastMainSignature = nil;
-        _lastKeyboardSignature = nil;
-        _currentSceneStack = nil;
-        _currentKeyboardStack = nil;
-        _orientationPollSeq = 0;
-        SLLog(@"[host] scene 重生 接管 %@ attempt=%lu gen=%lu", [scene identifier], (unsigned long)attempt, (unsigned long)gen);
-        [self activateScene:scene generation:gen];
-        return;
-    }
-    if (attempt >= count) {
-        SLLog(@"[host] scene 重生失败（重试 %lu 次仍无可用 scene）⇒ 判失败 gen=%lu", (unsigned long)count, (unsigned long)gen);
-        [self failAfterSceneDeathForGeneration:gen bundleId:bundleId];
-        return;
-    }
-    NSTimeInterval delay = delays[attempt];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        [self recoverSceneForGeneration:gen bundleId:bundleId attempt:attempt + 1];
-    });
-}
-
-- (void)failAfterSceneDeathForGeneration:(NSUInteger)gen bundleId:(NSString *)bundleId {
-    _state = SLHostStateIdle;
-    _activeBundleId = nil;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (gen != _generation) return;
         id<SLSceneHostDelegate> d = self.delegate;
@@ -1056,35 +941,8 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
           landscape ? @"横屏浮窗" : @"竖屏浮窗", (long)orientation, (unsigned long)_generation);
     SLUpdateSceneSettings(_scene, YES, orientation);
 
-    CGRect canvasFrame = SLHostedCanvasFrame(landscape);
-    CGSize canvas = canvasFrame.size;
-
-    // 🔴 v0.1.104：横竖切换只改画布尺寸，不重建、不重挂宿主视图。
-    // v0.1.103 及以前每次都 new 一份栈：presenter 路径会把 _UIScenePresentationView 从旧父视图摘下来再挂到新栈，
-    // layer 路径会整批销毁并重建 _UIContextLayerHostView（日志 sceneStack 构造 main=2 + 主栈=重挂）。
-    // 抖音这类把视频画面挂在独立 context 的播放器会在宿主视图重建时丢掉渲染面：
-    // 横屏（App 自己在做全屏转场、会重建播放视图）看起来正常，退出全屏回竖屏后却一直「加载中」，
-    // 必须滑到下一个视频重建播放器才恢复。这里改成原地改 frame/bounds 复用同一批宿主视图。
-    UIView *live = _currentSceneStack;
-    if (live && live.subviews.count > 0) {
-        live.frame = canvasFrame;
-        for (UIView *sub in live.subviews) sub.frame = (CGRect){ CGPointZero, canvas };
-        UIView *kb = _currentKeyboardStack;
-        if (kb && kb.subviews.count > 0) {
-            kb.frame = canvasFrame;
-            for (UIView *sub in kb.subviews) sub.frame = (CGRect){ CGPointZero, canvas };
-        } else {
-            kb = SLBuildKeyboardStack(_scene, canvas);
-            _currentKeyboardStack = kb;
-        }
-        SLLog(@"[host] 横竖切换 复用宿主视图（不重挂） 画布=%.0fx%.0f 主视图=%lu gen=%lu",
-              canvas.width, canvas.height, (unsigned long)live.subviews.count, (unsigned long)_generation);
-        [self publishStack:live keyboardStack:kb generation:_generation];
-        [self settleHostedOrientationForGeneration:_generation attempt:0];
-        return;
-    }
-
-    UIView *stack = [[UIView alloc] initWithFrame:canvasFrame];
+    CGSize canvas = SLHostedCanvasFrame(landscape).size;
+    UIView *stack = [[UIView alloc] initWithFrame:(CGRect){ CGPointZero, canvas }];
     UIView *hostView = _presenterHostView ?: _fallbackHostView;
     if (hostView) {
         hostView.frame = stack.bounds;
@@ -1097,33 +955,12 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
             stack = rebuilt;
             _currentKeyboardStack = kb;
             [self publishStack:stack keyboardStack:kb generation:_generation];
-            [self settleHostedOrientationForGeneration:_generation attempt:0];
             return;
         }
     }
     _currentSceneStack = stack;
     _currentKeyboardStack = SLBuildKeyboardStack(_scene, canvas);
     [self publishStack:stack keyboardStack:_currentKeyboardStack generation:_generation];
-    [self settleHostedOrientationForGeneration:_generation attempt:0];
-}
-
-/// v0.1.104：横竖切换后的收尾校正。
-/// App 偶发漏吃一次接口方向契约（clientSettings 报的方向和我们要的不一致），
-/// 0.45s 与 1.30s 各补推一次契约，把 App 从「旋转到一半」拉回来；一致则只记日志不动。
-- (void)settleHostedOrientationForGeneration:(NSUInteger)gen attempt:(NSUInteger)attempt {
-    if (gen != _generation || !_scene || _state == SLHostStateIdle || _state == SLHostStateReleasing) return;
-    if (attempt > 1) return;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((attempt == 0 ? 0.45 : 0.85) * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        if (gen != _generation || !_scene || _state == SLHostStateIdle || _state == SLHostStateReleasing) return;
-        UIInterfaceOrientation want = _hostedOrientation;
-        UIInterfaceOrientation got = SLHostedClientOrientation(_scene);
-        if (SLOrientationIsConcrete(got) && got == want) return;
-        SLLog(@"[host] 横竖收尾校正 第%lu次 App 报=%ld 目标=%ld ⇒ 补推方向契约 gen=%lu",
-              (unsigned long)(attempt + 1), (long)got, (long)want, (unsigned long)gen);
-        SLUpdateSceneSettings(_scene, YES, want);
-        [self settleHostedOrientationForGeneration:gen attempt:attempt + 1];
-    });
 }
 
 #pragma mark - layerManager KVO
