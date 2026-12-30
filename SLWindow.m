@@ -209,6 +209,31 @@ static void SLApplyCardShadowLevelToLayer(CALayer *layer, CGFloat level) {
 - (void)sl_syncRoundedClipAndShadow;
 @end
 
+/// v0.1.100：固定「4 段直线 + 4 段三次曲线」结构的圆角矩形路径（半径 0 也走同样段数），
+/// 这样圆角 0 ↔ 24 之间改变 shadowPath 时新旧路径元素数量一致，CA 可以做平滑插值而不跳变。
+static CGPathRef SLCreateRoundedRectPath(CGRect rect, CGFloat radius) {
+    CGFloat w = CGRectGetWidth(rect);
+    CGFloat h = CGRectGetHeight(rect);
+    if (w < 0.0) w = 0.0;
+    if (h < 0.0) h = 0.0;
+    CGFloat r = MAX(0.0, MIN(radius, MIN(w, h) / 2.0));
+    CGFloat k = r * 0.5522847498307936;   // 四分之一圆贝塞尔控制点系数
+    CGFloat x0 = CGRectGetMinX(rect), x1 = CGRectGetMaxX(rect);
+    CGFloat y0 = CGRectGetMinY(rect), y1 = CGRectGetMaxY(rect);
+    CGMutablePathRef p = CGPathCreateMutable();
+    CGPathMoveToPoint(p, NULL, x0 + r, y0);
+    CGPathAddLineToPoint(p, NULL, x1 - r, y0);
+    CGPathAddCurveToPoint(p, NULL, x1 - r + k, y0, x1, y0 + r - k, x1, y0 + r);
+    CGPathAddLineToPoint(p, NULL, x1, y1 - r);
+    CGPathAddCurveToPoint(p, NULL, x1, y1 - r + k, x1 - r + k, y1, x1 - r, y1);
+    CGPathAddLineToPoint(p, NULL, x0 + r, y1);
+    CGPathAddCurveToPoint(p, NULL, x0 + r - k, y1, x0, y1 - r + k, x0, y1 - r);
+    CGPathAddLineToPoint(p, NULL, x0, y0 + r);
+    CGPathAddCurveToPoint(p, NULL, x0, y0 + r - k, x0 + r - k, y0, x0 + r, y0);
+    CGPathCloseSubpath(p);
+    return p;
+}
+
 @implementation SLCardLayer
 - (void)setCornerRadius:(CGFloat)cornerRadius {
     [super setCornerRadius:cornerRadius];
@@ -221,7 +246,9 @@ static void SLApplyCardShadowLevelToLayer(CALayer *layer, CGFloat level) {
 - (void)sl_syncRoundedClipAndShadow {
     CGRect b = self.bounds;
     CGFloat r = MAX(0.0, MIN(self.cornerRadius, MIN(CGRectGetWidth(b), CGRectGetHeight(b)) / 2.0));
-    self.shadowPath = [UIBezierPath bezierPathWithRoundedRect:b cornerRadius:r].CGPath;
+    CGPathRef path = SLCreateRoundedRectPath(b, r);
+    self.shadowPath = path;
+    CGPathRelease(path);
     UIView *clip = self.sl_contentClipView;
     if (clip) {
         CGFloat s = (CGRectGetWidth(b) > 1.0 && clip.bounds.size.width > 1.0)
@@ -1233,6 +1260,8 @@ static NSString *SLDismissFullscreenForSmallWindow(NSString *bundleId) {
     UIView *_mountedKeyboardStack;
     BOOL _keyboardFullscreen;      // v0.1.99：键盘弹出时顺滑铺满全屏，收起后缩回浮窗
     NSUInteger _keyboardSeq;
+    BOOL _keyboardSeen;            // v0.1.100：最近一次场景发布里的键盘层存在状态（只处理变化）
+    BOOL _keyboardDesired;         // v0.1.100：最近一次键盘过渡的目标（YES=铺满全屏 / NO=缩回浮卡）
     // v0.1.14：触摸认领诊断（前 2 次打日志，证明卡片内触摸没穿透）
     NSUInteger _hitLogCount;
     // v0.1.17：顶部区触摸诊断（前 2 次打日志，确认透明区手势确实命中）
@@ -2735,7 +2764,14 @@ static NSTimer *sSLDedupeTimer = nil;
     _dedupeArmLogged = NO;
     _dedupeHitCount = 0;
     _keyboardFullscreen = NO;
+    _keyboardSeen = NO;
+    _keyboardDesired = NO;
     _keyboardSeq++;
+    [_card.layer removeAnimationForKey:@"slKeyboardPosition"];
+    [_card.layer removeAnimationForKey:@"slKeyboardTransform"];
+    [_card.layer removeAnimationForKey:@"slKeyboardCorner"];
+    [_card.layer removeAnimationForKey:@"slKeyboardShadow"];
+    [_card.sceneContainer.layer removeAnimationForKey:@"slKeyboardClipCorner"];
     [SLWindow startDedupeMonitorIfNeeded];
     // v0.1.30 D2：默认打开形态取设置（float / dockedRight / dockedLeft）；
     // 挂靠开局时不再等 0.45s 自动吸附，直接落到对应角落。
@@ -2940,7 +2976,14 @@ static NSTimer *sSLDedupeTimer = nil;
     _dedupeArmLogged = NO;
     _dedupeHitCount = 0;
     _keyboardFullscreen = NO;
+    _keyboardSeen = NO;
+    _keyboardDesired = NO;
     _keyboardSeq++;
+    [_card.layer removeAnimationForKey:@"slKeyboardPosition"];
+    [_card.layer removeAnimationForKey:@"slKeyboardTransform"];
+    [_card.layer removeAnimationForKey:@"slKeyboardCorner"];
+    [_card.layer removeAnimationForKey:@"slKeyboardShadow"];
+    [_card.sceneContainer.layer removeAnimationForKey:@"slKeyboardClipCorner"];
     // v0.1.90：关窗后复位成「没碰到圆弧 ⇒ 不显示」
     _gripsIdleHidden = YES;
     _gripsIdleTimerArmed = NO;
@@ -3553,9 +3596,10 @@ static NSTimer *sSLDedupeTimer = nil;
 }
 
 - (void)animateCardToFrame:(CGRect)frame state:(SLWindowState)state {
-    // v0.1.99：键盘输入铺满全屏期间，忽略其它形态切换，收键盘时统一缩回浮窗
+    // v0.1.100：键盘全屏/过渡期间直接忽略其它形态切换（不再悄悄改 _state，避免状态与几何错位）
     if (_keyboardFullscreen) {
-        _state = state;
+        SLLog(@"[window] 键盘全屏中 忽略形态切换 ⇒ %@ 当前=%@ 槽=%ld",
+              SLWindowStateName(state), SLWindowStateName(_state), (long)_slot);
         return;
     }
     BOOL changed = (_state != state);
@@ -3748,6 +3792,7 @@ static NSTimer *sSLDedupeTimer = nil;
 /// v0.1.28：收纳态把细条命中框作为把手区，复用同一组 pan/tap。
 - (BOOL)sl_pointInTopHandle:(CGPoint)p {
     if (!_open || _closing || self.hidden || !self.userInteractionEnabled) return NO;
+    if (_keyboardFullscreen) return NO;   // v0.1.100：全屏输入期间本地把手手势让位给 App/键盘
     if (_state == SLWindowStateStowed) return CGRectContainsPoint([self stowBarHitFrame], p);
     // v0.1.40：悬挂态无把手，整张卡片都可点；v0.1.44：卡身 + 10pt 手指容差
     if (SLWindowStateIsDocked(_state))
@@ -4091,39 +4136,123 @@ static NSTimer *sSLDedupeTimer = nil;
     return (host == _session);
 }
 
-/// v0.1.99：弹键盘顺滑铺满全屏输入、收键盘缩回居中浮窗（0.32s 弹簧，圆角同步收敛/恢复）。
+/// v0.1.100：键盘弹出 ⇒ 居中浮卡丝滑铺满全屏；收起 ⇒ 缩回浮窗。
+/// ① 仅浮卡态响应（悬挂/收纳态不进入键盘全屏；悬挂仍靠点一下回浮卡）；
+/// ② 过渡期间保持操作件隐藏，到位后才恢复，避免把手/圆弧在旧位置提前弹出；
+/// ③ 用同一组弹簧参数显式驱动 center/transform/圆角/阴影路径/画布裁切圆角，四条动画完全同步，
+///    中途键盘反复收放也能从当前呈现值无缝续接。
 - (void)sl_animateKeyboardFullscreen:(BOOL)expand {
+    if (expand) {
+        if (_state != SLWindowStateFloat || _dockRestoreBlocking) {
+            SLLog(@"[window] 键盘 忽略全屏（当前=%@%@） 槽=%ld",
+                  SLWindowStateName(_state), _dockRestoreBlocking ? @" 恢复浮卡中" : @" 非浮卡", (long)_slot);
+            return;
+        }
+        if (_keyboardFullscreen && _keyboardDesired) return;   // 已在全屏/正在展开
+    } else {
+        if (!_keyboardFullscreen) return;
+    }
+
     NSUInteger seq = ++_keyboardSeq;
-    _keyboardFullscreen = expand;
+    _keyboardDesired = expand;
     _autoDockPending = NO;
     _autoDockSeq++;
-    if (expand && _state != SLWindowStateFloat) {
-        _state = SLWindowStateFloat;
-        _dockHintActive = NO;
-        _dockHintHot = NO;
-    }
+
+    // 1) 先抓当前呈现值：中途反向时从视觉当前帧续接，不会跳回起点
+    CALayer *cardLayer = _card.layer;
+    CALayer *cardPL = cardLayer.presentationLayer ?: cardLayer;
+    CGPoint fromCenter = cardPL.position;
+    CATransform3D fromTransform = cardPL.transform;
+    CGFloat fromCardRadius = cardPL.cornerRadius;
+    CGRect cardBounds = cardLayer.bounds;
+    CGPathRef fromShadow = SLCreateRoundedRectPath(cardBounds, fromCardRadius);
+    UIView *clip = _card.sceneContainer;
+    CALayer *clipLayer = clip.layer;
+    CALayer *clipPL = clipLayer.presentationLayer ?: clipLayer;
+    CGFloat fromClipRadius = clipPL.cornerRadius;
+    [cardLayer removeAllAnimations];
+    [clipLayer removeAllAnimations];
+
+    // 2) 目标几何与圆角
     CGRect target = expand ? self.bounds : [self floatFrame];
     CGFloat targetRadius = expand ? 0.0 : SLCardCornerRadius();
-    SLLog(@"[window] 键盘 %@ ⇒ %@（顺滑过渡 0.32s） 槽=%ld",
+    CGPoint targetCenter = CGPointMake(CGRectGetMidX(target), CGRectGetMidY(target));
+    CGFloat scale = (cardBounds.size.width > 0.0) ? target.size.width / cardBounds.size.width : 1.0;
+    CATransform3D targetTransform = CATransform3DMakeScale(scale, scale, 1.0);
+
+    if (expand) {
+        _keyboardFullscreen = YES;
+        [self syncChromeFrame];   // 立即隐藏把手/圆弧/收纳条/交互盾，放开宿主与键盘交互
+    }
+    SLLog(@"[window] 键盘 %@ ⇒ %@（弹簧过渡 刚度150 阻尼22） 槽=%ld",
           expand ? @"弹出" : @"收起", expand ? @"铺满全屏" : @"缩回浮窗", (long)_slot);
-    [UIView animateWithDuration:0.32 delay:0
-         usingSpringWithDamping:0.88 initialSpringVelocity:0
-                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
-                     animations:^{
-        if (seq != self->_keyboardSeq) return;
-        self->_card.center = CGPointMake(CGRectGetMidX(target), CGRectGetMidY(target));
-        CGFloat s = self->_card.bounds.size.width > 0
-            ? target.size.width / self->_card.bounds.size.width : 1.0;
-        self->_card.transform = CGAffineTransformMakeScale(s, s);
-        self->_card.layer.cornerRadius = targetRadius;
-        [self syncChromeFrame];
-    } completion:^(BOOL finished) {
-        (void)finished;
-        if (seq != self->_keyboardSeq || !self->_open || self->_closing) return;
-        [self syncChromeFrame];
-        SLLog(@"[window] 键盘过渡完成 ⇒ %@ 可视=%.0fx%.0f 槽=%ld",
-              expand ? @"全屏输入" : @"居中浮卡", target.size.width, target.size.height, (long)_slot);
-    }];
+
+    // 3) 模型值直接落目标；SLCardLayer.setCornerRadius 同步更新画布圆角与 shadowPath
+    _card.center = targetCenter;
+    _card.transform = CGAffineTransformMakeScale(scale, scale);
+    cardLayer.cornerRadius = targetRadius;
+    CGFloat targetClipRadius = clipLayer.cornerRadius;
+    CGPathRef toShadow = SLCreateRoundedRectPath(cardBounds, targetRadius);
+
+    // 4) 同一组弹簧参数驱动所有属性（无 overshoot 的顺滑收尾）
+    CGFloat mass = 1.0, stiffness = 150.0, damping = 22.0;
+    NSTimeInterval settle = 0.0;
+
+    CASpringAnimation *posA = [CASpringAnimation animationWithKeyPath:@"position"];
+    posA.mass = mass; posA.stiffness = stiffness; posA.damping = damping; posA.initialVelocity = 0.0;
+    posA.fromValue = [NSValue valueWithCGPoint:fromCenter];
+    posA.toValue = [NSValue valueWithCGPoint:targetCenter];
+    posA.duration = posA.settlingDuration;
+    settle = posA.duration;
+    [cardLayer addAnimation:posA forKey:@"slKeyboardPosition"];
+
+    CASpringAnimation *tfA = [CASpringAnimation animationWithKeyPath:@"transform"];
+    tfA.mass = mass; tfA.stiffness = stiffness; tfA.damping = damping; tfA.initialVelocity = 0.0;
+    tfA.fromValue = [NSValue valueWithCATransform3D:fromTransform];
+    tfA.toValue = [NSValue valueWithCATransform3D:targetTransform];
+    tfA.duration = tfA.settlingDuration;
+    [cardLayer addAnimation:tfA forKey:@"slKeyboardTransform"];
+
+    CASpringAnimation *radA = [CASpringAnimation animationWithKeyPath:@"cornerRadius"];
+    radA.mass = mass; radA.stiffness = stiffness; radA.damping = damping; radA.initialVelocity = 0.0;
+    radA.fromValue = @(fromCardRadius);
+    radA.toValue = @(targetRadius);
+    radA.duration = radA.settlingDuration;
+    [cardLayer addAnimation:radA forKey:@"slKeyboardCorner"];
+
+    CASpringAnimation *shA = [CASpringAnimation animationWithKeyPath:@"shadowPath"];
+    shA.mass = mass; shA.stiffness = stiffness; shA.damping = damping; shA.initialVelocity = 0.0;
+    shA.fromValue = (__bridge id)fromShadow;
+    shA.toValue = (__bridge id)toShadow;
+    shA.duration = shA.settlingDuration;
+    [cardLayer addAnimation:shA forKey:@"slKeyboardShadow"];
+    CGPathRelease(fromShadow);
+    CGPathRelease(toShadow);
+
+    CASpringAnimation *clipA = [CASpringAnimation animationWithKeyPath:@"cornerRadius"];
+    clipA.mass = mass; clipA.stiffness = stiffness; clipA.damping = damping; clipA.initialVelocity = 0.0;
+    clipA.fromValue = @(fromClipRadius);
+    clipA.toValue = @(targetClipRadius);
+    clipA.duration = clipA.settlingDuration;
+    [clipLayer addAnimation:clipA forKey:@"slKeyboardClipCorner"];
+
+    // 5) 到位后的收尾：收起时此刻才恢复操作件（把手出现在最终浮卡位置）
+    __weak SLWindow *weakSelf = self;
+    NSTimeInterval wait = MAX(0.05, settle + 0.02);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        SLWindow *ss = weakSelf;
+        if (!ss || seq != ss->_keyboardSeq || !ss->_open || ss->_closing) return;
+        if (!expand) {
+            ss->_keyboardFullscreen = NO;
+            [ss syncChromeFrame];
+            SLLog(@"[window] 键盘过渡完成 ⇒ 居中浮卡 可视=%.0fx%.0f 槽=%ld",
+                  target.size.width, target.size.height, (long)ss->_slot);
+        } else {
+            [ss syncChromeFrame];
+            SLLog(@"[window] 键盘过渡完成 ⇒ 全屏输入 可视=%.0fx%.0f 槽=%ld",
+                  target.size.width, target.size.height, (long)ss->_slot);
+        }
+    });
 }
 
 - (void)sceneHost:(id)host
@@ -4156,10 +4285,21 @@ static NSTimer *sSLDedupeTimer = nil;
             _mountedKeyboardStack = keyboardStack;
         }
     }
-    // v0.1.99：键盘层出现 ⇒ 顺滑铺满全屏输入；键盘层消失 ⇒ 缩回居中浮窗。
+    // v0.1.100：键盘层变化只在「变化」时处理一次；仅浮卡态铺满全屏输入，
+    // 悬挂/收纳态保持原样（悬挂仍是点一下回居中浮卡）。
     BOOL kbNow = (keyboardStack != nil);
-    if (kbNow != _keyboardFullscreen && _open && !_closing) {
-        [self sl_animateKeyboardFullscreen:kbNow];
+    if (kbNow != _keyboardSeen && _open && !_closing) {
+        _keyboardSeen = kbNow;
+        if (kbNow) {
+            if (_state == SLWindowStateFloat && !_dockRestoreBlocking) {
+                [self sl_animateKeyboardFullscreen:YES];
+            } else {
+                SLLog(@"[window] 键盘弹出 当前=%@ ⇒ 不进入键盘全屏（悬挂点一下回浮卡即可） 槽=%ld",
+                      SLWindowStateName(_state), (long)_slot);
+            }
+        } else if (_keyboardFullscreen) {
+            [self sl_animateKeyboardFullscreen:NO];
+        }
     }
     [_card setLoading:NO];
     if (!_loggedContentScale) {
