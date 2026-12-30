@@ -4616,6 +4616,9 @@ static NSTimer *sSLDedupeTimer = nil;
         stack.autoresizingMask = UIViewAutoresizingNone;
         [container addSubview:stack];
         _mountedSceneStack = stack;
+    } else if (!CGRectEqualToRect(stack.frame, container.bounds)) {
+        // v0.1.104：横竖切换复用同一个栈（不重挂宿主视图），只把帧对齐到新的画布尺寸。
+        stack.frame = container.bounds;
     }
     if (keyboardStack != _mountedKeyboardStack || (keyboardStack && keyboardStack.superview != container)) {
         [_mountedKeyboardStack removeFromSuperview];

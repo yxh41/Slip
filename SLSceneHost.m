@@ -941,8 +941,35 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
           landscape ? @"横屏浮窗" : @"竖屏浮窗", (long)orientation, (unsigned long)_generation);
     SLUpdateSceneSettings(_scene, YES, orientation);
 
-    CGSize canvas = SLHostedCanvasFrame(landscape).size;
-    UIView *stack = [[UIView alloc] initWithFrame:(CGRect){ CGPointZero, canvas }];
+    CGRect canvasFrame = SLHostedCanvasFrame(landscape);
+    CGSize canvas = canvasFrame.size;
+
+    // 🔴 v0.1.104：横竖切换只改画布尺寸，不重建、不重挂宿主视图。
+    // v0.1.103 及以前每次都 new 一份栈：presenter 路径会把 _UIScenePresentationView 从旧父视图摘下来再挂到新栈，
+    // layer 路径会整批销毁并重建 _UIContextLayerHostView（日志 sceneStack 构造 main=2 + 主栈=重挂）。
+    // 抖音这类把视频画面挂在独立 context 的播放器会在宿主视图重建时丢掉渲染面：
+    // 横屏（App 自己在做全屏转场、会重建播放视图）看起来正常，退出全屏回竖屏后却一直「加载中」，
+    // 必须滑到下一个视频重建播放器才恢复。这里改成原地改 frame/bounds 复用同一批宿主视图。
+    UIView *live = _currentSceneStack;
+    if (live && live.subviews.count > 0) {
+        live.frame = canvasFrame;
+        for (UIView *sub in live.subviews) sub.frame = (CGRect){ CGPointZero, canvas };
+        UIView *kb = _currentKeyboardStack;
+        if (kb && kb.subviews.count > 0) {
+            kb.frame = canvasFrame;
+            for (UIView *sub in kb.subviews) sub.frame = (CGRect){ CGPointZero, canvas };
+        } else {
+            kb = SLBuildKeyboardStack(_scene, canvas);
+            _currentKeyboardStack = kb;
+        }
+        SLLog(@"[host] 横竖切换 复用宿主视图（不重挂） 画布=%.0fx%.0f 主视图=%lu gen=%lu",
+              canvas.width, canvas.height, (unsigned long)live.subviews.count, (unsigned long)_generation);
+        [self publishStack:live keyboardStack:kb generation:_generation];
+        [self settleHostedOrientationForGeneration:_generation attempt:0];
+        return;
+    }
+
+    UIView *stack = [[UIView alloc] initWithFrame:canvasFrame];
     UIView *hostView = _presenterHostView ?: _fallbackHostView;
     if (hostView) {
         hostView.frame = stack.bounds;
@@ -955,12 +982,33 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
             stack = rebuilt;
             _currentKeyboardStack = kb;
             [self publishStack:stack keyboardStack:kb generation:_generation];
+            [self settleHostedOrientationForGeneration:_generation attempt:0];
             return;
         }
     }
     _currentSceneStack = stack;
     _currentKeyboardStack = SLBuildKeyboardStack(_scene, canvas);
     [self publishStack:stack keyboardStack:_currentKeyboardStack generation:_generation];
+    [self settleHostedOrientationForGeneration:_generation attempt:0];
+}
+
+/// v0.1.104：横竖切换后的收尾校正。
+/// App 偶发漏吃一次接口方向契约（clientSettings 报的方向和我们要的不一致），
+/// 0.45s 与 1.30s 各补推一次契约，把 App 从「旋转到一半」拉回来；一致则只记日志不动。
+- (void)settleHostedOrientationForGeneration:(NSUInteger)gen attempt:(NSUInteger)attempt {
+    if (gen != _generation || !_scene || _state == SLHostStateIdle || _state == SLHostStateReleasing) return;
+    if (attempt > 1) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((attempt == 0 ? 0.45 : 0.85) * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (gen != _generation || !_scene || _state == SLHostStateIdle || _state == SLHostStateReleasing) return;
+        UIInterfaceOrientation want = _hostedOrientation;
+        UIInterfaceOrientation got = SLHostedClientOrientation(_scene);
+        if (SLOrientationIsConcrete(got) && got == want) return;
+        SLLog(@"[host] 横竖收尾校正 第%lu次 App 报=%ld 目标=%ld ⇒ 补推方向契约 gen=%lu",
+              (unsigned long)(attempt + 1), (long)got, (long)want, (unsigned long)gen);
+        SLUpdateSceneSettings(_scene, YES, want);
+        [self settleHostedOrientationForGeneration:gen attempt:attempt + 1];
+    });
 }
 
 #pragma mark - layerManager KVO
