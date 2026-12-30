@@ -428,6 +428,8 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     NSUInteger _canvasSwitchSeq;
     // v0.1.108：Slip 刚强制切换方向的时刻（过渡期内忽略 App 反向报告，防抖）
     NSTimeInterval _hostedSwitchAt;
+    // v0.1.111：scene 被系统销毁后处于重试接管中（打开 10s 超时看门狗不能提前判失败）
+    BOOL _recovering;
 }
 
 - (instancetype)init {
@@ -462,6 +464,7 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     _orientationPollSeq = 0;
     _canvasSwitchSeq = 0;
     _hostedSwitchAt = 0.0;
+    _recovering = NO;
     [self invalidatePresenter];
     SLLog(@"[host] open bundle=%@ gen=%lu", bundleId, (unsigned long)gen);
 
@@ -471,7 +474,8 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     // 10s 超时保护：scene 一直不来就明确报失败，不留悬空态
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        if (_generation != gen || _state == SLHostStateLive) return;
+        // v0.1.111：正在重试接管时不判失败（由 recoverSceneForGeneration 自己按约 10s 窗口收尾）
+        if (_generation != gen || _state == SLHostStateLive || _recovering) return;
         NSString *reason = @"10s 内未拿到可用 FBScene";
         SLLog(@"[host] 失败 %@", reason);
         _state = SLHostStateIdle;
@@ -513,6 +517,7 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     _orientationPollSeq = 0;
     _canvasSwitchSeq = 0;
     _hostedSwitchAt = 0.0;
+    _recovering = NO;
     _state = SLHostStateIdle;
 
     if (hm && [hm respondsToSelector:@selector(disableHostingForRequester:)]) {
@@ -656,7 +661,8 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     if (bundleId.length > 1 && gen == _generation && _state != SLHostStateReleasing) {
         _state = SLHostStatePreparing;
         _probeSeq = 0;
-        SLLog(@"[host] scene 销毁 ⇒ 重试接管 %@（最多约 7s，不关窗） gen=%lu", bundleId, (unsigned long)gen);
+        _recovering = YES;
+        SLLog(@"[host] scene 销毁 ⇒ 重试接管 %@（最多约 10s，不关窗） gen=%lu", bundleId, (unsigned long)gen);
         [self recoverSceneForGeneration:gen bundleId:bundleId attempt:0];
         return;
     }
@@ -666,12 +672,13 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
 /// 找回同一 App 的新 scene 接管；找不到就退避重试并按需重发启动，超时才判失败。
 - (void)recoverSceneForGeneration:(NSUInteger)gen bundleId:(NSString *)bundleId attempt:(NSUInteger)attempt {
     if (gen != _generation || _state == SLHostStateReleasing || _state == SLHostStateIdle) return;
-    static const NSTimeInterval delays[] = { 0.15, 0.25, 0.35, 0.50, 0.70, 0.90, 1.10, 1.30, 1.50 };
+    static const NSTimeInterval delays[] = { 0.15, 0.25, 0.35, 0.50, 0.70, 0.90, 1.10, 1.30, 1.50, 1.70, 1.90 };
     NSUInteger count = sizeof(delays) / sizeof(delays[0]);
     FBScene *scene = (attempt == 0) ? nil : SLFindScene(bundleId);   // attempt 0 先等一退避，别抓到正在销毁的那条
     BOOL alive = scene != nil;
     if (alive && [scene respondsToSelector:@selector(isValid)]) alive = [scene isValid];
     if (alive) {
+        _recovering = NO;
         _state = SLHostStatePreparing;
         _scene = nil;
         _settingsApplied = NO;
@@ -696,7 +703,7 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
         return;
     }
     // App 进程可能随 scene 一起退出：在若干次尝试节点重新拉起（失败也无妨，继续探测）
-    if (attempt == 2 || attempt == 5) {
+    if (attempt == 2 || attempt == 5 || attempt == 8) {
         SLLog(@"[host] scene 重生 重发启动 %@ attempt=%lu gen=%lu", bundleId, (unsigned long)attempt, (unsigned long)gen);
         SLLaunchTarget(bundleId);
     }
@@ -708,6 +715,7 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
 }
 
 - (void)failAfterSceneDeathForGeneration:(NSUInteger)gen bundleId:(NSString *)bundleId {
+    _recovering = NO;
     _state = SLHostStateIdle;
     _activeBundleId = nil;
     dispatch_async(dispatch_get_main_queue(), ^{

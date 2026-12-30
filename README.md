@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.110）
+# 轻窗 Slip（PoC · v0.1.111）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -88,6 +88,11 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.111**：重试接管被打开 10s 看门狗提前杀掉 —— **`_recovering` 期间跳过 10s 超时 + 重试窗口扩到约 10s**
+  - **真机日志（v0.1.110）**：`21:07:49.125 LIVE` → `49.919 右下挂靠` → `50.695 受保护 scene 被销毁` → `50.695 scene 销毁 ⇒ 重试接管 …（最多约 7s，不关窗）` → `51.107 重发启动 attempt=2` → `52.680 重发启动 attempt=5` → **`54.521 [host] 失败 10s 内未拿到可用 FBScene` → `托管失败` → 关窗**。重试刚进行 3.8s，就被 `openBundleId:` 开头注册的 **10s 开窗看门狗**（44.502 + 10s = 54.502，只判断 `_state != Live` 就判失败）提前杀掉了；重试窗口 7s 本身也偏短（抖音冷启动 scene 要约 4.5s 才出现）。
+  - **修法 ①**：`SLSceneSession` 新增 `_recovering` 标记，`protectedSceneDidDie` 进入重试时置 YES，接管成功 / 最终失败 / 开窗 / 关窗时清 NO；`openBundleId:` 的 10s 超时闭包遇到 `_recovering` 直接返回，不再提前判失败。
+  - **修法 ②**：重试退避延长到 11 挡（0.15…1.90s，合计约 10.3s），重发启动节点扩为 attempt 2 / 5 / 8；日志 `[host] scene 销毁 ⇒ 重试接管 %@（最多约 10s，不关窗） gen=%lu`。
+  - **修法 ③（v0.1.110 已有）**：重试前 `SLFindScene` 只认有效 scene（失效 default scene 记 -100 分不再抢占）；`probeForGeneration` 拿到失效 scene 视为未找到继续退避。
 - **v0.1.110**：打开浮窗秒关真因修复 —— **scene 被系统销毁后重试接管（重发启动）**，基线仍为 v0.1.103
   - **真机日志（v0.1.109）**：`20:18:00.647 [host] LIVE gen=2` → `[keeper] 方向契约 上膛` → `20:18:01.443 形态 右下挂靠` → `20:18:01.544 [keeper] 受保护 scene 被销毁` → `[window] 托管失败 受保护 scene 被系统销毁` → `close 动画=粒子消散`。即：打开链路、Live 上膛、强制钩子都正常（上膛后没有出现强制改写日志），是托管 scene 在 Live 约 0.9s 后被系统真的销毁了，旧版直接判失败关窗 ⇒ 秒关。v0.1.109 去掉重试接管后该路径必然关窗。
   - **修法**：恢复 `protectedSceneDidDie` 的重试接管（约 7s 退避窗口：0.15/0.25/0.35/0.5/0.7/0.9/1.1/1.3/1.5s），窗口不关；逐次 `SLFindScene` 找回同 App 新 scene（有效 scene 优先，跳过已失效 default scene），拿到即走 `activateScene:` 重新保护 → 方向契约 → presenter/宿主 → 重新发布画面；找不到时在第 2、5 次尝试重发 `SLLaunchTarget`（App 进程可能随 scene 一起退出），全部失败才 `didFailBundleId` 关窗。
@@ -1260,6 +1265,11 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
     - 浮卡出现时**看不到**两枚圆弧（不常显）；手指按到卡片左下/右下角的圆弧位置（约 40×40 命中框内）⇒ 圆弧亮出，日志 `[window] 角落手柄 碰到圆弧 ⇒ 显示（侧=左/右）`；按住不放一直显示；松手约 0.6s 后淡出（`[window] 角落手柄 松手 0.6s 后淡出隐藏（碰圆弧再出现）`）。
     - 按住圆弧拖动 ⇒ 照旧拉伸改变卡片大小；松手后 0.6s 圆弧淡出。
     - 抓横条把手拖动卡片 ⇒ 圆弧**不出现**（若正好在显示会立刻收起，日志 `[window] 角落手柄 把手移动中 ⇒ 收起不显示`）；松手停住后圆弧也不自动冒出来。
+26w. **v0.1.111 逐项验收（重试接管不再被 10s 看门狗提前杀掉）**：
+    - 冷开抖音浮窗：若仍出现 `[keeper] 受保护 scene 被销毁`，应看到 `[host] scene 销毁 ⇒ 重试接管 com.ss.iphone.ugc.Aweme（最多约 10s，不关窗） gen=…`，随后允许出现 1~3 次 `[host] scene 重生 重发启动 … attempt=2/5/8`，**不再出现** `[host] 失败 10s 内未拿到可用 FBScene` 提前关窗；拿到新 scene 后出现 `[host] scene 重生 接管 …` → `[host] LIVE gen=…` → `[keeper] 方向契约 上膛（Live…）` → `[window] 已装入 sceneStack …`，窗口保持打开。
+    - 重试窗口内确实没有任何可用 scene：约 10s 后才出现 `[host] scene 重生失败 …` 与 `[window] 托管失败 受保护 scene 被系统销毁` 关窗。
+    - 横屏视频整改回归：抖音全屏即时响应、横屏期间持续强制方向契约、退出全屏不卡加载、横竖切换复用宿主视图正常。
+    - 其余回归：悬挂/收纳/键盘全屏、多窗口、关窗重开均正常。
 26v. **v0.1.110 逐项验收（scene 被销毁后重试接管，打开浮窗不再关窗）**：
     - 冷启动从桌面打开抖音浮窗：若日志出现 `[keeper] 受保护 scene 被销毁`，应紧跟 `[host] scene 销毁 ⇒ 重试接管 com.ss.iphone.ugc.Aweme（最多约 7s，不关窗） gen=…`，随后（必要时 `[host] scene 重生 重发启动 …` 后）出现 `[host] scene 重生 接管 sceneID:… attempt=… gen=…`、`[host] LIVE gen=…`、`[keeper] 方向契约 上膛（Live…）`、`[window] 已装入 sceneStack …`，窗口**不关闭**、正常显示并播放。
     - 打开优酷/微信等其他 App 浮窗同样不秒关；若 7s 内确实拿不到任何可用 scene，才出现 `[host] scene 重生失败 …` 与 `[window] 托管失败 …` 关窗。
