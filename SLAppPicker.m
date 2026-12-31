@@ -6,15 +6,15 @@
 
 #pragma mark - 网格单元（v0.1.130）
 
-/// 启动台式图标格：56pt 圆角 App 图标 + 下方 11pt 名称；已收藏的右上角带可点 ★ 徽标。
+/// 启动台式图标格：56pt 圆角 App 图标 + 下方 11pt 名称；v0.1.131 起已收藏的用「玻璃光环」标
+/// （图标外 1.5pt 细描边、与图标留 2.5pt 间隙，不占图标本体、不挡视线；取消靠长按）。
 /// 取不到图标时退回「首字占位块」，不画空白格。
 @interface SLAppGridCell : UICollectionViewCell
 @property (nonatomic, strong) UIImageView *iconView;
 @property (nonatomic, strong) UILabel *glyphLabel;
 @property (nonatomic, strong) UILabel *nameLabel;
-@property (nonatomic, strong) UIButton *starButton;
+@property (nonatomic, strong) UIView *ringView;      // v0.1.131：收藏光环（图标外细描边）
 @property (nonatomic, assign) CGFloat iconSide;
-@property (nonatomic, copy) void (^onStarTap)(void);
 - (void)configureName:(NSString *)name icon:(UIImage *)icon favorite:(BOOL)favorite;
 @end
 
@@ -25,6 +25,14 @@
     if (!self) return nil;
     self.backgroundColor = [UIColor clearColor];
     self.contentView.clipsToBounds = NO;
+
+    _ringView = [[UIView alloc] initWithFrame:CGRectZero];
+    _ringView.backgroundColor = [UIColor clearColor];
+    _ringView.userInteractionEnabled = NO;
+    _ringView.layer.borderWidth = 1.5;
+    _ringView.layer.cornerCurve = kCACornerCurveContinuous;
+    _ringView.hidden = YES;
+    [self.contentView addSubview:_ringView];
 
     _iconView = [[UIImageView alloc] initWithFrame:CGRectZero];
     _iconView.contentMode = UIViewContentModeScaleAspectFit;
@@ -45,21 +53,7 @@
     _nameLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     [self.contentView addSubview:_nameLabel];
 
-    _starButton = [UIButton buttonWithType:UIButtonTypeCustom];
-    _starButton.titleLabel.font = [UIFont systemFontOfSize:12.0];
-    [_starButton setTitle:@"★" forState:UIControlStateNormal];
-    [_starButton setTitleColor:[UIColor systemYellowColor] forState:UIControlStateNormal];
-    _starButton.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.46];
-    _starButton.layer.cornerRadius = 10.0;
-    _starButton.layer.cornerCurve = kCACornerCurveContinuous;
-    _starButton.hidden = YES;
-    [_starButton addTarget:self action:@selector(starTapped) forControlEvents:UIControlEventTouchUpInside];
-    [self.contentView addSubview:_starButton];
     return self;
-}
-
-- (void)starTapped {
-    if (self.onStarTap) self.onStarTap();
 }
 
 - (void)configureName:(NSString *)name icon:(UIImage *)icon favorite:(BOOL)favorite {
@@ -74,7 +68,7 @@
         self.glyphLabel.hidden = NO;
         self.glyphLabel.text = (name.length > 0) ? [name substringToIndex:1] : @"?";
     }
-    self.starButton.hidden = !favorite;
+    self.ringView.hidden = !favorite;
     [self setNeedsLayout];
 }
 
@@ -91,7 +85,10 @@
     self.glyphLabel.layer.cornerCurve = kCACornerCurveContinuous;
     self.glyphLabel.font = [UIFont systemFontOfSize:round(side * 0.40) weight:UIFontWeightMedium];
     self.nameLabel.frame = CGRectMake(0.0, CGRectGetMaxY(iconFrame) + 4.0, w, 14.0);
-    self.starButton.frame = CGRectMake(CGRectGetMaxX(iconFrame) - 15.0, -2.0, 20.0, 20.0);
+    // v0.1.131：收藏光环 —— 图标外扩 2.5pt 的 1.5pt 描边，圆角跟着放大同一数值
+    self.ringView.frame = CGRectInset(iconFrame, -2.5, -2.5);
+    self.ringView.layer.cornerRadius = self.iconView.layer.cornerRadius + 2.5;
+    self.ringView.layer.borderColor = [UIColor labelColor].CGColor;
 }
 
 - (void)setHighlighted:(BOOL)highlighted {
@@ -244,7 +241,7 @@
     [self.view addSubview:_emptyLabel];
 
     _hintLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    _hintLabel.text = @"长按图标收藏，点右上角 ★ 取消";
+    _hintLabel.text = @"长按图标收藏，再长按取消";
     _hintLabel.textAlignment = NSTextAlignmentCenter;
     _hintLabel.font = [UIFont systemFontOfSize:11.0];
     _hintLabel.textColor = [UIColor tertiaryLabelColor];
@@ -466,8 +463,6 @@
     NSString *name = app[@"name"] ?: bid;
     cell.iconSide = self.iconSide;
     [cell configureName:name icon:SLAppIconForBundleId(bid) favorite:[self.favorites containsObject:bid]];
-    __weak SLAppGridController *ws = self;
-    cell.onStarTap = ^{ [ws toggleFavoriteForBid:bid]; };
     return cell;
 }
 
