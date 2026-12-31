@@ -5545,7 +5545,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         CGRect t = CGRectZero, b = CGRectZero, sm = CGRectZero;
         SLSplitSolveLayout([self slScreenSize], SLSplitCurrentRatio(), &t, &b, &sm);
         CGRect slot = (_slot == 0) ? t : b;
-        CGSize cv = SLSplitCanvasForSlot(slot.size, SLSceneCanvasSize());
+        CGSize cv = SLSplitCanvasForSlot(slot, SLSceneCanvasSize());
         [_card sl_setCanvasSize:cv];
         [self sl_splitPrepareFloatForLayout];
         _splitSlot = _slot;
