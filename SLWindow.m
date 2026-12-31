@@ -1400,6 +1400,10 @@ static NSString *SLDismissFullscreenForSmallWindow(NSString *bundleId) {
     // 在方法里加冷却，只认第一次，第二条路直接丢弃（日志可证）。
     CFAbsoluteTime _lastRotateTapTime;
     NSUInteger _rotateTapLogCount;
+    // v0.1145：退出横屏按钮同样被两条路各调一次（日志 `手动退出横屏浮窗` 4ms 内来两条、
+    // `只手写竖屏契约` 也两条 ⇒ 同一帧写两次 settings）；加同款 0.30s 冷却，只认第一条。
+    CFAbsoluteTime _lastExitTapTime;
+    NSUInteger _exitTapLogCount;
     // v0.1.103 连续几何弹簧：切画布前抓旧视觉几何，过渡期隐藏操作件，弹簧收尾后恢复
     BOOL _videoChromeHidden;
     CGPoint _videoFromCenter;
@@ -5167,6 +5171,19 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
 /// 手动兜底「退出横屏」按钮
 - (void)sl_exitVideoLandscapeTapped {
     if (!_videoLandscape) return;
+    // v0.1.145：两条调用路（全局控制通道 + UIButton target-action）各来一次，v0.1.144 日志
+    // `20:51:06.561` / `06.565`、`20:52:00.365` / `00.368` 都是两条 —— 会给 App 连写两次
+    // 竖屏契约（4ms 内两次 updateSettings）。0.30s 冷却，只认第一条。
+    CFAbsoluteTime tapNow = CFAbsoluteTimeGetCurrent();
+    if (_lastExitTapTime > 0 && tapNow - _lastExitTapTime < 0.30) {
+        if (_exitTapLogCount < 8) {
+            _exitTapLogCount++;
+            SLLog(@"[window] 退出横屏按钮重复触发 丢弃（间隔 %.0fms < 300ms） 槽=%ld",
+                  (tapNow - _lastExitTapTime) * 1000.0, (long)_slot);
+        }
+        return;
+    }
+    _lastExitTapTime = tapNow;
     SLLog(@"[window] 手动退出横屏浮窗 槽=%ld", (long)_slot);
     // v0.1.139：告诉会话「这是用户手动要的竖屏」⇒ 12s 宽限期（App 还会继续报 mask=8，
     // 那期间只信 App 自报的 effective 竖屏，不信陈旧 mask，避免浮卡被弹回横屏宽条）。

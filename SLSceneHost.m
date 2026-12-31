@@ -190,6 +190,15 @@ static BOOL SLMaskIsPortraitOnly(NSUInteger mask) {
         (mask & ((1u << UIInterfaceOrientationLandscapeLeft) | (1u << UIInterfaceOrientationLandscapeRight))) == 0;
 }
 
+/// v0.1.145：只读 clientSettings 的 sb_effectiveInterfaceOrientation（App 自己报的「我现在是竖还是横」）。
+static UIInterfaceOrientation SLHostedEffectiveOrientation(FBScene *scene) {
+    id cs = nil;
+    if ([scene respondsToSelector:@selector(clientSettings)]) cs = [scene clientSettings];
+    if (!cs) cs = [scene valueForKey:@"_clientSettings"];
+    if (!cs) return UIInterfaceOrientationUnknown;
+    return SLReadOrientationGetter(cs, @"sb_effectiveInterfaceOrientation");
+}
+
 /// 读托管 App clientSettings 自己上报的方向：effective → preferred → 唯一 mask。
 /// v0.1.140：拆成 Ex 版，`allowMaskFallback=NO` 时**不认**「唯一 mask」兜底（竖屏锁定期间用）。
 static UIInterfaceOrientation SLHostedClientOrientationEx(FBScene *scene, BOOL allowMaskFallback) {
@@ -611,6 +620,8 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     // v0.1.144：竖→横 方向变化的「待确认」状态（防把 Slip 自己写进去的契约回声当用户全屏）
     UIInterfaceOrientation _pendingLandscapeOrientation;
     CFAbsoluteTime _pendingLandscapeSince;
+    // v0.1.145：手动退出待确认期间「App 还横着 ⇒ 先别切画布」日志限次
+    BOOL _portraitGateLogged;
 }
 
 - (instancetype)init {
@@ -1169,6 +1180,22 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
                   (unsigned long)maskNow, (unsigned long)gen);
         }
     }
+    // v0.1.145：手动退出横屏待确认期间，**App 自己还是横屏（effective 横）就先不切画布**。
+    // v0.1.144 日志实证：抖音 `20:51:24.567` / `28.754` 写契约后 15~20ms 就报 `effective=3 mask=2`
+    // （只是支持的 mask 变成只竖屏，App 自己还没转），窗口立刻把画布切成 390x844 ⇒ App 的全屏播放器
+    // 被硬塞进竖卡（抖音视频黑、B 站布局错乱、全屏按钮点不动）。现在只认 App 自己报的 effective 竖屏，
+    // mask 只竖屏不再当「已经退出」；实在不转就等 1.6s 超时兜底。
+    if (_pendingPortraitExit) {
+        UIInterfaceOrientation effNow = SLHostedEffectiveOrientation(_scene);
+        if (SLOrientationIsConcrete(effNow) && UIInterfaceOrientationIsLandscape(effNow)) {
+            if (!_portraitGateLogged) {
+                _portraitGateLogged = YES;
+                SLLog(@"[host] 手动退出待确认 ⇒ App 自己还是横屏（effective=%ld mask=%lu）⇒ 先不切画布，等它自己转竖 gen=%lu",
+                      (long)effNow, (unsigned long)maskNow, (unsigned long)gen);
+            }
+            return;
+        }
+    }
     UIInterfaceOrientation o = SLHostedClientOrientationEx(_scene, !_manualPortraitSticky && _sawPortraitMask);
     // v0.1.144：竖→横 要先「复看一次」确认（0.17s 后仍是横屏才认）。
     // v0.1.143 日志实证（哔哩哔哩）：手动退出横屏后 `effective` 每 ~0.25s 在 1↔3 之间来回翻
@@ -1409,20 +1436,23 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
 
 /// v0.1.143：手动「退出横屏」第一步 —— **只把竖屏契约写给 App，不切画布**，
 /// 等 App 自己回竖屏（它报 `方向变化 ⇒ 1` 时窗口会走和 App 自带退出完全同一条路）；
-/// 0.45s 内 App 没回竖屏（哔哩哔哩那种不退全屏播放器的）就超时兜底，直接通知窗口切竖屏。
+/// 超时兜底直接通知窗口切竖屏（App 一直不肯回竖屏时）。
+/// v0.1.145：超时 0.45s → 1.6s —— v0.1.144 日志：B 站 `20:52:00.366` 点退出，App 到 `04.962`
+/// 才自己报 effective 竖屏，0.45s 兜底在 App 还没转竖时就把画布切成 390x844（结果它全屏按钮点不动）。
 - (void)requestHostedPortraitExit {
     if (_state != SLHostStateLive || !_scene || !_hostedLandscape) return;
     _pendingPortraitExit = YES;
-    SLLog(@"[host] 只手写竖屏契约（不切画布）⇒ 等 App 自己回竖屏，最多等 0.45s gen=%lu",
+    _portraitGateLogged = NO;
+    SLLog(@"[host] 只手写竖屏契约（不切画布）⇒ 等 App 自己回竖屏，最多等 1.6s gen=%lu",
           (unsigned long)_generation);
     SLUpdateSceneSettings(_scene, YES, UIInterfaceOrientationPortrait);
     NSUInteger gen = _generation;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.6 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         if (gen != _generation || !_pendingPortraitExit) return;
         _pendingPortraitExit = NO;
         if (_state != SLHostStateLive || !_hostedLandscape) return;
-        SLLog(@"[host] 手动退出横屏 0.45s 超时（App 没自己回竖屏）⇒ 兜底通知窗口切竖屏 gen=%lu",
+        SLLog(@"[host] 手动退出横屏 1.6s 超时（App 没自己回竖屏）⇒ 兜底通知窗口切竖屏 gen=%lu",
               (unsigned long)gen);
         id<SLSceneHostDelegate> d = self.delegate;
         if ([d respondsToSelector:@selector(sceneHost:didObserveHostedOrientation:bundleId:generation:)]) {
