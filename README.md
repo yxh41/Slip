@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.140）
+# 轻窗 Slip（PoC · v0.1.141）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -87,6 +87,11 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 `mszhangopopop/gracesplit`（收纳条形态）。
 
 ## 逐版记录
+
+- **v0.1.141**：重开浮窗「一开就是横屏宽条」（哔哩哔哩还停在横屏全屏播放器里）
+  - **v0.1.140 日志实证**：`19:16:31.852` 手动退出横屏后竖屏锁定生效（`mask` 一直 8、没再被弹回），但用户 `19:16:42.816` 上滑关窗、`19:16:47.401` 重新打开 ⇒ **新会话 `_manualPortraitSticky` 清零、mask 一上来就是 8** ⇒ `19:16:47.517`（presenter 就绪后 116ms）`唯一 mask 兜底 ⇒ 3` ⇒ 浮窗一开就是横屏宽条（`视频横屏 展开 ⇒ 367x170`）。同一天第一次开 B 站是 `mask=2` 起的，所以只有「App 还卡在全屏播放器里时重开」才中招。
+  - **改法**：加「**竖屏基线**」`_sawPortraitMask` —— 本会话必须**出现过只竖屏 mask**，才认「唯一 mask」兜底判出的横屏（`SLHostedClientOrientationEx(scene, !_manualPortraitSticky && _sawPortraitMask)`）。开窗时 mask=8 一律先按竖屏起（日志 `开窗未见竖屏基线（mask=8）⇒ 不认「唯一 mask」兜底的横屏，先按竖屏起`），等 App 真的回到只竖屏界面（`竖屏基线建立（mask=2）`）之后，再出现 mask=8 才算用户点了全屏。抖音那条路走 `preferred=3`（`effective=3 preferred=3 mask=8`），不经兜底，不受影响。
+  - **验收**：哔哩哔哩停在全屏播放器里时关掉浮窗再打开 ⇒ 浮窗是竖卡（不是一开就横条），日志先 `开窗未见竖屏基线`；在 B 站里点退出全屏（`竖屏基线建立`）后再点全屏 ⇒ 正常转横屏。
 
 - **v0.1.140**：抖音「layer KVO 绕过 presenter 闸」（闸的漏网口）＋ 哔哩哔哩手动退出横屏后被弹回（竖屏锁定）
   - **① 抖音仍卡加载的真正原因（v0.1.139 日志实证）**：`18:46:07.750` 第二次开抖音，`07.755 presenter 未定 ⇒ 暂不发布`（闸生效），但 `07.839` 直接 `层签名变化 主=m|contextID:178962355` → `sceneStack 构造 main=1` → `07.844` 再一次 `main=2` + 两次 `已装入 sceneStack 主栈=重挂`。**v0.1.138 的闸只加在 `pollLayersForGeneration:` 里，而 `observeValueForKeyPath:`（layerManager.layers 的 KVO）是另一条直接调 `tryPublishFromLayersForGeneration:` 的路**，84ms 就把会话推成 `Live` ⇒ `acquirePresenterForGeneration` 永远放弃 presenter（0.10s 才起步）⇒ 退回拼层 + 重建重挂 ⇒ 卡加载。对照同一次开窗的另 4 次（18:45:02 / 18:46:18 / 18:47:47 / 18:48:01）都走到了 `presenter 宿主就绪 → 主=presenter`，全程只有 `主栈=复用`。**改法**：KVO 里补同一道闸（`!_presenterResolved && _presenterWaitPolls < 25` 就只记一条 `layer KVO 来早了` 直接 return，让 `pollLayers` 的 0.08s 重试链去发布）。

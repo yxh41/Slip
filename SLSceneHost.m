@@ -183,6 +183,13 @@ static NSUInteger SLHostedClientMask(FBScene *scene) {
     return SLReadOrientationMask(cs, @"supportedInterfaceOrientations");
 }
 
+/// v0.1.141：mask 是否「只允许竖屏」
+static BOOL SLMaskIsPortraitOnly(NSUInteger mask) {
+    return mask != 0 &&
+        (mask & ((1u << UIInterfaceOrientationPortrait) | (1u << UIInterfaceOrientationPortraitUpsideDown))) != 0 &&
+        (mask & ((1u << UIInterfaceOrientationLandscapeLeft) | (1u << UIInterfaceOrientationLandscapeRight))) == 0;
+}
+
 /// 读托管 App clientSettings 自己上报的方向：effective → preferred → 唯一 mask。
 /// v0.1.140：拆成 Ex 版，`allowMaskFallback=NO` 时**不认**「唯一 mask」兜底（竖屏锁定期间用）。
 static UIInterfaceOrientation SLHostedClientOrientationEx(FBScene *scene, BOOL allowMaskFallback) {
@@ -596,6 +603,9 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     NSUInteger _stickyLogCount;
     // v0.1.140：layer KVO 被 presenter 闸挡住时的日志限次（并发路径也要守闸）
     BOOL _kvoGateLogged;
+    // v0.1.141：竖屏基线 —— 本会话见过「只竖屏」mask 之后才认「唯一 mask」兜底判横屏
+    BOOL _sawPortraitMask;
+    BOOL _noBaselineLogged;
 }
 
 - (instancetype)init {
@@ -637,6 +647,8 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     _portraitMaskSince = 0;
     _stickyLogCount = 0;
     _kvoGateLogged = NO;
+    _sawPortraitMask = NO;   // v0.1.141：新会话重新攒竖屏基线
+    _noBaselineLogged = NO;
     [self invalidatePresenter];
     SLLog(@"[host] open bundle=%@ gen=%lu", bundleId, (unsigned long)gen);
 
@@ -1106,9 +1118,7 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
 - (void)maintainManualPortraitSticky {
     if (!_manualPortraitSticky) return;
     NSUInteger mask = SLHostedClientMask(_scene);
-    BOOL portraitOnly = mask != 0 &&
-        (mask & ((1u << UIInterfaceOrientationPortrait) | (1u << UIInterfaceOrientationPortraitUpsideDown))) != 0 &&
-        (mask & ((1u << UIInterfaceOrientationLandscapeLeft) | (1u << UIInterfaceOrientationLandscapeRight))) == 0;
+    BOOL portraitOnly = SLMaskIsPortraitOnly(mask);
     if (!portraitOnly) {
         _portraitMaskSince = 0;
         return;
@@ -1134,7 +1144,26 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
 - (void)observeHostedOrientationForGeneration:(NSUInteger)gen {
     if (gen != _generation || _state != SLHostStateLive || !_scene) return;
     [self maintainManualPortraitSticky];
-    UIInterfaceOrientation o = SLHostedClientOrientationEx(_scene, !_manualPortraitSticky);
+    // v0.1.141：竖屏基线 —— 本会话里 App 必须**出现过「只竖屏」**，才认「唯一 mask」兜底判出的横屏。
+    // 为什么（v0.1.140 日志实证）：哔哩哔哩被手动退出横屏后，App 还停在横屏全屏播放器里，
+    // mask 一直是 8；用户上滑关掉浮窗再重新打开（19:16:47.401），新会话 mask 一上来就是 8
+    // ⇒ 116ms 后 `唯一 mask 兜底 ⇒ 3` ⇒ 浮窗一开就是横屏宽条。开窗时 mask=8 无法区分
+    // 「刚打开」和「用户点了全屏」，所以一律先按竖屏起，等见过竖屏再把 mask=8 当进全屏。
+    NSUInteger maskNow = SLHostedClientMask(_scene);
+    if (SLMaskIsPortraitOnly(maskNow)) {
+        if (!_sawPortraitMask) {
+            _sawPortraitMask = YES;
+            SLLog(@"[host] 竖屏基线建立（mask=%lu）⇒ 之后 mask 变横才算用户真的进全屏 gen=%lu",
+                  (unsigned long)maskNow, (unsigned long)gen);
+        }
+    } else if (!_sawPortraitMask && !_manualPortraitSticky && maskNow != 0) {
+        if (!_noBaselineLogged) {
+            _noBaselineLogged = YES;
+            SLLog(@"[host] 开窗未见竖屏基线（mask=%lu）⇒ 不认「唯一 mask」兜底的横屏，先按竖屏起 gen=%lu",
+                  (unsigned long)maskNow, (unsigned long)gen);
+        }
+    }
+    UIInterfaceOrientation o = SLHostedClientOrientationEx(_scene, !_manualPortraitSticky && _sawPortraitMask);
     if (SLOrientationIsConcrete(o) && o != _lastClientOrientation) {
         _lastClientOrientation = o;
         SLLog(@"[host] 托管 App 方向变化 ⇒ %ld bundle=%@ gen=%lu（系统不变）",
