@@ -519,6 +519,7 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     UIView *_presenterHostView;
     NSUInteger _presenterWaitSeq;
     BOOL _presenterResolved;
+    NSUInteger _presenterWaitPolls;   // v0.1.138：presenter 未定期内 layer 路径的等待轮数（上限 25）
     // v0.1.102：托管场景方向契约与 clientSettings 方向轮询
     BOOL _hostedLandscape;
     UIInterfaceOrientation _hostedOrientation;
@@ -893,6 +894,23 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
     if (gen != _generation) return;
     if (_state == SLHostStateIdle || _state == SLHostStateReleasing || _state == SLHostStateLive) return;
     if (!_scene) return;
+    // v0.1.138：presenter 还在争取期间（0.10s 起步、最多 10 轮）**不许 layer 拼装路径抢先发布**。
+    // 真机日志（v0.1.137）：抖音开窗 72ms layer 就到了，tryPublishFromLayers 抢先发布 ⇒ 状态变 Live
+    // ⇒ acquirePresenterForGeneration 第一行 `if (_state == Live) return;` 永久放弃 presenter，
+    // 之后每次层集合变化都走 SLBuildSceneStack 重建整个栈 + 摘挂重装 + 内容淡入（退出全屏「卡加载」）。
+    // 等 presenter 有结论（拿到 host 或 10 轮后 enableFallbackHosting 放弃）再发布；最多等 25 轮兜底。
+    if (!_presenterResolved && _presenterWaitPolls < 25) {
+        _presenterWaitPolls++;
+        if (_presenterWaitPolls == 1) {
+            SLLog(@"[host] presenter 未定 ⇒ 暂不发布 layer 栈（避免抢跑成 Live 丢掉 presenter 通道）gen=%lu",
+                  (unsigned long)gen);
+        }
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [self pollLayersForGeneration:gen];
+        });
+        return;
+    }
     if ([self tryPublishFromLayersForGeneration:gen]) return;
     if (_layerWaitSeq == 0) {
         SLLog(@"[host] 暂无可渲染 layer，等 KVO/退避重试（不再反复 updateSettings）");
@@ -914,6 +932,7 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
     _presentationManager = nil;
     _presenterResolved = NO;
     _presenterWaitSeq = 0;
+    _presenterWaitPolls = 0;   // v0.1.138
     if (host) [host removeFromSuperview];
     SLInvalidatePresenter(pres);
 }
@@ -1236,9 +1255,23 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
     if (landscape && !SLOrientationIsConcrete(orientation)) orientation = UIInterfaceOrientationLandscapeRight;
     if (!landscape) orientation = UIInterfaceOrientationPortrait;
     BOOL changed = (landscape != _hostedLandscape) || (orientation != _hostedOrientation);
+    if (!_scene || !changed) return;
+    // v0.1.138：从「旋转显示」状态切画布时，先在**当前画布**上把 transform 摘掉，
+    // 下一轮 runloop 再改画布尺寸。v0.1.137 真机日志：旋转着退出横屏时主线程卡了 1.76s
+    // （26.363 退出 → 28.123 才有下一条日志，0.35s 收尾块也拖到 28.139）——
+    // 顶着 90° transform 的宿主视图同时改 transform 和尺寸，把远端同步重排全压在一帧里。
+    if (_canvasRotation != 0 && _currentSceneStack.subviews.count > 0) {
+        SLLog(@"[host] 切换画布前先拆旋转 ⇒ 0（分两轮：先复位 transform，再改画布尺寸）gen=%lu",
+              (unsigned long)_generation);
+        _canvasRotation = 0;
+        [self applyHostedCanvasRotation];   // 仍用旧的 _hostedLandscape，只做复位
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self setHostedLandscape:landscape orientation:orientation];
+        });
+        return;
+    }
     _hostedLandscape = landscape;
     _hostedOrientation = orientation;
-    if (!_scene || !changed) return;
 
     SLLog(@"[host] 托管场景横竖切换 ⇒ %@ orientation=%ld（仅托管 scene，系统仍竖屏）gen=%lu",
           landscape ? @"横屏浮窗" : @"竖屏浮窗", (long)orientation, (unsigned long)_generation);

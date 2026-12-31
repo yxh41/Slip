@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.137）
+# 轻窗 Slip（PoC · v0.1.138）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -87,6 +87,13 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 `mszhangopopop/gracesplit`（收纳条形态）。
 
 ## 逐版记录
+
+- **v0.1.138**：让抖音一定走 presenter 宿主（②）＋ 旋转着退出横屏不再卡 1.7s（③）
+  - **② presenter 被 layer 路径抢跑（v0.1.137 日志实证）**：`17:36:10.791` 抖音开窗 72ms 就把 layer 报上来，`tryPublishFromLayersForGeneration` 抢先发布 ①→ `_state = Live` ⇒ `acquirePresenterForGeneration` 第一行 `if (_state == Live) return;` 永久放弃 presenter；而 B 站那次（layer 来得晚）才走到 `presenter 宿主就绪 → 主=presenter`。**拼层路径每次层集合变化都 `SLBuildSceneStack` 重建整栈 + 摘挂 + `内容淡入`**（`17:36:19.283 main=2 → 已装入 sceneStack 主栈=重挂`），v0.1.104/119 那套「原地改 frame 不重挂」只在 presenter 路径生效 ⇒ 抖音退出全屏「卡加载、要滑到下一个视频」。
+  - **改法**：`pollLayersForGeneration:` 里加闸 —— `if (!_presenterResolved && _presenterWaitPolls < 25)` 就只每 0.08s 重排一次、**不发布**（`_presenterWaitPolls` 25 轮 = 2s 兜底，正常 presenter 最迟 1s 定型）。等 presenter 有结论（拿到 host ⇒ `_presenterResolved=YES`，或 10 轮失败 ⇒ `enableFallbackHosting` 也置 YES）再走 `tryPublishFromLayers`。日志 `[host] presenter 未定 ⇒ 暂不发布 layer 栈（避免抢跑成 Live 丢掉 presenter 通道）gen=2`。
+  - **③ 旋转着切画布卡 1.76s**：`17:37:26.363` 退出横屏 → 下一条日志 `28.123`；本该 26.71 的 0.35s 收尾块拖到 28.139，两次重排踢挤在 28.187 同一毫秒；对照 `17:36:23.869` 那次旋转=0 的退出全程只 0.5s。原因：顶着 ±90° transform 的宿主视图被**同一帧里**既复位 transform 又改画布尺寸。改法：`setHostedLandscape:` 开头发现 `_canvasRotation != 0` 就先只把旋转拆掉（`_canvasRotation = 0` + `applyHostedCanvasRotation` 复位到**当前**画布），`dispatch_async` 下一轮 runloop 再递归调进来真正切画布。日志 `[host] 切换画布前先拆旋转 ⇒ 0（分两轮：先复位 transform，再改画布尺寸）gen=2`。
+  - 本版**不动**旋转按钮 / 记住的旋转 / mask 判竖屏（v0.1.137 的行为保持），②③ 单独验。
+  - **验收**：抖音开窗 ⇒ 日志出现 `presenter 宿主就绪` + `主=presenter`，**没有** `sceneStack 构造 main=N`（不再重建重挂）；抖音退出全屏不再卡加载；旋转着退出横屏不再卡顿（收尾块 0.35s 内到位）。
 
 - **v0.1.137**：横屏三件事一起收尾 —— ①「不用每次手点」②退出全屏缩不回 ③QuickPanel 一键收浮窗
   - **真机日志结论**（v0.1.136 复测）：三个 App（抖音 / 哔哩哔哩 / 哔哩哔哩概念版）在横屏宽条上点旋转按钮，**点三下回到「原样」画面就正常了** —— 日志里三次点击分别是 `顺时针 90°` → `逆时针 90°` → `原样（App 自己转）`，最后落点就是默认态。也就是说**缺的不是旋转角度，而是给远端 scene 的一次真实尺寸变化**：`sub.frame = 同一尺寸` 在 UIKit 里是 no-op，不会触发远端重新布局；而点按钮会先把宿主视图摆成 390×844 再摆回 844×390，等于替 App 补了一次 layout pass。
