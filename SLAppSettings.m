@@ -454,7 +454,7 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
         SLStyleSettingsRow(cell);
         SLSetRowGlyph(cell, (row < (NSInteger)symbols.count) ? symbols[row] : nil,
                       (row < (NSInteger)tints.count) ? tints[row] : nil);
-        cell.textLabel.text = (row < (NSInteger)titles.count) ? titles[row] : "";
+        cell.textLabel.text = (row < (NSInteger)titles.count) ? titles[row] : @"";
         UISwitch *sw = (UISwitch *)cell.accessoryView;
         sw.tag = 200 + row;
         if (row < (NSInteger)keys.count) sw.on = SLSettingBool(keys[row], YES);
