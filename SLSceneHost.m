@@ -144,6 +144,24 @@ static UIInterfaceOrientation SLReadOrientationGetter(id obj, NSString *name) {
     return SLOrientationIsConcrete((UIInterfaceOrientation)v) ? (UIInterfaceOrientation)v : UIInterfaceOrientationUnknown;
 }
 
+/// v0.1.137：把 clientSettings 的方向三元组原样打出来（effective / preferred / mask）。
+/// effective 会是陈旧值，下一次真机日志要靠 mask、preferred 才能看出 App 究竟想竖还是想横。
+static void SLLogHostedOrientationTriple(FBScene *scene, NSString *tag) {
+    id cs = nil;
+    if ([scene respondsToSelector:@selector(clientSettings)]) cs = [scene clientSettings];
+    if (!cs) cs = [scene valueForKey:@"_clientSettings"];
+    if (!cs) return;
+    NSUInteger mask = SLReadOrientationMask(cs, @"supportedInterfaceOrientations");
+    UIInterfaceOrientation effective = SLReadOrientationGetter(cs, @"sb_effectiveInterfaceOrientation");
+    UIInterfaceOrientation preferred = SLReadOrientationGetter(cs, @"preferredInterfaceOrientation");
+    static NSUInteger sTripleLog = 0;
+    if (sTripleLog < 40) {
+        sTripleLog++;
+        SLLog(@"[host] 方向三元组 %@ effective=%ld preferred=%ld mask=%lu",
+              tag ?: @"", (long)effective, (long)preferred, (unsigned long)mask);
+    }
+}
+
 /// 读托管 App clientSettings 自己上报的方向：effective → preferred → 唯一 mask。
 static UIInterfaceOrientation SLHostedClientOrientation(FBScene *scene) {
     id cs = nil;
@@ -156,6 +174,29 @@ static UIInterfaceOrientation SLHostedClientOrientation(FBScene *scene) {
     BOOL (^allowed)(UIInterfaceOrientation) = ^BOOL(UIInterfaceOrientation o) {
         return mask == 0 || (mask & (1u << (NSUInteger)o)) != 0;
     };
+    // v0.1.137：① mask 里**只允许竖屏** ⇒ 直接判竖屏。
+    // 为什么放在 effective 前面：App 退出全屏最常见就是回到「只支持竖屏」，而
+    // sb_effectiveInterfaceOrientation 会留在陈旧的横屏值上（抖音 3 秒还是 3）。
+    // 老代码里 mask 只有一位时也能推出竖屏，但 mask 同时给 Portrait + PortraitUpsideDown（3）
+    // 两位时 sole 判定会得出 Unknown ⇒ 方向变化收不到 ⇒ 浮窗卡在横屏宽条缩不回去
+    // （用户看到的就是「退出全屏后 App 里的全屏按钮点不了，得先点 Slip 的退出横屏」）。
+    if (mask != 0) {
+        BOOL anyPortrait = (mask & ((1u << UIInterfaceOrientationPortrait) |
+                                    (1u << UIInterfaceOrientationPortraitUpsideDown))) != 0;
+        BOOL anyLandscape = (mask & ((1u << UIInterfaceOrientationLandscapeLeft) |
+                                     (1u << UIInterfaceOrientationLandscapeRight))) != 0;
+        if (anyPortrait && !anyLandscape) {
+            if (SLOrientationIsConcrete(effective) && !allowed(effective)) {
+                static NSUInteger sPortraitMaskLog = 0;
+                if (sPortraitMaskLog < 8) {
+                    sPortraitMaskLog++;
+                    SLLog(@"[host] 方向判定走「mask 只允许竖屏」⇒ 1（effective=%ld preferred=%ld mask=%lu）",
+                          (long)effective, (long)preferred, (unsigned long)mask);
+                }
+            }
+            return UIInterfaceOrientationPortrait;
+        }
+    }
     if (SLOrientationIsConcrete(effective) && allowed(effective)) return effective;
     if (SLOrientationIsConcrete(preferred) && allowed(preferred)) return preferred;
     if (mask != 0) {
@@ -970,6 +1011,7 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
         _lastClientOrientation = o;
         SLLog(@"[host] 托管 App 方向变化 ⇒ %ld bundle=%@ gen=%lu（系统不变）",
               (long)o, _activeBundleId ?: @"?", (unsigned long)gen);
+        SLLogHostedOrientationTriple(_scene, @"变化时");
         id<SLSceneHostDelegate> d = self.delegate;
         if ([d respondsToSelector:@selector(sceneHost:didObserveHostedOrientation:bundleId:generation:)]) {
             [d sceneHost:self didObserveHostedOrientation:o
@@ -1140,12 +1182,47 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
     return _canvasRotation;
 }
 
+/// v0.1.137：给远端 scene 一次**真实**的尺寸变化再摆回来（竖↔横互换一下）。
+/// 真机日志显示：手动点旋转按钮、第三下回到「原样」画面就正常了 —— 说明缺的不是旋转角度，
+/// 而是宿主视图尺寸真变化了一次（同尺寸重复赋 frame 是 no-op，不会触发远端重新布局）。
+/// 只动宿主视图的 frame，不重建、不重挂 presenter（v0.1.104 的抖音丢渲染面问题不复现）。
+- (void)kickHostedCanvasLayoutForGeneration:(NSUInteger)gen landscape:(BOOL)landscape {
+    if (gen != _generation || _state != SLHostStateLive || !_scene || !_currentSceneStack) return;
+    if (_hostedLandscape != landscape) return;
+    UIView *stack = _currentSceneStack;
+    if (stack.subviews.count == 0) return;
+    CGSize target = SLHostedCanvasFrame(landscape).size;
+    CGSize flip = SLHostedCanvasFrame(!landscape).size;
+    for (UIView *sub in stack.subviews) {
+        sub.transform = CGAffineTransformIdentity;
+        sub.autoresizingMask = UIViewAutoresizingNone;
+        sub.frame = (CGRect){ CGPointZero, flip };
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (gen != _generation || _state != SLHostStateLive || _currentSceneStack != stack) return;
+        if (_hostedLandscape != landscape) return;
+        CGSize c = SLHostedCanvasFrame(landscape).size;
+        for (UIView *sub in stack.subviews) {
+            sub.transform = CGAffineTransformIdentity;
+            sub.autoresizingMask = UIViewAutoresizingNone;
+            sub.frame = (CGRect){ CGPointZero, c };
+        }
+        [self applyHostedCanvasRotation];
+        SLLog(@"[host] 画布重排踢 ⇒ %.0fx%.0f（先翻 %.0fx%.0f 再翻回）横=%d 旋转=%ld gen=%lu",
+              c.width, c.height, flip.width, flip.height, (int)landscape,
+              (long)_canvasRotation, (unsigned long)gen);
+        (void)target;
+    });
+}
+
 /// 手动循环：原样 ⇒ 顺时针 90° ⇒ 逆时针 90° ⇒ 原样
 - (NSInteger)cycleHostedCanvasRotation {
     if (!_hostedLandscape || !_scene) return 0;
     NSInteger next = (_canvasRotation == 0) ? 1 : ((_canvasRotation > 0) ? -1 : 0);
     _canvasRotation = next;
     [self applyHostedCanvasRotation];
+    // v0.1.137：把这次手动选择记住 —— 该 App 下次自己进全屏时自动套用，不必再手点
+    SLRememberCanvasRotation(_activeBundleId, next);
     CGSize cs = SLHostedCanvasFrame(_hostedLandscape).size;
     SLLog(@"[host] 手动画面旋转 ⇒ %@ 画布=%.0fx%.0f 子视图=%lu gen=%lu",
           next == 0 ? @"原样（App 自己转）" : (next > 0 ? @"顺时针 90°" : @"逆时针 90°"),
@@ -1165,7 +1242,13 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
 
     SLLog(@"[host] 托管场景横竖切换 ⇒ %@ orientation=%ld（仅托管 scene，系统仍竖屏）gen=%lu",
           landscape ? @"横屏浮窗" : @"竖屏浮窗", (long)orientation, (unsigned long)_generation);
-    // v0.1.116：对齐 FloatSplit 切换后 0.35s 收尾（只重发现有栈 + 对齐画布，不重建宿主视图、不写 settings）
+    // v0.1.137：切进横屏时套用「这个 App 上次手动校好的旋转」（0=原样）
+    _canvasRotation = landscape ? SLRememberedCanvasRotation(_activeBundleId) : 0;
+    if (landscape && _canvasRotation != 0) {
+        SLLog(@"[host] 套用记住的画面旋转 %@ ⇒ %ld",
+              _activeBundleId ?: @"?", (long)_canvasRotation);
+    }
+    // v0.1.135：对齐 FloatSplit 切换后 0.35s 收尾（只重发现有栈 + 对齐画布，不重建宿主视图、不写 settings）
     NSUInteger settleGen = _generation;
     BOOL settleLandscape = landscape;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
@@ -1174,12 +1257,27 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
             _hostedLandscape != settleLandscape || !_currentSceneStack) return;
         CGSize c = SLHostedCanvasFrame(_hostedLandscape).size;
         _currentSceneStack.frame = (CGRect){ CGPointZero, c };
-        for (UIView *sub in _currentSceneStack.subviews) sub.frame = _currentSceneStack.bounds;
+        for (UIView *sub in _currentSceneStack.subviews) {
+            sub.transform = CGAffineTransformIdentity;   // v0.1.137：先清残留旋转再摆位
+            sub.frame = _currentSceneStack.bounds;
+        }
+        [self applyHostedCanvasRotation];
         [self publishStack:_currentSceneStack keyboardStack:_currentKeyboardStack generation:settleGen];
         SLLog(@"[host] 横竖切换收尾重发栈 画布=%.0fx%.0f 横=%d gen=%lu",
               c.width, c.height, (int)_hostedLandscape, (unsigned long)settleGen);
     });
     SLUpdateSceneSettings(_scene, YES, orientation);
+    // v0.1.137：切完 0.5s / 1.2s 各踢一次「真尺寸变化」重排 —— 等价于用户手动点旋转按钮
+    // （v0.1.136 光标：点三下回到「原样」画面就正常了，说明缺的是给远端 scene 的一次真实 size 变化，
+    //   而不是转了多少度）。落点用同一套 applyHostedCanvasRotation，手动校准照样生效。
+    for (NSNumber *delay in @[ @0.50, @1.20 ]) {
+        NSUInteger kGen = _generation;
+        BOOL kLandscape = landscape;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [self kickHostedCanvasLayoutForGeneration:kGen landscape:kLandscape];
+        });
+    }
 
     CGRect canvasFrame = SLHostedCanvasFrame(landscape);
     CGSize canvas = canvasFrame.size;
@@ -1189,11 +1287,13 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
     // 必须滑到下一个视频重建播放器才恢复。原地改 frame/bounds 复用同一批宿主视图。
     UIView *live = _currentSceneStack;
     if (live && live.subviews.count > 0) {
-        // v0.1.136：切横竖一律先回到「不转」（手动兜底另由按钮触发）
+        // v0.1.137：先清残留旋转再摆位（v0.1.136 只清了 _canvasRotation，子视图的 transform 会留下来）
         live.transform = CGAffineTransformIdentity;
-        _canvasRotation = 0;
         live.frame = canvasFrame;
-        for (UIView *sub in live.subviews) sub.frame = (CGRect){ CGPointZero, canvas };
+        for (UIView *sub in live.subviews) {
+            sub.transform = CGAffineTransformIdentity;
+            sub.frame = (CGRect){ CGPointZero, canvas };
+        }
         UIView *kb = _currentKeyboardStack;
         if (kb && kb.subviews.count > 0) {
             kb.frame = canvasFrame;
@@ -1209,7 +1309,6 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
     }
 
     UIView *stack = [[UIView alloc] initWithFrame:canvasFrame];
-    _canvasRotation = 0;
     UIView *hostView = _presenterHostView ?: _fallbackHostView;
     if (hostView) {
         hostView.frame = stack.bounds;

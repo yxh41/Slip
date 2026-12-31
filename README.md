@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.136）
+# 轻窗 Slip（PoC · v0.1.137）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -87,6 +87,14 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 `mszhangopopop/gracesplit`（收纳条形态）。
 
 ## 逐版记录
+
+- **v0.1.137**：横屏三件事一起收尾 —— ①「不用每次手点」②退出全屏缩不回 ③QuickPanel 一键收浮窗
+  - **真机日志结论**（v0.1.136 复测）：三个 App（抖音 / 哔哩哔哩 / 哔哩哔哩概念版）在横屏宽条上点旋转按钮，**点三下回到「原样」画面就正常了** —— 日志里三次点击分别是 `顺时针 90°` → `逆时针 90°` → `原样（App 自己转）`，最后落点就是默认态。也就是说**缺的不是旋转角度，而是给远端 scene 的一次真实尺寸变化**：`sub.frame = 同一尺寸` 在 UIKit 里是 no-op，不会触发远端重新布局；而点按钮会先把宿主视图摆成 390×844 再摆回 844×390，等于替 App 补了一次 layout pass。
+  - **① 画布重排踢**（`kickHostedCanvasLayoutForGeneration:landscape:`）：横竖切换后 0.5s / 1.2s 各踢一次 —— 把宿主视图先翻成反方向画布尺寸、下一轮 runloop 再翻回目标尺寸，然后走 `applyHostedCanvasRotation` 落位。只动宿主视图 frame，**不重建/不重挂** presenter（v0.1.104 的抖音丢渲染面不复现）。日志 `[host] 画布重排踢 ⇒ 844x390（先翻 390x844 再翻回）横=1 旋转=0 gen=2`。
+  - **② 记住每个 App 的手动旋转校准**：`com.yxh41.slip.canvasRotation`（纯文本，每行 `bundleID=值`，1=顺时针 -1=逆时针，0 就删行）。`cycleHostedCanvasRotation` 每次点击即写盘；下次该 App 自己进全屏，`setHostedLandscape:` 里直接套用（日志 `[host] 套用记住的画面旋转 tv.danmaku.bilianime ⇒ 1`、`[window] 套用记住的旋转 = 1 ⇒ 画面↻90°`），不用再手点。顺带修掉 v0.1.136 的**残留 transform**：切画布只清了 `_canvasRotation`、没清子视图 `transform`，手动转过之后退出横屏会把旋转留在宿主视图上。
+  - **③ 退出全屏卡在横屏（哔哩哔哩「全屏按钮点不了，得先点退出横屏」）**：`SLHostedClientOrientation` 新增「**mask 只允许竖屏 ⇒ 直接判竖屏**」，并提到 effective 之前 —— App 退出全屏最常见就是 mask 回到只支持竖屏，而 `sb_effectiveInterfaceOrientation` 会留陈旧值（抖音 3 秒还是 3）；老代码在 mask 同时给 Portrait + PortraitUpsideDown（两位）时 `sole` 判定得 Unknown ⇒ 收不到方向变化 ⇒ 浮窗卡在横屏宽条缩不回去。另加诊断日志 `[host] 方向三元组 变化时 effective=… preferred=… mask=…`，下次能一眼看清 App 到底想竖还是想横。
+  - **④ 快捷面板（QuickPanel）联动**：新增 Darwin 通知 `com.yxh41.slip.floatFrontmost`，Slip 在 `%ctor` 里 `notify_register_dispatch` 收下后取 `SLFrontmostAppBundleId()` 直接 `[SLWindow openOrFocusBundleId:]`；QuickPanel 0.1.66 加「Slip 浮窗」按钮（action=notify, value 就是该通知名）。日志 `[notify] floatFrontmost 前台=<bundleID>`。
+  - **验收**：抖音/哔哩哔哩竖屏浮窗点全屏 ⇒ 不用手点旋转，画面自己就正了；手动转过一次的 App 下次进全屏自动按同一档；哔哩哔哩退出全屏 ⇒ 浮窗自己缩回竖屏浮卡、全屏按钮能点；快捷面板点「Slip 浮窗」⇒ 当前全屏 App 立刻变浮窗。
 
 - **v0.1.136**：撤掉 v0.1.135 的「自动自转兜底」（它把**本来正常的哔哩哔哩也转坏了**），改成横屏宽条上的**手动「画面转 90°」按钮**
   - **真机日志结论**（v0.1.135 复测）：判定信号拿不到值 —— 日志里 `[host] 横屏自转校验 #0 layer=0x0 App已转=0 自转中=0` 对**所有** App（抖音、哔哩哔哩、bilibili 国际版）恒定成立，且没有一行 `主画面 layer 明细`。也就是说 `FBSceneLayerManager.layers` 里的 `[layer valueForKey:@"frame"]` 在 presenter 宿主这条路径上恒为 0×0，`ls.width > ls.height` 永远为假 ⇒ 判定必然误判成「App 没转」，一律强转 90°。原本自己会转横屏的哔哩哔哩于是被转了两次（App 转一次 + Slip 再叠 90°），看起来就「跟抖音一样了」。

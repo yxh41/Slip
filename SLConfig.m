@@ -516,6 +516,46 @@ void SLSetVideoLandscapeEnabled(BOOL enabled) {
     SLSetSettingBool(@"videoLandscape", enabled);
 }
 
+/// v0.1.137：每 App 记住手动画面旋转（每行 `bundleID=值`，值 1 / -1；0 = 不记，删掉该行）
+static NSString *SLCanvasRotationPath(void) {
+    return SLPrefsFile("com.yxh41.slip.canvasRotation");
+}
+
+NSInteger SLRememberedCanvasRotation(NSString *bundleId) {
+    if (!SLValidBundleId(bundleId)) return 0;
+    NSString *raw = [NSString stringWithContentsOfFile:SLCanvasRotationPath()
+                                              encoding:NSUTF8StringEncoding error:nil];
+    if (raw.length == 0) return 0;
+    for (NSString *line in [raw componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+        NSRange eq = [line rangeOfString:@"="];
+        if (eq.location == NSNotFound) continue;
+        if (![[line substringToIndex:eq.location] isEqualToString:bundleId]) continue;
+        NSInteger v = [[line substringFromIndex:eq.location + 1] integerValue];
+        return (v > 0) ? 1 : ((v < 0) ? -1 : 0);
+    }
+    return 0;
+}
+
+void SLRememberCanvasRotation(NSString *bundleId, NSInteger mode) {
+    if (!SLValidBundleId(bundleId)) return;
+    NSString *path = SLCanvasRotationPath();
+    NSString *raw = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] ?: @"";
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    for (NSString *line in [raw componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+        if (line.length == 0) continue;
+        NSRange eq = [line rangeOfString:@"="];
+        if (eq.location != NSNotFound && [[line substringToIndex:eq.location] isEqualToString:bundleId]) continue;
+        [lines addObject:line];
+    }
+    NSInteger v = (mode > 0) ? 1 : ((mode < 0) ? -1 : 0);
+    if (v != 0) [lines addObject:[NSString stringWithFormat:@"%@=%ld", bundleId, (long)v]];
+    NSString *content = lines.count ? [[lines componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"] : @"";
+    NSError *err = nil;
+    [content writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:&err];
+    SLLog(@"[config] 记住画面旋转 %@ ⇒ %ld%@", bundleId, (long)v,
+          err ? [@" 写失败: " stringByAppendingString:err.localizedDescription] : @"");
+}
+
 CGSize SLSceneCanvasSize(void) {
     CGSize s = UIScreen.mainScreen.bounds.size;
     CGFloat w = MIN(s.width, s.height);

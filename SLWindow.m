@@ -5206,6 +5206,14 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     [self syncChromeFrame];
     _videoLandscape = enable;
     [_session setHostedLandscape:enable orientation:orientation];
+    // v0.1.137：套用「记住的旋转校准」后，按钮标题跟着显示当前档位
+    NSInteger rememberedRot = enable ? [_session canvasRotation] : 0;
+    NSString *rotTitle = (rememberedRot == 0) ? @"画面转90°"
+                        : ((rememberedRot > 0) ? @"画面↻90°" : @"画面↺90°");
+    [_rotateCanvasButton setTitle:rotTitle forState:UIControlStateNormal];
+    if (enable && rememberedRot != 0) {
+        SLLog(@"[window] 套用记住的旋转 = %ld ⇒ %@ 槽=%ld", (long)rememberedRot, rotTitle, (long)_slot);
+    }
     [self sl_animateVideoLandscape:enable seq:seq];
 }
 

@@ -5,12 +5,14 @@
 extern "C" {
 #endif
 
-#define SL_VERSION "0.1.136"
+#define SL_VERSION "0.1.137"
 
 /// 外部唤起通知名（可在越狱终端 `notifyutil -p com.yxh41.slip.open` 触发）
 #define SL_OPEN_NOTIFICATION "com.yxh41.slip.open"
 #define SL_CLOSE_NOTIFICATION "com.yxh41.slip.close"
 #define SL_SETTINGS_NOTIFICATION "com.yxh41.slip.settings"
+/// v0.1.137：把「当前全屏的 App」收成浮窗（QuickPanel 快捷面板按钮 → notify_post）
+#define SL_FLOAT_FRONT_NOTIFICATION "com.yxh41.slip.floatFrontmost"
 
 /// 诊断日志（同时落盘 + NSLog，便于真机抓）
 void SLLog(NSString *fmt, ...);
@@ -118,6 +120,11 @@ void SLSetCardShadowLevel(CGFloat level);
 /// 存 com.yxh41.slip.settings 键 videoLandscape，默认开。
 BOOL SLVideoLandscapeEnabled(void);
 void SLSetVideoLandscapeEnabled(BOOL enabled);
+
+/// v0.1.137：每个 App 记住用户上次手动选的画面旋转（0=原样 1=顺时针90° -1=逆时针90°）。
+/// 存纯文本 com.yxh41.slip.canvasRotation，每行 `bundleID=值`；下次进横屏自动套用，不必再手点。
+NSInteger SLRememberedCanvasRotation(NSString *bundleId);
+void SLRememberCanvasRotation(NSString *bundleId, NSInteger mode);
 
 /// 场景逻辑画布尺寸：App 始终按整屏（竖屏 390x844）布局并渲染，
 /// 卡片只是等比缩放呈现面（v0.1.4：内容随小窗整体缩放，不再裁切错位）。

@@ -1226,7 +1226,7 @@ static void SLSlRegisterHomeSwipeSystemGesture(void) {
             SLRadialNoteKeyboard(NO);
         }];
 
-        int openToken = -1, closeToken = -1, settingsToken = -1;
+        int openToken = -1, closeToken = -1, settingsToken = -1, floatToken = -1;
         notify_register_dispatch(SL_OPEN_NOTIFICATION, &openToken, dispatch_get_main_queue(), ^(int token) {
             SLLog(@"[notify] open");
             [SLWindow openOrFocusBundleId:SLTargetBundleId()];
@@ -1238,6 +1238,14 @@ static void SLSlRegisterHomeSwipeSystemGesture(void) {
         notify_register_dispatch(SL_SETTINGS_NOTIFICATION, &settingsToken, dispatch_get_main_queue(), ^(int token) {
             SLLog(@"[notify] settings");
             [[SLAppSettings shared] show];
+        });
+        // v0.1.137：把「当前全屏的 App」收成浮窗（QuickPanel 快捷面板的「Slip 浮窗」按钮）
+        notify_register_dispatch(SL_FLOAT_FRONT_NOTIFICATION, &floatToken, dispatch_get_main_queue(), ^(int token) {
+            NSString *front = SLFrontmostAppBundleId();
+            SLLog(@"[notify] floatFrontmost 前台=%@", front ?: @"(读不到)");
+            if (front.length == 0) return;
+            // 已是浮窗目标就聚焦、不重复开（openOrFocusBundleId 内部已处理）
+            [SLWindow openOrFocusBundleId:front];
         });
     }
 }
