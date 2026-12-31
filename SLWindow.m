@@ -1046,7 +1046,8 @@ static void SLEnsureSplitHintWindow(void) {
     SLDockHintWindow *w = scene ? [[SLDockHintWindow alloc] initWithWindowScene:scene]
                                 : [[SLDockHintWindow alloc] initWithFrame:b];
     w.frame = b;
-    w.windowLevel = UIWindowLevelAlert + 91.0;
+    // v0.1.154：大分屏占位在下半层（Alert+90），右上角小悬挂占位（Alert+91）始终清晰可见
+    w.windowLevel = UIWindowLevelAlert + 90.0;
     w.backgroundColor = [UIColor clearColor];
     w.userInteractionEnabled = NO;
     UIViewController *vc = SLCreateStageViewController();
