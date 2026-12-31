@@ -444,10 +444,10 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
             [sw addTarget:self action:@selector(switchChanged:) forControlEvents:UIControlEventValueChanged];
             cell.accessoryView = sw;
         }
-        NSArray<NSString *> *titles = @[ @"自动吸附", @"把手上/下滑快滑", @"点按把手切形态", @"全屏视频自动横屏浮窗", @"双窗上下分屏" ];
+        NSArray<NSString *> *titles = @[ @"自动吸附", @"把手上/下滑快滑", @"点按把手切形态", @"全屏视频自动横屏浮窗", @"上滑停顿分屏" ];
         NSArray<NSString *> *keys = @[ @"autoDock", @"stowSwipe", @"tapToggle", @"videoLandscape", @"splitLayout" ];
         // v0.1.133：手势开关行的图标（吸附 / 上下 / 点按 / 视频）
-        // v0.1.150：加「双窗上下分屏」
+        // v0.1.150：加「双窗上下分屏」（v0.1.152 改成上滑停顿触发 ⇒ 标题改「上滑停顿分屏」）
         NSArray<NSString *> *symbols = @[ @"arrow.down.to.line", @"arrow.up.arrow.down", @"hand.tap", @"play.rectangle", @"rectangle.split.1x2" ];
         NSArray<UIColor *> *tints = @[ [UIColor systemBlueColor], [UIColor systemTealColor],
                                        [UIColor systemGreenColor], [UIColor systemOrangeColor],

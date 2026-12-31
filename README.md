@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.151）
+# 轻窗 Slip（PoC · v0.1.152）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -87,6 +87,16 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 `mszhangopopop/gracesplit`（收纳条形态）。
 
 ## 逐版记录
+
+- **v0.1.152**：**分屏拖动不再卡顿（丝滑）+ 触发改成「全屏 App 上滑停顿」（OPPO 式）+ 拖接缝到顶/底关窗**
+  - **卡顿根因（v0.1.151 日志 `02:38:54`~`02:38:56`）**：拖动接缝时每 0.10s 给两窗各写一次 scene frame + 重排宿主栈 + 补画布（`[host] 分屏画布 390x418 ⇒ 390x490`、`[split] 分屏画布同步`），也就是**两份 App 每 0.1s 全量重排一次**，主线程直接被压死。
+  - **改法 ①（拖动中不换画布）**：`sSLSplitSeamDragged` 期间**绝不**调 `setSplitCanvas:`，改走新方法 `applyCardVisualFrameStretch:`（按槽位矩形**非等比**缩放卡片，宽度始终铺满、画面短暂纵向跟手）；拖动标记 `sSLSplitCanvasStale` 记「画布还欠一次」，松手（`sl_splitDragEnded` 先把拖动标记清掉）后那一帧才补一次画布并回到 `applyCardVisualFrame:` 等比落位（不拉伸）。拖动中不再节流、不再退回 fit 居中。接缝拖动日志改成「比例没变也走一遍刷新」但只在比例真的变了才打日志。
+  - **触发改成 OPPO 式（不再用两扇悬挂窗自动分屏）**：`sl_refreshSplitLayout:` 里 `want` 改成 **`splitLayout 开关 && (sSLSplitSession || sSLSplitPending)`** —— 只有「上滑停顿发起的这一次分屏」才会上下分屏，两扇窗各自摆着不再自动分屏（会话在退出分屏时清掉）。
+  - **改法 ②（上滑停顿 ⇒ 上半屏占位 + 下方选第 2 个 App）**：`Tweak.xm` 的悬停确认/松手两处，`splitLayout` 开着时不再出右上角悬挂提示框、`SLSlHomeSwipeRefreshHot` 直接跳过，松手调新入口 `+[SLWindow openFullscreenAppAsSplit:]`：把当前全屏 App 开成 slot 0 窗并置 `sSLSplitSession/sSLSplitPending/sSLSplitPendingSlot`（`_dockHintWanted=YES` 跳过「等全屏退场」那步，`_dockHintActive` 按 `sSLSplitPending` 压掉），0.35s 轮询/开关拨动时 `+sl_applySplitPendingForWindow:animated:` 把它铺成**上半屏**（比例 0.5、短屏画布、`[split] 分屏占位 上半屏=… 下方选 App 区=…`），同时 `[[SLAppPicker shared] showInFrame:下半槽]` 在下方弹出 App 选择面板。
+  - **选择器支持「装在指定矩形里」**：`SLAppPicker` 新增 `-showInFrame:`、`onCancel` 回调、`_splitMode/_picked`；`SLAppPickerPopupController` 新增 `panelRectOverride`（面板铺在该矩形里，居中算法绕开）与 `dim`/`blur` 属性（分屏占位时两者隐藏，上半屏那个 App 照常可见）。选中 App ⇒ `_picked=YES` 后走 `[SLWindow openOrFocusBundleId:]` 开在另一半 ⇒ 凑齐两窗自动进入上下分屏（`[split] 分屏占位 ⇒ 第 2 个 App 已开，转入双窗上下分屏`）；取消（点面板外 / ✕ / 下滑 / ⚙︎）⇒ teardown 里调 `onCancel` ⇒ `+[SLWindow cancelSplitPendingAndCloseWindow]` 收回上半屏那扇窗（占位已结束时该调用直接返回，不会误关窗）。
+  - **改法 ③（拖接缝到顶/底关窗）**：`sl_splitDragToY:` 先算 `raw` 比例，`raw ≤ 0.22` ⇒ 关闭意图=关上面那扇、`raw ≥ 0.78` ⇒ 关下面那扇（比例仍夹 0.30~0.70 做布局），进入/离开关闭区时白条变红/复原（`sSLSplitSeamBarHot`）并打 `[split] 接缝进入关闭区 ⇒ 松手…`；松手 `sl_splitDragEnded` 若有关闭意图 ⇒ 关掉 `_splitSlot` 对应的那扇（`[split] 接缝拖到顶/底 ⇒ 关闭该窗 槽=… 目标=…`），剩下的那扇按退出分屏还原原几何。
+  - **开关文案**：设置 →「卡片手势」第 5 行标题 `双窗上下分屏` ⇒ **`上滑停顿分屏`**（键仍是 `splitLayout`，默认关）。
+  - **验收**：① 设置里打开「上滑停顿分屏」；② 全屏 App 底部中段上滑并停住（不动 ~0.3s）⇒ 日志 `[window] 上滑停顿 悬停确认（分屏开关开）`；松手 ⇒ `[split] 上滑停顿触发分屏`、`[split] 分屏占位 上半屏=(…)`，该 App 缩到上半屏、下方弹出 App 选择面板（上半屏不被遮黑）；③ 面板里点一个 App ⇒ `[picker] 分屏占位 选中第 2 个 App`、`[split] 分屏占位 ⇒ 第 2 个 App 已开，转入双窗上下分屏`，两卡上下各半；④ 按住中间白条拖动 ⇒ 两卡跟手、**不卡顿**（日志不再刷 `分屏画布`/`分屏画布同步`），松手补一次 `[host] 分屏画布` + `[split] 分屏画布同步`；⑤ 把白条往上拖过顶（白条变红）松手 ⇒ `[split] 接缝拖到顶 ⇒ 关闭该窗`，上面那个 App 关掉；往下拖到底同理关下面那个；⑥ 面板里不选直接点面板外/✕/下滑 ⇒ `[split] 分屏占位 取消 ⇒ 收回上半屏窗口`；⑦ 手动开两扇悬挂窗**不再**自动分屏（日志无 `[split] 分屏布局`）。
 
 - **v0.1.151**：**分屏宽自适应 + 分屏弹键盘修复**（v0.1.150 实测反馈：「55 比例也要适应宽度啊，然后弹键盘会有些问题」）
   - **问题 ①（不适应宽度）**：v0.1.150 槽位里卡片是按**整屏画布**（390×844）等比 fit 居中的，槽位越矮卡片越窄 —— 日志 `02:12:59.515 [split] 分屏布局 形态=1 比例=0.50 上卡=(106,53;178x386) 下卡=(106,449;178x385)`，两侧各空 106pt。根因：`SLCardView` 要求卡片 bounds 与画布同比例（`layoutCanvas` 非等比缩放画面 + `applyCardVisualFrame:` 等比缩卡片），画布恒 390×844 时卡片高度一到顶，宽度就只能跟着缩。

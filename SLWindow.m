@@ -1140,9 +1140,20 @@ static NSUInteger sSLSplitDragLogCount = 0;     // 「接缝拖动」日志封�
 static NSUInteger sSLSplitRestoreLogCount = 0;  // 「退出分屏」日志封顶
 static CGFloat sSLSplitAppliedRatio = -1.0;     // 上次已套用的比例
 static CGSize sSLSplitAppliedScreen = { 0.0, 0.0 };   // 上次已套用的逻辑屏尺寸
-static CFAbsoluteTime sSLSplitLastCanvasPush = 0.0;   // v0.1.151：拖动中换画布的最小间隔（防主线程被连续重排压死）
 static CGRect sSLSplitAppliedTop = { { 0.0, 0.0 }, { 0.0, 0.0 } };      // 上次已套用的上槽
 static CGRect sSLSplitAppliedBottom = { { 0.0, 0.0 }, { 0.0, 0.0 } };   // 上次已套用的下槽
+// ===== v0.1.152：拖动不换画布（流畅）+ 上滑停顿触发分屏占位 + 拖到顶/底关窗 =====
+static BOOL sSLSplitCanvasStale = NO;        // 拖动中没换画布 ⇒ 松手后要补一次画布再等比落位
+static NSInteger sSLSplitCloseIntent = 0;    // 拖动中的关闭意图：0 无 / 1 关上面那扇 / 2 关下面那扇
+static BOOL sSLSplitSeamBarHot = NO;         // 白条当前是否处于「变红＝松手关窗」态
+static const CGFloat SLSplitCloseGateTop = 0.22;      // 比例拖到比这个还小 ⇒ 进入「关上面那扇」区
+static const CGFloat SLSplitCloseGateBottom = 0.78;   // 比例拖到比这个还大 ⇒ 进入「关下面那扇」区
+static BOOL sSLSplitPending = NO;            // 分屏占位中（上半屏已放 App，下方等选第 2 个）
+static NSInteger sSLSplitPendingSlot = -1;   // 占位那扇窗的槽位
+static BOOL sSLSplitSession = NO;            // 本次分屏由上滑停顿发起（只有它才允许进两窗上下分屏）
+static BOOL sSLSplitPendingApplied = NO;     // 占位几何已套用
+static CGSize sSLSplitPendingScreen = { 0.0, 0.0 };
+static CGRect sSLSplitPendingTop = { { 0.0, 0.0 }, { 0.0, 0.0 } };
 
 static BOOL SLSplitEnabledSetting(void) {
     return [SLSettingString(@"splitLayout", @"0") isEqualToString:@"1"];
@@ -3363,6 +3374,16 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     [self syncChromeFrame];
 }
 
+/// v0.1.152：分屏拖动中的「铺满槽位」—— 按槽位矩形**非等比**缩放卡片（不换画布 ⇒ App 不用重排，
+/// 这就是 v0.1.151 拖动掉帧的根因）；松手后补一次画布再回到等比落位（不拉伸）。
+- (void)applyCardVisualFrameStretch:(CGRect)frame {
+    CGSize b = _card.bounds.size;
+    if (b.width < 1.0 || b.height < 1.0 || frame.size.width < 1.0 || frame.size.height < 1.0) return;
+    _card.center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
+    _card.transform = CGAffineTransformMakeScale(frame.size.width / b.width, frame.size.height / b.height);
+    [self syncChromeFrame];
+}
+
 #pragma mark - 开关
 
 /// v0.1.36（P0-3）：把本窗置为活跃窗（层级 1001.2，另一窗回 1001.0）。
@@ -3535,7 +3556,8 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     if (hintOpen && hintDockTopRight) startState = SLWindowStateDockedTopRight;
     _state = startState;
     _stowedPrevState = startState;
-    _dockHintActive = hintOpen && !hintDockTopRight;
+    // v0.1.152：分屏占位触发时不要右上角悬挂提示（那套是给「上滑停驻收成小窗」用的）
+    _dockHintActive = hintOpen && !hintDockTopRight && !(sSLSplitPending && sSLSplitPendingSlot == _slot);
     _dockHintHot = NO;
     _dockHintShown = NO;
     _card.hidden = NO;
@@ -5717,27 +5739,72 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
 
 #pragma mark - v0.1.150 双窗上下分屏（V1：对半上下 + 接缝把手拖比例）
 
-/// 按「设置开关 + 已开窗数 + 是否让位」重算分屏布局。
-///  · 开关开 且 正好两扇窗开着 且 没有窗处于横屏宽条/键盘全屏/横竖过渡 ⇒ 生效：
-///    按比例求解上下两槽，两窗各自把整屏画布等比 fit 居中落进槽里，接缝把手跟着走；
+/// 按「设置开关 + 上滑停顿发起的会话/占位 + 已开窗数 + 是否让位」重算分屏布局。
+///  · v0.1.152：分屏只由「全屏 App 上滑停顿」发起（`openFullscreenAppAsSplit:` ⇒ `sSLSplitSession`），
+///    不再靠两扇悬挂窗自动触发；占位期间（只开了上半屏那扇）下方弹 App 选择面板；
+///  · 会话中正好两扇窗开着 且 没有窗处于横屏宽条/键盘全屏/横竖过渡 ⇒ 按比例求解上下两槽落位；
 ///  · 让位（横屏宽条/键盘全屏）⇒ 只藏接缝、不还原几何（几何交给它们），恢复后再落位；
-///  · 其它（关开关 / 只剩一窗 / 两窗都关）⇒ 退出分屏，把两窗还原成进分屏前的形态与几何。
+///  · 其它（关开关 / 关掉一扇 / 会话结束）⇒ 退出分屏，把窗还原成进分屏前的形态与几何。
 + (void)sl_refreshSplitLayout:(BOOL)animated {
-    BOOL want = SLSplitEnabledSetting();
+    BOOL settingOn = SLSplitEnabledSetting();
     SLWindow *w0 = nil, *w1 = nil;
+    NSInteger openCount = 0;
     for (NSInteger slot = 0; slot < SLMaxWindows; slot++) {
         SLWindow *w = [self windowForSlot:slot];
         if (!w || !w->_open || w->_closing) continue;
+        openCount++;
         if (!w0) w0 = w;
         else if (!w1) w1 = w;
     }
+    if (!settingOn) {
+        // 关开关 ⇒ 会话与占位一起收掉（选择面板也收起）；先清占位再收面板，
+        // 免得面板 teardown 的取消回调把窗也关了（关开关只退出分屏，窗留着）
+        BOOL wasPending = sSLSplitPending;
+        sSLSplitPending = NO;
+        sSLSplitPendingSlot = -1;
+        sSLSplitPendingApplied = NO;
+        sSLSplitSession = NO;
+        sSLSplitCloseIntent = 0;
+        if (wasPending) [[SLAppPicker shared] hide];
+    }
+    if (sSLSplitPending) {
+        SLWindow *pw = (sSLSplitPendingSlot >= 0) ? [self windowForSlot:sSLSplitPendingSlot] : nil;
+        if (!pw || !pw->_open || pw->_closing) {
+            SLLog(@"[split] 分屏占位 取消（上半屏窗口已关/不存在）");
+            sSLSplitPending = NO;
+            sSLSplitPendingSlot = -1;
+            sSLSplitPendingApplied = NO;
+            [[SLAppPicker shared] hide];
+        } else if (openCount >= 2) {
+            // 第 2 个 App 已经开了 ⇒ 占位结束，转入正常的双窗上下分屏
+            SLLog(@"[split] 分屏占位 ⇒ 第 2 个 App 已开，转入双窗上下分屏");
+            sSLSplitPending = NO;
+            sSLSplitPendingSlot = -1;
+            sSLSplitPendingApplied = NO;
+            [[SLAppPicker shared] hide];
+        }
+    }
+    BOOL want = settingOn && (sSLSplitSession || sSLSplitPending);
     BOOL suspended = NO;
     if (SLDisplayRotationMode() != 0) suspended = YES;   // v0.1.151：系统真横屏不掺和分屏
     if (w0 && (w0->_videoLandscape || w0->_keyboardFullscreen || w0->_videoChromeHidden)) suspended = YES;
     if (w1 && (w1->_videoLandscape || w1->_keyboardFullscreen || w1->_videoChromeHidden)) suspended = YES;
     sSLSplitSuspended = suspended;
 
+    // v0.1.152：占位态（只有上半屏那一扇）—— 上卡铺满上半屏 + 下方弹 App 选择面板
+    if (sSLSplitPending && openCount == 1 && !suspended) {
+        SLWindow *pw = [self windowForSlot:sSLSplitPendingSlot];
+        if (pw && pw->_open && !pw->_closing) {
+            [self sl_applySplitPendingForWindow:pw animated:animated];
+            return;
+        }
+    }
+
     if (!(want && w0 && w1)) {
+        sSLSplitSession = NO;   // 退出分屏 ⇒ 本次会话结束（下次要靠上滑停顿重新发起）
+        sSLSplitPending = NO;
+        sSLSplitPendingSlot = -1;
+        sSLSplitPendingApplied = NO;
         BOOL restored = NO;
         for (NSInteger slot = 0; slot < SLMaxWindows; slot++) {
             SLWindow *w = [self windowForSlot:slot];
@@ -5784,6 +5851,8 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         sSLSplitAppliedScreen = CGSizeZero;
         sSLSplitAppliedTop = CGRectZero;
         sSLSplitAppliedBottom = CGRectZero;
+        sSLSplitCanvasStale = NO;
+        sSLSplitCloseIntent = 0;
         (void)restored;
         return;
     }
@@ -5808,46 +5877,41 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
                  !CGRectEqualToRect(sSLSplitAppliedTop, topR) ||
                  !CGRectEqualToRect(sSLSplitAppliedBottom, botR) ||
                  !w0->_splitActive || !w1->_splitActive ||
-                 w0->_splitSlot != 0 || w1->_splitSlot != 1;
+                 w0->_splitSlot != 0 || w1->_splitSlot != 1 ||
+                 sSLSplitCanvasStale;
     if (needs) {
         BOOL pushed = NO;
         for (NSInteger i = 0; i < 2; i++) {
             SLWindow *w = wins[i];
             [w sl_splitPrepareFloatForLayout];
             w->_splitSlot = i;
-            // 先按「铺满槽位」占位 —— 画布同步时 delegate 就用这个矩形落位
             w->_splitCardFrame = rects[i];
             // v0.1.151：画布随槽位自适应（宽=390，高=390×槽高/槽宽）⇒ App 按短屏视口重排，卡片铺满槽位宽度
+            // v0.1.152：**拖动中不换画布**（换一次画布＝两份 App 全量重排，是 v0.1.151 拖动卡顿的根因），
+            // 拖动时只把卡片非等比拉伸铺满槽位；松手后这里才补一次画布并回到等比落位（不拉伸）。
             CGSize cv = SLSplitCanvasForSlot(rects[i], SLSceneCanvasSize());
-            BOOL allow = YES;
-            if (sSLSplitSeamDragged) {
-                // 拖动中：换画布要写 scene settings + 重排宿主栈，节流到 0.10s 一次且变化 ≥6pt 才换，
-                // 免得一次拖动把主线程连着压几十次重排
-                CGSize curSz = [w->_card canvasSize];
-                CFAbsoluteTime now = CACurrentMediaTime();
-                if (fabs(curSz.width - cv.width) < 0.5 && fabs(curSz.height - cv.height) < 6.0) allow = NO;
-                else if (now - sSLSplitLastCanvasPush < 0.10) allow = NO;
-            }
+            BOOL allow = !sSLSplitSeamDragged;
             if (allow) {
                 if (w->_session) [w->_session setSplitCanvas:cv];
                 pushed = YES;
             }
             CGSize cur = [w->_card canvasSize];
-            if (!(allow && fabs(cur.width - cv.width) < 0.5 && fabs(cur.height - cv.height) < 0.5)) {
-                // 画布没换（无会话/未 live/拖动节流中）⇒ 退回等比 fit 居中，绝不拉伸
-                w->_splitCardFrame = SLSplitFitInSlot(rects[i], cur);
-            }
-            if (animated) {
+            BOOL canvasOK = (fabs(cur.width - cv.width) < 0.5 && fabs(cur.height - cv.height) < 0.5);
+            if (animated && canvasOK) {
                 [UIView animateWithDuration:0.25 delay:0.0
                                     options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut
                                  animations:^{
-                    [w applyCardVisualFrame:w->_splitCardFrame];
+                    [w applyCardVisualFrame:rects[i]];
                 } completion:nil];
+            } else if (canvasOK) {
+                [w applyCardVisualFrame:rects[i]];
             } else {
-                [w applyCardVisualFrame:w->_splitCardFrame];
+                // 画布还没换上（拖动中 / 刚进分屏还没同步）⇒ 拉伸铺满槽位（宽度始终占满，松手后回正）
+                [w applyCardVisualFrameStretch:rects[i]];
             }
         }
-        if (pushed) sSLSplitLastCanvasPush = CACurrentMediaTime();
+        if (pushed) sSLSplitCanvasStale = NO;
+        else sSLSplitCanvasStale = YES;   // 拖动中没换画布 ⇒ 松手后补一次
         sSLSplitAppliedRatio = ratio;
         sSLSplitAppliedScreen = scr;
         sSLSplitAppliedTop = topR;
@@ -5866,18 +5930,117 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     if (seam) {
         if (seam.superview) [seam.superview bringSubviewToFront:seam];
         seam.hidden = NO;
-        seam.frame = SLSplitSeamHitRect(scr, ratio);
+        CGRect seamHit = SLSplitSeamHitRect(scr, ratio);
+        if (!CGRectEqualToRect(seam.frame, seamHit)) seam.frame = seamHit;
         if (sSLSplitSeamBar) {
-            sSLSplitSeamBar.frame = CGRectMake(round((seam.bounds.size.width - SLSplitSeamBarW) * 0.5),
-                                               round((seam.bounds.size.height - SLSplitSeamBarH) * 0.5),
-                                               SLSplitSeamBarW, SLSplitSeamBarH);
+            CGRect barF = CGRectMake(round((seam.bounds.size.width - SLSplitSeamBarW) * 0.5),
+                                     round((seam.bounds.size.height - SLSplitSeamBarH) * 0.5),
+                                     SLSplitSeamBarW, SLSplitSeamBarH);
+            if (!CGRectEqualToRect(sSLSplitSeamBar.frame, barF)) sSLSplitSeamBar.frame = barF;
+            // v0.1.152：拖到关闭区 ⇒ 白条变红，提示「松手就关掉这一扇」
+            BOOL hot = (sSLSplitCloseIntent != 0);
+            if (hot != sSLSplitSeamBarHot) {
+                sSLSplitSeamBarHot = hot;
+                sSLSplitSeamBar.backgroundColor = hot
+                    ? [UIColor colorWithRed:1.0 green:0.23 blue:0.19 alpha:0.95]
+                    : [UIColor colorWithWhite:1.0 alpha:0.62];
+            }
         }
     }
     sSLSplitApplied = YES;
 }
 
+/// v0.1.152：分屏占位（只开了上半屏那一扇）—— 上卡铺满上半屏，下方弹 App 选择面板选第 2 个 App。
++ (void)sl_applySplitPendingForWindow:(SLWindow *)pw animated:(BOOL)animated {
+    if (!pw) return;
+    CGSize scr = [pw slScreenSize];
+    CGRect topR = CGRectZero, botR = CGRectZero, seamR = CGRectZero;
+    SLSplitSolveLayout(scr, 0.5, &topR, &botR, &seamR);
+    BOOL needs = !sSLSplitPendingApplied ||
+                 !CGSizeEqualToSize(sSLSplitPendingScreen, scr) ||
+                 !CGRectEqualToRect(sSLSplitPendingTop, topR) ||
+                 !pw->_splitActive || pw->_splitSlot != 0;
+    if (needs) {
+        [pw sl_splitPrepareFloatForLayout];
+        pw->_splitSlot = 0;
+        pw->_splitCardFrame = topR;
+        CGSize cv = SLSplitCanvasForSlot(topR, SLSceneCanvasSize());
+        if (pw->_session) [pw->_session setSplitCanvas:cv];
+        CGSize cur = [pw->_card canvasSize];
+        BOOL canvasOK = (fabs(cur.width - cv.width) < 0.5 && fabs(cur.height - cv.height) < 0.5);
+        if (animated && canvasOK) {
+            [UIView animateWithDuration:0.25 delay:0.0
+                                options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut
+                             animations:^{
+                [pw applyCardVisualFrame:topR];
+            } completion:nil];
+        } else if (canvasOK) {
+            [pw applyCardVisualFrame:topR];
+        } else {
+            [pw applyCardVisualFrameStretch:topR];
+        }
+        sSLSplitPendingApplied = YES;
+        sSLSplitPendingScreen = scr;
+        sSLSplitPendingTop = topR;
+        SLLog(@"[split] 分屏占位 上半屏=(%.0f,%.0f;%.0fx%.0f) 下方选 App 区=(%.0f,%.0f;%.0fx%.0f) 目标=%@",
+              topR.origin.x, topR.origin.y, topR.size.width, topR.size.height,
+              botR.origin.x, botR.origin.y, botR.size.width, botR.size.height, pw->_bundleId);
+    }
+    if (sSLSplitSeamView) sSLSplitSeamView.hidden = YES;
+    sSLSplitApplied = NO;
+    SLAppPicker *picker = [SLAppPicker shared];
+    if (!picker.isShowing) {
+        picker.onCancel = ^{ [SLWindow cancelSplitPendingAndCloseWindow]; };
+        [picker showInFrame:CGRectInset(botR, 6.0, 4.0)];
+    }
+}
+
+/// v0.1.152：取消分屏占位（选择面板被关掉 / 没选中）⇒ 收起上半屏那扇窗，回到桌面。
++ (void)cancelSplitPendingAndCloseWindow {
+    if (!sSLSplitPending) return;   // 占位已经结束（选中了 App / 被别处收掉）⇒ 不再关窗
+    NSInteger slot = sSLSplitPendingSlot;
+    SLWindow *pw = (slot >= 0) ? [self windowForSlot:slot] : nil;
+    SLLog(@"[split] 分屏占位 取消 ⇒ 收回上半屏窗口 槽=%ld", (long)slot);
+    sSLSplitPending = NO;
+    sSLSplitPendingSlot = -1;
+    sSLSplitPendingApplied = NO;
+    sSLSplitSession = NO;
+    if (pw && pw->_open && !pw->_closing) [pw close];
+}
+
+/// v0.1.152：上滑停顿（全屏 App 底部中段上滑并停住）⇒ 触发分屏 —— 该 App 收进上半屏占位，
+/// 下方弹出 App 选择面板选第 2 个要分屏的 App；选中后它开在下半屏，进入正常的上下分屏。
++ (void)openFullscreenAppAsSplit:(NSString *)bundleId {
+    if (bundleId.length == 0) return;
+    if (!SLSplitEnabledSetting()) return;
+    if ([self hasOpenWindow]) return;   // 已有小窗 ⇒ 不接（避免打断已有窗口）
+    SLWindow *target = nil;
+    NSInteger slot = 0;
+    for (NSInteger i = 0; i < SLMaxWindows; i++) {
+        SLWindow *w = [self windowForSlot:i];
+        if (!w->_open || w->_closing) { target = w; slot = i; break; }
+    }
+    if (!target) return;
+    sSLSplitSession = YES;
+    sSLSplitPending = YES;
+    sSLSplitPendingSlot = slot;
+    sSLSplitPendingApplied = NO;
+    sSLSplitCanvasStale = NO;
+    // 系统上滑停顿已把 App 收起 ⇒ 跳过「全屏前台同名 App 先等退桌面」那段（与 v0.1.55 上滑停驻一致）
+    target->_dockHintWanted = YES;
+    target->_dockHintDockTopRight = NO;
+    SLLog(@"[split] 上滑停顿触发分屏 ⇒ 上半屏占位 + 下方选第 2 个 App 槽=%ld 目标=%@", (long)slot, bundleId);
+    [target openWithBundleId:bundleId];
+}
+
+/// v0.1.152：分屏开关（上滑停顿触发分屏的总闸；给系统手势观察流用）
++ (BOOL)splitLayoutEnabled {
+    return SLSplitEnabledSetting();
+}
+
 /// 接缝拖动：按手指的逻辑 y 反解比例（0.30~0.70，0.01 步进），立即重排两窗。
 /// 因为是「位置→比例」的绝对映射，全局通道与本地 pan 各调一次也不会叠加位移。
+/// v0.1.152：拖过头上/下界 ⇒ 进入「关闭区」（白条变红，松手就关掉那一扇窗）。
 + (void)sl_splitDragToY:(CGFloat)y {
     if (!sSLSplitApplied) return;
     SLWindow *host = [self windowForSlot:0];
@@ -5885,21 +6048,52 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     CGFloat top = SLSplitTopInsetForScreen(scr);
     CGFloat availH = scr.height - top - SLSplitBottomMargin - SLSplitSeamGap;
     if (availH < 80.0) return;
-    CGFloat r = (y - top - SLSplitSeamGap * 0.5) / availH;
+    CGFloat raw = (y - top - SLSplitSeamGap * 0.5) / availH;
+    NSInteger intent = 0;
+    if (raw <= SLSplitCloseGateTop) intent = 1;
+    else if (raw >= SLSplitCloseGateBottom) intent = 2;
+    if (intent != sSLSplitCloseIntent) {
+        sSLSplitCloseIntent = intent;
+        if (intent == 0) SLLog(@"[split] 接缝离开关闭区（松手只改比例） 比例=%.2f", raw);
+        else SLLog(@"[split] 接缝进入关闭区 ⇒ 松手%@ 比例=%.2f",
+                   intent == 1 ? @"关掉上面那扇" : @"关掉下面那扇", raw);
+    }
+    CGFloat r = raw;
     if (r < SLSplitRatioMin) r = SLSplitRatioMin;
     if (r > SLSplitRatioMax) r = SLSplitRatioMax;
     r = round(r * 100.0) / 100.0;
-    if (fabs(r - SLSplitCurrentRatio()) < 0.004) return;
-    SLSplitSetRatio(r);
-    [self sl_refreshSplitLayout:NO];
-    if (sSLSplitDragLogCount < 24) {
-        sSLSplitDragLogCount++;
-        SLLog(@"[split] 接缝拖动 比例=%.2f", r);
+    if (fabs(r - SLSplitCurrentRatio()) >= 0.004) {
+        SLSplitSetRatio(r);
+        if (sSLSplitDragLogCount < 24) {
+            sSLSplitDragLogCount++;
+            SLLog(@"[split] 接缝拖动 比例=%.2f", r);
+        }
     }
+    // 比例没变也要走一遍：白条的关闭区配色要跟着刷新
+    [self sl_refreshSplitLayout:NO];
 }
 
-/// 接缝松手：把当前比例存进设置，清掉拖动缓存。
+/// 接缝松手：落在关闭区 ⇒ 关掉那一扇窗；否则把比例存进设置、清掉拖动缓存并补画布。
 + (void)sl_splitDragEnded {
+    sSLSplitSeamDragged = NO;   // 松手 ⇒ 允许补画布（拖动中是不换画布的）
+    NSInteger intent = sSLSplitCloseIntent;
+    sSLSplitCloseIntent = 0;
+    if (intent != 0) {
+        SLWindow *victim = nil;
+        for (NSInteger slot = 0; slot < SLMaxWindows; slot++) {
+            SLWindow *w = [self windowForSlot:slot];
+            if (!w || !w->_open || w->_closing) continue;
+            if (w->_splitActive && w->_splitSlot == (intent == 1 ? 0 : 1)) { victim = w; break; }
+        }
+        if (victim) {
+            SLLog(@"[split] 接缝拖到%@ ⇒ 关闭该窗 槽=%ld 目标=%@",
+                  intent == 1 ? @"顶" : @"底", (long)victim->_slot, victim->_bundleId);
+            sSLSplitRatioCache = -1.0;
+            [victim close];
+            [self sl_refreshSplitLayout:NO];
+            return;
+        }
+    }
     CGFloat r = SLSplitCurrentRatio();
     if (!sSLSplitApplied) { sSLSplitRatioCache = -1.0; return; }
     SLSplitSaveRatio(r);

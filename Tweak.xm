@@ -708,8 +708,14 @@ static void SLSlStartHomeSwipeSampler(NSUInteger token) {
         sSlHomeSwipeHot = NO;
         sSlHomeSwipeHotPollAt = 0.0;
         sSlHomeSwipeHotLostAt = 0.0;
-        [SLWindow showTopRightDockHint:YES hot:NO];
         [sSlHomeSwipeSystemGesture activateLock];   // v0.1.66：此刻才压住系统主屏手势并锁定后续 Moved
+        if ([SLWindow splitLayoutEnabled]) {
+            // v0.1.152：分屏开关开着 ⇒ 上滑停顿＝触发分屏（不再出右上角悬挂提示）；松手就把这个 App 放进上半屏
+            SLLog(@"[window] 上滑停顿 悬停确认（分屏开关开）⇒ 松手进分屏（上半屏占位 + 下方选第 2 个 App） 上滑=%.0fpt 卡片=%@ 前台=%@",
+                  up, NSStringFromCGRect(card), sSlHomeSwipeFront);
+            return;
+        }
+        [SLWindow showTopRightDockHint:YES hot:NO];
         SLLog(@"[window] 上滑停驻 悬停确认 已成卡片且停稳 上滑=%.0fpt 卡片=%@ 前台=%@ 漂移=%.1fpt 上移=%.1fpt ⇒ 显示右上角占位框（继续让卡片触及才高亮「松手悬挂」）",
               up, NSStringFromCGRect(card), sSlHomeSwipeFront, maxDrift, upDelta);
     });
@@ -964,6 +970,7 @@ static BOOL SLSlHomeSwipeHotAtPoint(CGPoint p, CGRect *cardOut, BOOL *cardKnownO
 /// 悬停期间由 0.05s 轮询与 Moved 双路调用，接触态变化才改提示并打日志。
 static void SLSlHomeSwipeRefreshHot(void) {
     if (!sSlHomeSwipePaused || !sSlHomeSwipeTouch) return;
+    if ([SLWindow splitLayoutEnabled]) return;   // v0.1.152：分屏占位不用右上角占位框那套判定
     CGPoint p = sSlHomeSwipeLast;
     CGRect card = CGRectZero;
     BOOL cardKnown = NO;
@@ -1085,7 +1092,15 @@ static void SLSlObserveHomeSwipeTouches(NSSet *touches) {
                 if (sSlHomeSwipePaused && ph == UITouchPhaseEnded) {
                     endHot = SLSlHomeSwipeHotAtPoint(p, &endCard, &endCardKnown);
                 }
-                if (sSlHomeSwipePaused && ph == UITouchPhaseEnded && endHot) {
+                if (sSlHomeSwipePaused && ph == UITouchPhaseEnded && [SLWindow splitLayoutEnabled]) {
+                    // v0.1.152：上滑停顿松手 ⇒ 触发分屏（该 App 收到上半屏占位，下方弹 App 选择面板选第 2 个）
+                    NSString *front = sSlHomeSwipeFront;
+                    SLLog(@"[window] 上滑停顿 松手 ⇒ 触发分屏占位 前台=%@（丢弃右上角悬挂那套）", front);
+                    [SLWindow showTopRightDockHint:NO hot:NO];
+                    [SLWindow openFullscreenAppAsSplit:front];
+                    UIImpactFeedbackGenerator *fb = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+                    [fb impactOccurred];
+                } else if (sSlHomeSwipePaused && ph == UITouchPhaseEnded && endHot) {
                     NSString *front = sSlHomeSwipeFront;
                     SLLog(@"[window] 上滑停驻 松手（卡片正接触右上角占位框 卡片=%@）⇒ 直接悬挂右上角 前台=%@",
                           endCardKnown ? NSStringFromCGRect(endCard) : @"未读到", front);

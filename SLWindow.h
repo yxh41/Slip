@@ -69,6 +69,13 @@ typedef NS_ENUM(NSInteger, SLControlKind) {
 + (void)sl_splitDragEnded;
 /// v0.1.150：接缝点按 ⇒ 比例回 0.50
 + (void)sl_splitResetRatio;
+/// v0.1.152：分屏开关（上滑停顿触发分屏的总闸；给系统手势观察流判断用）
++ (BOOL)splitLayoutEnabled;
+/// v0.1.152：上滑停顿（全屏 App 底部中段上滑并停住）⇒ 触发分屏 —— 该 App 收进上半屏占位，
+/// 下方弹 App 选择面板选第 2 个 App；选中后它开在下半屏并进入上下分屏。
++ (void)openFullscreenAppAsSplit:(NSString *)bundleId;
+/// v0.1.152：取消分屏占位（选择面板被关掉/没选中）⇒ 收回上半屏那扇窗
++ (void)cancelSplitPendingAndCloseWindow;
 /// v0.1.60：系统原生上滑悬停时的右上角占位提示框（纯视觉、全穿透，不截系统手势）
 + (void)showTopRightDockHint:(BOOL)show hot:(BOOL)hot;
 /// v0.1.60：手指是否进入右上角占位提示框投放区（外扩 24pt）

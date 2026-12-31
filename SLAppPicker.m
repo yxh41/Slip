@@ -499,6 +499,9 @@
 @property (nonatomic, strong) UIView *panelMaterial;   // 面板材质（毛玻璃视图或纯色兜底）
 @property (nonatomic, strong) UIView *content;         // 网格内容视图（跟着面板 bounds 走）
 @property (nonatomic, weak) UICollectionView *grid;    // 下滑关闭判定用（滚到顶才接管）
+@property (nonatomic, strong) UIView *dim;             // 遮罩压暗层（v0.1.152：分屏占位时隐藏）
+@property (nonatomic, strong) UIView *blur;            // 遮罩毛玻璃（同上）
+@property (nonatomic, assign) CGRect panelRectOverride;   // v0.1.152：非零 ⇒ 面板铺在这个矩形里
 @property (nonatomic, copy) void (^onBackdropTap)(void);
 - (void)layoutPopup;
 @end
@@ -520,12 +523,14 @@
         blur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         blur.userInteractionEnabled = NO;
         [self.view addSubview:blur];
+        self.blur = blur;
     }
     UIView *dim = [[UIView alloc] initWithFrame:self.view.bounds];
     dim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.22];
     dim.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     dim.userInteractionEnabled = NO;
     [self.view addSubview:dim];
+    self.dim = dim;
 
     UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(backdropTapped:)];
     tap.delegate = self;
@@ -561,6 +566,20 @@
     if (!self.panel) return;
     CGSize cs = self.view.bounds.size;
     if (cs.width < 1.0 || cs.height < 1.0) return;
+    // v0.1.152：分屏占位 —— 面板就铺在指定矩形里（下方槽位），不居中、不留满屏遮罩
+    CGRect ov = self.panelRectOverride;
+    if (!CGRectIsEmpty(ov) && !CGRectIsNull(ov)) {
+        CGSize bs = CGSizeMake(round(MAX(ov.size.width, 200.0)), round(MAX(ov.size.height, 180.0)));
+        if (!CGSizeEqualToSize(self.panel.bounds.size, bs)) self.panel.bounds = (CGRect){ CGPointZero, bs };
+        if (self.panelMaterial && !CGRectEqualToRect(self.panelMaterial.frame, self.panel.bounds)) {
+            self.panelMaterial.frame = self.panel.bounds;
+        }
+        if (self.content && !CGRectEqualToRect(self.content.frame, self.panel.bounds)) {
+            self.content.frame = self.panel.bounds;
+        }
+        self.panel.center = CGPointMake(round(CGRectGetMidX(ov)), round(CGRectGetMidY(ov)));
+        return;
+    }
     BOOL landscape = cs.width > cs.height;
     CGFloat w, h;
     if (landscape) {
@@ -661,6 +680,9 @@
     UIWindow *_previousKeyWindow;
     BOOL _closing;
     NSUInteger _teardownSeq;
+    CGRect _pendingFrame;     // v0.1.152：非零 ⇒ 分屏占位模式，面板只铺在这个矩形里
+    BOOL _splitMode;
+    BOOL _picked;             // 本次是「选中 App ⇒ 关闭」还是「取消 ⇒ 关闭」
 }
 
 + (instancetype)shared {
@@ -675,7 +697,20 @@
 }
 
 - (void)show {
+    _pendingFrame = CGRectZero;
+    _splitMode = NO;
+    [self showWithFrameOverride];
+}
+
+- (void)showInFrame:(CGRect)frame {
+    _pendingFrame = frame;
+    _splitMode = !CGRectIsEmpty(frame) && !CGRectIsNull(frame);
+    [self showWithFrameOverride];
+}
+
+- (void)showWithFrameOverride {
     if (_window && !_window.hidden) return;
+    _picked = NO;
     if (_closing) [self teardown];
     UIWindowScene *scene = nil;
     for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
@@ -727,8 +762,14 @@
     }
     popup.panel = panel;
     popup.panelMaterial = material;
+    popup.panelRectOverride = _pendingFrame;
     // 面板圆角裁剪到 material 上，阴影留在 panel 外层（外阴影不被裁）
     UIView *root = popup.view;   // 触发 loadView/viewDidLoad（挂遮罩与手势）
+    if (_splitMode) {
+        // v0.1.152：分屏占位模式 —— 不要满屏遮罩，上半屏那个 App 照常可见
+        popup.blur.hidden = YES;
+        popup.dim.hidden = YES;
+    }
     [root addSubview:panel];
     UIView *content = grid.view;
     content.backgroundColor = [UIColor clearColor];
@@ -758,11 +799,19 @@
         if (!strongSelf || !strongGrid) return;
         CGPoint inRoot = [strongGrid.view convertPoint:centerInGrid toView:root];
         SLLog(@"[picker] 弹窗选中 %@ (%@) 图标=%.0f 圆心=(%.0f,%.0f)", name, bid, side, inRoot.x, inRoot.y);
+        BOOL forSplit = strongSelf->_splitMode;
+        strongSelf->_picked = YES;
         SLRememberTarget(bid);
         [strongSelf hide];
-        [SLWindow setNextOpenOrigin:inRoot diameter:side hasOrigin:YES];
-        // v0.1.125：从底角手势「更多」弹窗选中 ⇒ 按手势触发打开（真横屏贴左、不自动吸附）
-        [SLWindow openOrFocusBundleId:bid fromCornerGesture:YES];
+        if (forSplit) {
+            // v0.1.152：分屏占位里选第 2 个 App ⇒ 直接开在下半屏（上半屏那扇已在占位，凑齐两窗即进上下分屏）
+            SLLog(@"[picker] 分屏占位 选中第 2 个 App %@ (%@) ⇒ 开到下半屏", name, bid);
+            [SLWindow openOrFocusBundleId:bid];
+        } else {
+            [SLWindow setNextOpenOrigin:inRoot diameter:side hasOrigin:YES];
+            // v0.1.125：从底角手势「更多」弹窗选中 ⇒ 按手势触发打开（真横屏贴左、不自动吸附）
+            [SLWindow openOrFocusBundleId:bid fromCornerGesture:YES];
+        }
     };
     _popup = popup;
     _window.rootViewController = popup;
@@ -817,7 +866,20 @@
 - (void)teardown {
     _closing = NO;
     _teardownSeq++;
-    if (!_window) return;
+    if (!_window) {
+        _splitMode = NO;
+        _pendingFrame = CGRectZero;
+        _picked = NO;
+        _onCancel = nil;
+        return;
+    }
+    // v0.1.152：分屏占位里「没选中 App 就关掉」⇒ 通知外面收回上半屏那扇窗
+    BOOL canceled = (_splitMode && !_picked);
+    _splitMode = NO;
+    _pendingFrame = CGRectZero;
+    _picked = NO;
+    void (^cancelCb)(void) = _onCancel;
+    _onCancel = nil;
     UIWindow *prev = _previousKeyWindow;
     _previousKeyWindow = nil;
     _popup.onBackdropTap = nil;
@@ -831,6 +893,7 @@
     _gridVC = nil;
     if (prev) [prev makeKeyWindow];
     SLLog(@"[picker] 弹窗关闭");
+    if (canceled && cancelCb) cancelCb();
 }
 
 @end
