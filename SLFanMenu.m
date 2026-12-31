@@ -227,6 +227,13 @@ typedef struct {
 @property (nonatomic, assign) BOOL fingerActive;             // 有没有手指在参与形变
 @property (nonatomic, strong) NSArray<NSNumber *> *rings;    // 每格选中进度 0..1（与控制器共用同一份可变数组，逐帧读）
 @property (nonatomic, assign) CGFloat shimmerAngle;          // 度
+// v0.1.129：提交交接动画（选中图标压感回弹 + 留驻 + 光环破壳，与浮窗弹出配对）
+@property (nonatomic, assign) BOOL handoffActive;
+@property (nonatomic, assign) CGFloat handoffT;                 // 交接开始后的秒数
+@property (nonatomic, assign) NSInteger handoffIndex;
+@property (nonatomic, assign) CGPoint handoffCenter;
+@property (nonatomic, assign) CGFloat handoffDiameter;
+- (void)drawIconHandoff;
 - (SLRadialPose)poseForIndex:(NSInteger)index;
 @end
 
@@ -400,12 +407,13 @@ typedef struct {
 
 - (void)drawRect:(CGRect)rect {
     if (self.items.count == 0 || self.layout.radius <= 0.0) return;
-    if (self.radialProgress <= 0.001) return;
+    if (self.radialProgress <= 0.001 && !self.handoffActive) return;
     // v0.1.88：入场期间图标恒定不透明（Free: RadialOverlay 画布 —— 半透明叠高速位移会出残影）
     CGFloat alpha = 1.0;
     BOOL shimmerOn = SLRadialShimmerEnabled();
 
     for (NSInteger i = 0; i < (NSInteger)self.items.count; i++) {
+        if (self.handoffActive && i == self.handoffIndex) continue;   // v0.1.129：选中图标交给交接层画
         NSDictionary *item = self.items[i];
         BOOL isMore = [item[@"kind"] isEqualToString:@"more"];
         SLRadialPose pose = [self poseForIndex:i];
@@ -439,6 +447,64 @@ typedef struct {
         }
         if (shimmerOn && ring > 0.0) {
             [self drawShimmerTrailCenter:c diameter:diameter scale:pose.scale ringProgress:ring alpha:alpha];
+        }
+    }
+    if (self.handoffActive) [self drawIconHandoff];
+}
+
+/// v0.1.129：选中图标交接 —— 压感回弹（1→0.90→1.08）后缩小淡出，同时一圈光环从图标边缘扩散到卡片大小
+- (void)drawIconHandoff {
+    if (self.handoffIndex < 0 || self.handoffIndex >= (NSInteger)self.items.count) return;
+    CGFloat t = MAX(0.0, self.handoffT);
+    CGPoint c = self.handoffCenter;
+    CGFloat d0 = self.handoffDiameter;
+    if (d0 < 4.0) return;
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    if (!ctx) return;
+    // ① 光环破壳：0~0.30s 从图标半径扩到约 2.4×图标直径，透明度 0.55→0
+    if (t <= 0.30) {
+        CGFloat u = MIN(1.0, t / 0.30);
+        CGFloat e = 1.0 - (1.0 - u) * (1.0 - u);           // ease-out
+        CGFloat r0 = d0 * 0.5;
+        CGFloat r1 = d0 * 2.4;
+        CGFloat r = r0 + (r1 - r0) * e;
+        CGFloat ringAlpha = 0.55 * (1.0 - u);
+        CGFloat lw = 1.2 + 3.3 * (1.0 - u);
+        [[UIColor.whiteColor colorWithAlphaComponent:ringAlpha] setStroke];
+        UIBezierPath *ring = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(c.x - r, c.y - r, r * 2.0, r * 2.0)];
+        ring.lineWidth = lw;
+        [ring stroke];
+    }
+    // ② 图标：0~0.05s 压感下压 → 0.05~0.13s 回弹过冲 → 0.13~0.24s 缩小淡出
+    if (t <= 0.24) {
+        CGFloat sc = 1.0;
+        CGFloat a = 1.0;
+        if (t < 0.05) {
+            CGFloat u = t / 0.05;
+            sc = 1.0 - 0.10 * (1.0 - (1.0 - u) * (1.0 - u));
+        } else if (t < 0.13) {
+            CGFloat u = (t - 0.05) / 0.08;
+            CGFloat e = 1.0 - (1.0 - u) * (1.0 - u);
+            sc = 0.90 + 0.18 * e;
+        } else {
+            CGFloat u = MIN(1.0, (t - 0.13) / 0.11);
+            sc = 1.08 - 0.38 * u;
+            a = 1.0 - u;
+        }
+        NSDictionary *item = self.items[self.handoffIndex];
+        UIImage *icon = SLFanIconForBundleId(item[@"bid"]);
+        CGFloat d = d0 * sc;
+        CGRect box = CGRectMake(c.x - d / 2.0, c.y - d / 2.0, d, d);
+        if (icon) {
+            CGContextSaveGState(ctx);
+            UIBezierPath *clip = [UIBezierPath bezierPathWithOvalInRect:box];
+            [clip addClip];
+            [icon drawInRect:box blendMode:kCGBlendModeNormal alpha:a];
+            CGContextRestoreGState(ctx);
+        } else {
+            UIBezierPath *tile = [UIBezierPath bezierPathWithRoundedRect:box cornerRadius:d * 0.24];
+            [[UIColor.whiteColor colorWithAlphaComponent:0.18 * a] setFill];
+            [tile fill];
         }
     }
 }
@@ -485,6 +551,13 @@ typedef struct {
     NSUInteger _generation;
     CADisplayLink *_link;
     UITapGestureRecognizer *_tap;
+    // v0.1.129：选中图标交接动画（提交松手后图标压感回弹 + 留驻 + 光环破壳）
+    BOOL _handoffArmed;         // captureSelectedIcon 置位，retract 消费
+    BOOL _handoffActive;        // 当前正在播交接动画
+    NSInteger _handoffIndex;
+    CFTimeInterval _handoffStart;
+    CGPoint _handoffCenter;
+    CGFloat _handoffDiameter;
 }
 
 + (instancetype)shared {
@@ -537,6 +610,11 @@ typedef struct {
     _lastSlotCenter = pose.center;
     _lastSlotDiameter = pose.diameter;
     _hasLastSlotCenter = YES;
+    // v0.1.129：顺带备好图标交接动画（圆心/直径与浮窗弹出同源）
+    _handoffArmed = YES;
+    _handoffIndex = _selectedIndex;
+    _handoffCenter = pose.center;
+    _handoffDiameter = pose.diameter;
     SLLog(@"[radial] 选中图标几何 心=(%.0f,%.0f) 直径=%.0f", pose.center.x, pose.center.y, pose.diameter);
 }
 - (NSString *)selectedBundleId {
@@ -666,6 +744,8 @@ typedef struct {
     _selectedIndex = -1;
     _hasLastSlotCenter = NO;   // v0.1.127：新一次手势重新记录选中格心
     _lastSlotDiameter = 0.0;   // v0.1.128
+    _handoffArmed = NO;        // v0.1.129
+    _handoffActive = NO;
     // 手指形变：起点就是按下点，弹簧从静止起步
     _finger = point;
     _dock = point;
@@ -730,7 +810,11 @@ typedef struct {
         BOOL isMore = [self selectedIsMore];
         SLLog(@"[radial] 点选 %@ (%@)", isMore ? @"更多" : (_items[_selectedIndex][@"name"] ?: @"?"), bid ?: @"更多");
         [self captureSelectedIcon];
-        [self dismissNow];
+        if (_handoffArmed) {   // v0.1.129：点选 App 也走收回+图标交接；「更多」仍立即收起弹窗
+            [self retract];
+        } else {
+            [self dismissNow];
+        }
         if (self.commitHandler) self.commitHandler(bid, isMore);
     } else {
         SLLog(@"[radial] 点空白 ⇒ 关闭");
@@ -751,6 +835,22 @@ typedef struct {
     if (_tap && _tap.view) [_tap.view removeGestureRecognizer:_tap];
     _window.userInteractionEnabled = NO;
     _view.userInteractionEnabled = NO;
+    // v0.1.129：选中 App 提交 ⇒ 同时开播图标交接动画（其余图标照常收回，选中图标留驻回弹 + 光环扩散）
+    if (_handoffArmed && _handoffIndex >= 0 && _handoffIndex < (NSInteger)_items.count &&
+        ![_items[_handoffIndex][@"kind"] isEqualToString:@"more"] && _handoffDiameter > 4.0) {
+        _handoffArmed = NO;
+        _handoffActive = YES;
+        _handoffStart = _retractStart;
+        _view.handoffIndex = _handoffIndex;
+        _view.handoffCenter = _handoffCenter;
+        _view.handoffDiameter = _handoffDiameter;
+        _view.handoffT = 0.0;
+        _view.handoffActive = YES;
+        SLLog(@"[radial] 图标交接动画 圆心=(%.0f,%.0f) 直径=%.0f 收回=%.0fms",
+              _handoffCenter.x, _handoffCenter.y, _handoffDiameter, SLRadialRetractMs());
+    } else {
+        _handoffArmed = NO;
+    }
     [self startLink];
 }
 
@@ -763,6 +863,10 @@ typedef struct {
     _linear = 0.0;
     _progress = 0.0;
     _iconScale = 0.9;
+    _handoffArmed = NO;
+    _handoffActive = NO;
+    _handoffIndex = -1;
+    if (_view) _view.handoffActive = NO;
     _rings = nil;
     _ringFrom = nil;
     _ringTarget = nil;
@@ -822,10 +926,16 @@ typedef struct {
         CGFloat dur = SLRadialRetractMs() / 1000.0;
         CGFloat t = dur > 0.0 ? (CGFloat)((now - _retractStart) / dur) : 1.0;
         if (t >= 1.0) {
-            [self dismissNow];
-            return;
+            // v0.1.129：图标交接未播完（光环最多 0.30s）就再留一会儿，避免半截截断
+            if (_handoffActive && (now - _handoffStart) < 0.32) {
+                _linear = 0.0;
+            } else {
+                [self dismissNow];
+                return;
+            }
+        } else {
+            _linear = _retractFrom * (1.0 - MIN(1.0, MAX(0.0, t)));
         }
-        _linear = _retractFrom * (1.0 - MIN(1.0, MAX(0.0, t)));
         needsFrame = YES;
     } else {
         // 入场：线性推进（Free 是 380ms 线性 tween，曲线交给绘制时采）
@@ -889,6 +999,16 @@ typedef struct {
     _view.finger = _finger;
     _view.dock = _dock;
     _view.fingerActive = _fingerActive;
+    // v0.1.129：图标交接时间轴（0~0.32s）
+    if (_handoffActive) {
+        CGFloat ht = (CGFloat)(now - _handoffStart);
+        _view.handoffT = ht;
+        _view.handoffActive = (ht < 0.32) && _retracting;
+        if (ht >= 0.34) _handoffActive = NO;
+        else needsFrame = YES;
+    } else {
+        _view.handoffActive = NO;
+    }
     [self applyBackdropForProgress:_linear];     // Free 取线性入场进度（曲线内部自己平滑）
     [_view setNeedsDisplay];
 
