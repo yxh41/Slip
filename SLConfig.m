@@ -893,14 +893,16 @@ BOOL SLInteractionBlocked(void) {
 
 /// v0.1.118：常驻触觉反馈器（参照 GraceSplit 05 gsHaptic / PullOver-X POQuickSwitchSelectionFeedback）
 static UIImpactFeedbackGenerator *sSLCornerImpact = nil;
-static UISelectionFeedbackGenerator *sSLSelectionFeedback = nil;
+static UIImpactFeedbackGenerator *sSLSelectionImpact = nil;
 
 static void SLSlEnsureFeedbackGenerators(void) {
     if (!sSLCornerImpact) {
         sSLCornerImpact = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
     }
-    if (!sSLSelectionFeedback) {
-        sSLSelectionFeedback = [[UISelectionFeedbackGenerator alloc] init];
+    if (!sSLSelectionImpact) {
+        // v0.1.120：UISelectionFeedbackGenerator 在 SpringBoard 进程内 selectionChanged 会抛异常（日志 0 次证实），
+        // 改用与底角触发同源、已验证可用的 UIImpactFeedbackGenerator（Light，手感更轻）。
+        sSLSelectionImpact = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
     }
 }
 
@@ -924,13 +926,17 @@ void SLSlSelectionFeedback(void) {
     static NSUInteger sCount = 0;
     @try {
         SLSlEnsureFeedbackGenerators();
-        [sSLSelectionFeedback selectionChanged];
-        [sSLSelectionFeedback prepare];
+        [sSLSelectionImpact impactOccurred];
+        [sSLSelectionImpact prepare];
         if (sCount < 12) {
             sCount++;
             SLLog(@"[arc] 滑选震动");
         }
     } @catch (NSException *e) {
+        if (sCount < 3) {
+            sCount++;
+            SLLog(@"[arc] 滑选震动异常: %@", e.reason);
+        }
     }
 }
 

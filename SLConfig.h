@@ -5,7 +5,7 @@
 extern "C" {
 #endif
 
-#define SL_VERSION "0.1.119"
+#define SL_VERSION "0.1.120"
 
 /// 外部唤起通知名（可在越狱终端 `notifyutil -p com.yxh41.slip.open` 触发）
 #define SL_OPEN_NOTIFICATION "com.yxh41.slip.open"
@@ -15,8 +15,8 @@ extern "C" {
 /// 诊断日志（同时落盘 + NSLog，便于真机抓）
 void SLLog(NSString *fmt, ...);
 
-/// v0.1.118/119：底角手势触觉反馈（对齐 GraceSplit gsHaptic / PullOver-X selectionFeedback）
-/// 常驻 generator：触发用 Medium impact、滑选用 UISelectionFeedbackGenerator；松手打开不震。
+/// v0.1.118~120：底角手势触觉反馈（对齐 GraceSplit gsHaptic）
+/// 常驻 UIImpactFeedbackGenerator：底角达标接管用 Medium impact、扇形滑选 App 用 Light impact；松手打开不震。
 void SLSlCornerFeedback(void);
 void SLSlSelectionFeedback(void);
 

@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.116）
+# 轻窗 Slip（PoC · v0.1.120）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -87,6 +87,12 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 `mszhangopopop/gracesplit`（收纳条形态）。
 
 ## 逐版记录
+
+- **v0.1.120**：修复「扇形滑选 App / 更多没震动」
+  - **根因（v0.1.119 日志直接证实）**：`[radial] 滑选` 打了 80 次，说明 `SLFanMenu updateWithPoint:` 里确实调了 `SLSlSelectionFeedback()`；但 `[arc] 滑选震动` **0 次**——日志写在调用之后，说明 `UISelectionFeedbackGenerator` 的 `selectionChanged`/`prepare` 在 SpringBoard 进程内抛了 NSException 被 `@catch` 静默吞掉（底角触发用的 `UIImpactFeedbackGenerator` Medium 正常出日志并可用）。
+  - **修复**：滑选震动改用与底角触发同源、真机已验证可用的 **`UIImpactFeedbackGenerator`（Light 风格）** 常驻实例，`impactOccurred` + `prepare`；catch 分支补 `[arc] 滑选震动异常: %@`（限 3 次）便于验证。底角达标触发（Medium）不变，松手打开不震不变。
+  - **验收**：扇形菜单手指滑选到某个 App / 更多时有轻震，滑出扇区取消高亮不震，松手打开不震。
+  - 抖音 B/C 暂停排查（用户指定先放着），本版不动场景托管相关代码。
 
 - **v0.1.119**：恢复 v0.1.103/104 的连续几何弹簧动画与宿主视图原地复用，修正震动时机
   - **v0.1.118 复盘**：0.35s easeInEaseOut + bounds 插值不是用户要的动画；用户指定「用之前某一版做过的那种转换动画」⇒ 找回 **v0.1.103~105「连续几何弹簧（刚度200 阻尼26）」**（切画布前抓旧视觉中心/尺寸，换算新 bounds 下的非等比起始 scale，CASpringAnimation 同步驱动 position/transform/圆角/阴影/裁切圆角，过渡期 `_videoChromeHidden` 让操作件全部让位给宿主视频，弹簧收尾后恢复；不含 v0.1.103 的 `CATransition`，v0.1.105 已证实其会引发崩溃）。
