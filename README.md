@@ -93,7 +93,7 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
   - **① 图标网格**：新 `SLAppGridController` + `SLAppGridCell`——4 列（真横屏按宽度自动 6~7 列）图标格：58pt 圆角 App 图标（`SLAppIconForBundleId`，与扇形菜单共用同一份缓存）+ 11pt 名称；取不到图标画「首字占位块」不画空白格。度量按可用宽度算 `itemW = floor((innerW - (cols - 1) * spacing) / cols)`、`iconSide = MIN(58, itemW - 8)`。
   - **② 分段（收藏 / 最近 / 全部）**：`UISegmentedControl` 三段，默认「全部」；新增最近打开列表（`com.yxh41.slip.recent`，`SLRememberRecentApp` 最多 8 条、最新在前，开窗时由 `SLWindow` 记一次）⇒ 弹窗第二段直接列出刚开过的 App。
   - **③ 收藏**：网格里已收藏的右上角挂 ★ 徽标（点它取消）；长按任意图标 0.35s 收藏/取消（`SLSlSelectionFeedback` 轻震）；收藏段空态给引导文案。
-  - **④ 搜索**：胶囊输入框（`UITextField` + 放大镜图标）替代系统 `UISearchBar`；输入任意关键词时自动切到「全部」并扫全部应用（按名称或 bundleID 命中）。
+  - **④ 搜索**：胶囊输入框（`UITextField` + 放大镜图标）替代系统 `UISearchBar`；输入任意关键词时自动切到「全部」并扫全部应用（按名称或 bundleID 命中）；真横屏面板足够宽时搜索框与分段**并排一行**（`BOOL wide = (w > h * 1.35);`）省出一行给网格。
   - **⑤ 关窗与手感**：✕ 按钮 / 点遮罩 / **向下滑超过 64pt 或速度 >780**（列表滚到顶才接管，否则让给滚动）三种关闭；`hide` 补 0.16s 缩放 0.96 + 淡出再拆窗（原来 `hidden=YES` 硬切）；弹键盘时面板自动上移避让。
   - **⑥ 视觉**：遮罩改 `UIBlurEffectStyleSystemUltraThinMaterial` + 0.22 压暗（不再是 0.45 死黑）；面板改 `UIBlurEffectStyleSystemChromeMaterial` 毛玻璃 + 26pt 连续圆角 + 0.5pt 白描边，深浅色跟随系统；原导航栏换自绘标题行「打开到轻窗 + 设置 + ✕」。
   - **⑦ 开窗衔接**：选中图标时把**图标圆心 + 图标直径**传给 `setNextOpenOrigin:diameter:hasOrigin:` ⇒ 直接走 v0.1.128 的「① 图标弹出」分支，卡片从点中的那个图标里冒出。

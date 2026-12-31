@@ -351,15 +351,24 @@
     self.closeButton.frame = CGRectMake(w - pad - closeSide, 12.0, closeSide, closeSide);
     self.settingsButton.frame = CGRectMake(CGRectGetMinX(self.closeButton.frame) - 6.0 - setW, 12.0, setW, closeSide);
 
+    // v0.1.130：真横屏（面板很宽）把搜索框与分段并排一行，省出一整行给网格（多 1 行 = 7 个 App）
+    BOOL wide = (w > h * 1.35);
     CGFloat y = 12.0 + 28.0 + 10.0;
-    self.searchBox.frame = CGRectMake(pad, y, w - pad * 2.0, 34.0);
-    self.searchIcon.frame = CGRectMake(11.0, 9.0, 16.0, 16.0);
-    self.searchField.frame = CGRectMake(32.0, 0.0, self.searchBox.bounds.size.width - 42.0, 34.0);
-
-    y += 34.0 + 8.0;
-    self.segmented.frame = CGRectMake(pad, y, w - pad * 2.0, 30.0);
-
-    y += 30.0 + 6.0;
+    if (wide) {
+        CGFloat segW = MIN(216.0, round(w * 0.40));
+        self.segmented.frame = CGRectMake(w - pad - segW, y + 2.0, segW, 30.0);
+        self.searchBox.frame = CGRectMake(pad, y, w - pad * 2.0 - segW - 10.0, 34.0);
+        self.searchIcon.frame = CGRectMake(11.0, 9.0, 16.0, 16.0);
+        self.searchField.frame = CGRectMake(32.0, 0.0, self.searchBox.bounds.size.width - 42.0, 34.0);
+        y += 34.0 + 8.0;
+    } else {
+        self.searchBox.frame = CGRectMake(pad, y, w - pad * 2.0, 34.0);
+        self.searchIcon.frame = CGRectMake(11.0, 9.0, 16.0, 16.0);
+        self.searchField.frame = CGRectMake(32.0, 0.0, self.searchBox.bounds.size.width - 42.0, 34.0);
+        y += 34.0 + 8.0;
+        self.segmented.frame = CGRectMake(pad, y, w - pad * 2.0, 30.0);
+        y += 30.0 + 6.0;
+    }
     CGFloat hintH = 16.0;
     CGFloat gridTop = y;
     CGFloat gridBottom = h - 8.0 - hintH;
