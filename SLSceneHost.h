@@ -66,6 +66,9 @@ extern "C" {
 #endif
 void SLHostedSceneClientSettingsDidUpdate(id scene);
 void SLHostedSceneSettingsDidUpdate(id scene);
+/// v0.1.139：用户手动点了「退出横屏」⇒ 开 12s 竖屏宽限期（期内 App 自报 effective 竖屏即判竖屏，
+/// 不被陈旧的「只能横屏」mask 拽回横屏宽条）。
+void SLNoteManualPortraitChoice(void);
 #ifdef __cplusplus
 }
 #endif

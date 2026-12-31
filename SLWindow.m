@@ -1396,6 +1396,10 @@ static NSString *SLDismissFullscreenForSmallWindow(NSString *bundleId) {
     NSUInteger _videoLandscapeSeq;
     UIButton *_exitLandscapeButton;
     UIButton *_rotateCanvasButton;   // v0.1.136：手动「画面转 90°」兜底（App 没跟着转时自己按）
+    // v0.1.139：旋转按钮被两条路各调一次（全局控制通道 + UIButton target-action）⇒ 一次点击跳两档；
+    // 在方法里加冷却，只认第一次，第二条路直接丢弃（日志可证）。
+    CFAbsoluteTime _lastRotateTapTime;
+    NSUInteger _rotateTapLogCount;
     // v0.1.103 连续几何弹簧：切画布前抓旧视觉几何，过渡期隐藏操作件，弹簧收尾后恢复
     BOOL _videoChromeHidden;
     CGPoint _videoFromCenter;
@@ -5164,6 +5168,9 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
 - (void)sl_exitVideoLandscapeTapped {
     if (!_videoLandscape) return;
     SLLog(@"[window] 手动退出横屏浮窗 槽=%ld", (long)_slot);
+    // v0.1.139：告诉会话「这是用户手动要的竖屏」⇒ 12s 宽限期（App 还会继续报 mask=8，
+    // 那期间只信 App 自报的 effective 竖屏，不信陈旧 mask，避免浮卡被弹回横屏宽条）。
+    SLNoteManualPortraitChoice();
     [self sl_setVideoLandscape:NO orientation:UIInterfaceOrientationPortrait];
 }
 
@@ -5171,6 +5178,18 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
 /// 用户点一下把画面整体转 90°（原样 ⇒ 顺时针 ⇒ 逆时针 ⇒ 原样）。不自动触发，避免误转正常 App。
 - (void)sl_rotateCanvasTapped {
     if (!_videoLandscape || !_session) return;
+    // v0.1.139：本方法有两条调用路（全局控制通道 + 按钮 target-action），一次点击会连着来两次，
+    // 之前会走两档（原样→顺时针→逆时针）并写盘两次。0.30s 冷却，只认第一条。
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (_lastRotateTapTime > 0 && now - _lastRotateTapTime < 0.30) {
+        if (_rotateTapLogCount < 8) {
+            _rotateTapLogCount++;
+            SLLog(@"[window] 旋转按钮重复触发 丢弃（间隔 %.0fms < 300ms） 槽=%ld",
+                  (now - _lastRotateTapTime) * 1000.0, (long)_slot);
+        }
+        return;
+    }
+    _lastRotateTapTime = now;
     NSInteger mode = [_session cycleHostedCanvasRotation];
     NSString *title = (mode == 0) ? @"画面转90°" : ((mode > 0) ? @"画面↻90°" : @"画面↺90°");
     [_rotateCanvasButton setTitle:title forState:UIControlStateNormal];

@@ -162,6 +162,18 @@ static void SLLogHostedOrientationTriple(FBScene *scene, NSString *tag) {
     }
 }
 
+/// v0.1.139：手动退出横屏后的「竖屏宽限期」截止时刻（CACurrentMediaTime 口径）。
+/// 背景：哔哩哔哩点 Slip 的「退出横屏」后，App 的 clientSettings 还会继续报 mask=8（只支持横屏）
+/// 约 9 秒（17:53:47.78 → 17:53:56.69），而 effective 早就是 1（竖屏）。旧逻辑里 allowed(effective)
+/// 为假 ⇒ 落到「唯一 mask」兜底 ⇒ 判出 3（横屏）⇒ 浮卡会被弹回横屏宽条。
+/// 现在宽限期内只要 App 自报的 effective 是竖屏就照信它，不认陈旧 mask。
+static CFAbsoluteTime sSLManualPortraitGraceUntil = 0;
+
+void SLNoteManualPortraitChoice(void) {
+    sSLManualPortraitGraceUntil = CFAbsoluteTimeGetCurrent() + 12.0;
+    SLLog(@"[host] 手动退出横屏 ⇒ 开竖屏宽限期 12s（期内 App 自报 effective 竖屏即判竖屏，不认陈旧 mask）");
+}
+
 /// 读托管 App clientSettings 自己上报的方向：effective → preferred → 唯一 mask。
 static UIInterfaceOrientation SLHostedClientOrientation(FBScene *scene) {
     id cs = nil;
@@ -171,6 +183,23 @@ static UIInterfaceOrientation SLHostedClientOrientation(FBScene *scene) {
     NSUInteger mask = SLReadOrientationMask(cs, @"supportedInterfaceOrientations");
     UIInterfaceOrientation effective = SLReadOrientationGetter(cs, @"sb_effectiveInterfaceOrientation");
     UIInterfaceOrientation preferred = SLReadOrientationGetter(cs, @"preferredInterfaceOrientation");
+    // v0.1.139：竖屏宽限期 —— effective 已回竖屏就别再被陈旧 mask=8 拽回横屏
+    if (sSLManualPortraitGraceUntil > 0) {
+        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+        if (now >= sSLManualPortraitGraceUntil) {
+            sSLManualPortraitGraceUntil = 0;
+        } else if (mask != 0 && SLOrientationIsConcrete(effective) &&
+                   !UIInterfaceOrientationIsLandscape(effective)) {
+            static NSUInteger sGraceLog = 0;
+            if (sGraceLog < 8) {
+                sGraceLog++;
+                SLLog(@"[host] 方向判定走「手动退出宽限期」⇒ %ld（effective=%ld preferred=%ld mask=%lu 剩余=%.1fs）",
+                      (long)effective, (long)effective, (long)preferred, (unsigned long)mask,
+                      sSLManualPortraitGraceUntil - now);
+            }
+            return effective;
+        }
+    }
     BOOL (^allowed)(UIInterfaceOrientation) = ^BOOL(UIInterfaceOrientation o) {
         return mask == 0 || (mask & (1u << (NSUInteger)o)) != 0;
     };

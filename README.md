@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.138）
+# 轻窗 Slip（PoC · v0.1.139）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -87,6 +87,13 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 `mszhangopopop/gracesplit`（收纳条形态）。
 
 ## 逐版记录
+
+- **v0.1.139**：旋转按钮一次跳两档（①）＋ 手动退出横屏后 App 还报「只能横屏」9 秒（④）
+  - **① 双触发（v0.1.137 日志实证）**：`17:37:22.459` 一次按下 → `.470 顺时针 90°` → `.471 逆时针 90°`，写盘两次（`.471 记住画面旋转 ⇒ -1`）。根因：`sl_rotateCanvasTapped` 有**两条调用路** —— 全局控制通道（`globalControlEndedAtPoint:` 的 `kind == SLControlKindRotateCanvas` 分支）和 `_rotateCanvasButton` 的 `UIControlEventTouchUpInside` target-action 各调一次；「退出横屏」按钮同样是双路，但它 `if (!_videoLandscape) return;` 天然幂等，旋转没有这个保护。**改法**：在 `sl_rotateCanvasTapped` 里加 **0.30s 冷却**（`_lastRotateTapTime`），只认第一条，第二条记日志丢弃（两条路都保留，任一路失效仍可用）。
+  - **④ 手动退出横屏后 App 仍报 mask=8（v0.1.138 日志实证）**：哔哩哔哩 `17:53:45.339 唯一 mask 兜底 ⇒ 3（effective=1 mask=8）` 进横屏，`17:53:47.758 手动退出横屏` 回竖屏后，App 的 `supportedInterfaceOrientations` 还是 8（只支持横屏）约 **9 秒**（`47.781~.899` 连续 5 次 `唯一 mask 兜底 ⇒ 3`，直到 `17:53:56.690` 才回到 `mask=2`）。期间 `effective` **早已是 1（竖屏）**，但 `allowed(effective)` 被陈旧 mask 判假 ⇒ 落到「唯一 mask」兜底又判出 3。这次没引起回摆只是巧合（`_lastClientOrientation` 已是 3，值相同不出变化事件），**任何一次方向重算都可能把浮卡弹回横屏宽条**。
+  - **改法**：新增 `SLNoteManualPortraitChoice()`（`sl_exitVideoLandscapeTapped` 里先调），开 **12s 竖屏宽限期**；`SLHostedClientOrientation` 在宽限期内只要 `mask != 0` 且** App 自报的 `effective` 是竖屏**就直接按 `effective` 判 —— 只否掉「陈旧 mask 的横屏兜底」，App 真心想要横屏（`effective=3` 且 mask 放行）照旧立刻横，12s 后自动失效。
+  - 日志 `[host] 手动退出横屏 ⇒ 开竖屏宽限期 12s（…）`、`[host] 方向判定走「手动退出宽限期」⇒ 1（effective=1 preferred=0 mask=8 剩余=11.9s）`、`[window] 旋转按钮重复触发 丢弃（间隔 1ms < 300ms） 槽=0`。
+  - **验收**：横屏宽条上点一次 `画面转90°` ⇒ 只跳一档（标题变 `画面↻90°`，日志一条 `手动画面旋转按钮`，不再紧跟 `重复触发` 以外的第二条旋转）；哔哩哔哩点「退出横屏」后日志出现 `手动退出横屏 ⇒ 开竖屏宽限期 12s`，随后 9 秒内不再出现 `唯一 mask 兜底 ⇒ 3`、浮卡不被弹回横屏。
 
 - **v0.1.138**：让抖音一定走 presenter 宿主（②）＋ 旋转着退出横屏不再卡 1.7s（③）
   - **② presenter 被 layer 路径抢跑（v0.1.137 日志实证）**：`17:36:10.791` 抖音开窗 72ms 就把 layer 报上来，`tryPublishFromLayersForGeneration` 抢先发布 ①→ `_state = Live` ⇒ `acquirePresenterForGeneration` 第一行 `if (_state == Live) return;` 永久放弃 presenter；而 B 站那次（layer 来得晚）才走到 `presenter 宿主就绪 → 主=presenter`。**拼层路径每次层集合变化都 `SLBuildSceneStack` 重建整栈 + 摘挂 + `内容淡入`**（`17:36:19.283 main=2 → 已装入 sceneStack 主栈=重挂`），v0.1.104/119 那套「原地改 frame 不重挂」只在 presenter 路径生效 ⇒ 抖音退出全屏「卡加载、要滑到下一个视频」。
