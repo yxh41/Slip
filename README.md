@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.134）
+# 轻窗 Slip（PoC · v0.1.135）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -87,6 +87,14 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 `mszhangopopop/gracesplit`（收纳条形态）。
 
 ## 逐版记录
+
+- **v0.1.135**：横屏视频「浮窗横、内容竖」二改 —— 加 **App 是否真转了** 的判定 + **画布自转兜底**
+  - **真机日志结论**（v0.1.134 复测）：Slip 侧全对 —— 方向上报 → 写 settings `orientation=3 device=3` → `定向检查 漂移=0` 全程稳、没被覆写；退出横屏也正常。**问题在 App 侧**：抖音的 `sb_effectiveInterfaceOrientation` 长期停在 3（连退出横屏后 3 秒还是 3，是陈旧值），我们真正用来判定的其实是被它 mask 变化带的；而且**没有任何证据说明抖音的界面真的旋转了** —— 之前所有日志都只是"我们把 settings 写成了横屏"，没验证过"App 的 layer 是否变成宽>高"。
+  - **① 判定侧**：`hostedMainLayerSize` 读托管 App 主画面 layer 的 frame —— 横屏后 layer 宽 > 高才算 App 真的转了；这就是同类问题一直缺的那条证据（日志 `[host] 横屏自转校验 #N layer=WxH App已转=0/1 自转中=0/1`）。
+  - **② 自转兜底**：横屏后 0.8s 起连查 4 轮（每 0.8s 一轮）；如果 App 还没转，就**把宿主画面视图按 390×844 摆好再整体旋转 90°**（`applyHostedSelfRotation:`，只动 `_currentSceneStack` 的子视图、不动 stack 自身 bounds，避免 `SLWindow` 以为画布又变回竖屏）；朝向按 `_hostedOrientation` 选（LandscapeLeft 顺时针 / LandscapeRight 逆时针）。之后 App 迟到自己转了就**自动撤销自转**（`App 已自己转横 ⇒ 撤销画布自转`）。切换横竖 / 换画布时先清 `transform` 再摆位。
+  - **为什么敢自转**：抖音在浮窗里进的是「竖屏全屏」（画面 9:16 铺满），把它旋转 90° 正好是 16:9 的横屏全屏；而"App 自己转"的路径完全不受影响（转了就不兜底）。
+  - 日志 `[host] 横屏自转校验 #%ld layer=%.0fx%.0f App已转=%d 自转中=%d`、`[host] App 没跟着转横 ⇒ 画布自转 90° 显示（Slip 自转兜底） layer=%.0fx%.0f`、`[host] App 已自己转横 ⇒ 撤销画布自转`。
+  - **验收**：竖屏浮窗里抖音全屏播放 ⇒ 0.8s 内画面变横屏（不管是抖音自己转还是 Slip 自转）；转横后触摸/暂停按钮位置正确；退出横屏浮窗回竖屏浮卡；App 自己会转的场景（优酷/B站）不再出现双重旋转。
 
 - **v0.1.134**：修「横屏视频：浮窗已经转横屏，App 内容还是竖着全屏」—— 不是没识别到，是「钉不住」
   - **现象**：竖屏浮窗里抖音点全屏播放 ⇒ Slip 卡片已经变成 844×390 宽条，里面的视频画面仍按竖屏布局（竖着全屏），偶发。
