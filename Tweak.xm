@@ -714,7 +714,7 @@ static void SLSlStartHomeSwipeSampler(NSUInteger token) {
         [SLWindow showTopRightDockHint:YES hot:NO];
         BOOL splitOn = [SLWindow splitLayoutEnabled];
         if (splitOn) [SLWindow showSplitDockHint:YES hot:NO];
-        SLLog(@"[window] 上滑停顿 悬停确认 已成卡片且停稳 上滑=%.0fpt 卡片=%@ 前台=%@ 漂移=%.1fpt 上移=%.1fpt ⇒ 显示右上角悬挂占位%@（卡片拖到哪个占位框松手就走哪条）",
+        SLLog(@"[window] 上滑停驻 悬停确认 已成卡片且停稳 上滑=%.0fpt 卡片=%@ 前台=%@ 漂移=%.1fpt 上移=%.1fpt ⇒ 显示右上角悬挂占位%@（卡片拖到哪个占位框松手就走哪条）",
               up, NSStringFromCGRect(card), sSlHomeSwipeFront, maxDrift, upDelta,
               splitOn ? @" + 左上角分屏占位" : @"");
     });
