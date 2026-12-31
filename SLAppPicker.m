@@ -199,6 +199,7 @@
 
     _segmented = [[UISegmentedControl alloc] initWithItems:@[ @"收藏", @"最近", @"全部" ]];
     _segmented.selectedSegmentIndex = 2;
+    self.segment = 2;   // v0.1.132：数据源分段必须跟控件一致（原 ivar 默认 0 ⇒ 刚打开显示成收藏列表）
     _segmented.apportionsSegmentWidthsByContent = NO;
     if (@available(iOS 13.0, *)) {
         _segmented.selectedSegmentTintColor = [UIColor labelColor];
@@ -311,6 +312,8 @@
 }
 
 - (void)reloadGrid {
+    // v0.1.132：以分段控件选中项为准（单一数据源），杜绝「选项卡在全部、内容是收藏」
+    if (self.segmented) self.segment = self.segmented.selectedSegmentIndex;
     [self rebuildItems];
     [self.grid reloadData];
     [self updateEmptyState];

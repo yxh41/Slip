@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.131）
+# 轻窗 Slip（PoC · v0.1.132）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -87,6 +87,11 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 `mszhangopopop/gracesplit`（收纳条形态）。
 
 ## 逐版记录
+
+- **v0.1.132**：修「刚打开弹窗分段在『全部』、内容却是收藏列表」
+  - **根因**：`SLAppGridController` 里分段有两份状态——控件 `_segmented.selectedSegmentIndex = 2`，数据源 `self.segment` 是 ivar **默认 0（收藏）**；`viewDidLoad` 末尾的 `refreshLists` → `rebuildItems` 就按 0 建表，所以首帧显示收藏。手动切一次分段走 `segmentChanged` 才把 `self.segment` 写成控件值，因此「切一次再切回来就正常」。
+  - **修复**：① `_segmented.selectedSegmentIndex = 2;` 后立刻 `self.segment = 2;` 对齐初值；② `reloadGrid` 开头以控件为**单一数据源**同步 `if (self.segmented) self.segment = self.segmented.selectedSegmentIndex;`，之后任何入口（开窗、搜索、长按收藏、切段）都不会再出现「显示某段、内容另一段」。
+  - **验收**：底角手势打开「更多」弹窗 ⇒ 分段停在「全部」且首屏就是全部应用（不是只有收藏的几个）；点「收藏」「最近」再回「全部」内容正确；搜索「抖」命中后清空搜索仍在「全部」；真横屏一致。
 
 - **v0.1.131**：弹窗收藏标记由「右上角 ★」改成「玻璃光环」
   - **动机**：v0.1.130 的 ★ 徽标是角标思维——无论换圆点/数字/星，都是压在图标的右上角、遮住图标本体；而且小尺寸徽标在毛玻璃面板上像一枚补丁。
