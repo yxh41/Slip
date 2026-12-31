@@ -34,6 +34,28 @@ static NSDictionary<NSString *, NSString *> *SLNameMapFromApps(NSArray<NSDiction
     return map;
 }
 
+/// v0.1.133：设置页统一行样式 —— 主标题 16pt / 副标题 12pt 灰色
+static void SLStyleSettingsRow(UITableViewCell *cell) {
+    cell.textLabel.font = [UIFont systemFontOfSize:16.0];
+    cell.detailTextLabel.font = [UIFont systemFontOfSize:12.0];
+    cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+    cell.detailTextLabel.numberOfLines = 1;
+}
+
+/// v0.1.133：给行左侧放符号图标（无图标传 nil 清空，避免复用残留）
+static void SLSetRowGlyph(UITableViewCell *cell, NSString *symbol, UIColor *tint) {
+    cell.imageView.image = symbol.length > 0 ? SLSettingsGlyph(symbol, tint) : nil;
+}
+
+/// v0.1.133：收藏按钮 —— 换成 SF Symbol 星，未收藏是空心灰、已收藏是实心橙
+static void SLStyleStarButton(UIButton *button, BOOL on) {
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:19.0
+                                                                                      weight:UIImageSymbolWeightRegular];
+    UIImage *img = [UIImage systemImageNamed:(on ? @"star.fill" : @"star") withConfiguration:cfg];
+    [button setImage:img forState:UIControlStateNormal];
+    button.tintColor = on ? [UIColor systemOrangeColor] : [UIColor tertiaryLabelColor];
+}
+
 #pragma mark - 默认目标选择
 
 @interface SLTargetPickController : UITableViewController <UISearchBarDelegate>
@@ -99,10 +121,10 @@ static NSDictionary<NSString *, NSString *> *SLNameMapFromApps(NSArray<NSDiction
     }
     NSDictionary *app = self.shownApps[indexPath.row];
     NSString *bid = app[@"bid"] ?: @"";
+    SLStyleSettingsRow(cell);
+    cell.imageView.image = SLAppRowIcon(bid, @"app", [UIColor systemPurpleColor]);
     cell.textLabel.text = app[@"name"] ?: bid;
     cell.detailTextLabel.text = bid;
-    cell.detailTextLabel.font = [UIFont systemFontOfSize:11.0];
-    cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
     cell.accessoryType = [bid isEqualToString:SLTargetBundleId()] ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
     return cell;
 }
@@ -134,7 +156,7 @@ static NSDictionary<NSString *, NSString *> *SLNameMapFromApps(NSArray<NSDiction
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"添加收藏";
-    self.tableView.rowHeight = 52.0;
+    self.tableView.rowHeight = 56.0;   // v0.1.133：容纳 28pt 图标
     self.searchBar = [[UISearchBar alloc] initWithFrame:CGRectMake(0, 0, 0, 44.0)];
     self.searchBar.placeholder = @"搜索应用（前 5 个收藏进入扇形菜单）";
     self.searchBar.autocorrectionType = UITextAutocorrectionTypeNo;
@@ -180,15 +202,15 @@ static NSDictionary<NSString *, NSString *> *SLNameMapFromApps(NSArray<NSDiction
         cell.accessoryView = star;
     }
     NSDictionary *app = self.shownApps[indexPath.row];
-    cell.textLabel.text = app[@"name"] ?: app[@"bid"];
-    cell.detailTextLabel.text = app[@"bid"];
-    cell.detailTextLabel.font = [UIFont systemFontOfSize:11.0];
-    cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
-    BOOL fav = [self.favorites containsObject:app[@"bid"]];
+    NSString *bid = app[@"bid"] ?: @"";
+    SLStyleSettingsRow(cell);
+    cell.imageView.image = SLAppRowIcon(bid, @"app", [UIColor systemBlueColor]);
+    cell.textLabel.text = app[@"name"] ?: bid;
+    cell.detailTextLabel.text = bid;
+    BOOL fav = [self.favorites containsObject:bid];
     UIButton *star = (UIButton *)cell.accessoryView;
     star.tag = indexPath.row;
-    [star setTitle:(fav ? @"★" : @"☆") forState:UIControlStateNormal];
-    [star setTitleColor:(fav ? [UIColor systemBlueColor] : [UIColor tertiaryLabelColor]) forState:UIControlStateNormal];
+    SLStyleStarButton(star, fav);   // v0.1.133：SF Symbol 星（实心橙 / 空心灰）
     return cell;
 }
 
@@ -248,14 +270,13 @@ static NSDictionary<NSString *, NSString *> *SLNameMapFromApps(NSArray<NSDiction
         cell.accessoryView = star;
     }
     NSString *bid = self.favorites[indexPath.row];
-    cell.textLabel.text = self.names[bid] ?: bid;
+    SLStyleSettingsRow(cell);
+    cell.imageView.image = SLAppRowIcon(bid, @"star.fill", [UIColor systemOrangeColor]);
+    cell.textLabel.text = SLAppNameForBundleId(bid) ?: self.names[bid] ?: bid;
     cell.detailTextLabel.text = bid;
-    cell.detailTextLabel.font = [UIFont systemFontOfSize:11.0];
-    cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
     UIButton *star = (UIButton *)cell.accessoryView;
     star.tag = indexPath.row;
-    [star setTitle:@"★" forState:UIControlStateNormal];
-    [star setTitleColor:[UIColor systemBlueColor] forState:UIControlStateNormal];
+    SLStyleStarButton(star, YES);
     return cell;
 }
 
@@ -298,13 +319,14 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"轻窗 · 设置";
-    self.tableView.rowHeight = 52.0;
+    self.tableView.rowHeight = 56.0;   // v0.1.133：行高 52→56，容纳 28pt 图标方块
     self.navigationItem.rightBarButtonItem =
         [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
                                                       target:self action:@selector(doneTapped)];
     self.apps = SLInstalledApps();
     self.names = SLNameMapFromApps(self.apps);
     self.favorites = SLFavorites();
+    SLLog(@"[settings] 设置页图标已启用 主表行高=%.0f", self.tableView.rowHeight);   // v0.1.133
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -371,10 +393,10 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
         if (!cell) {
             cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:radiusId];
         }
+        SLStyleSettingsRow(cell);
+        SLSetRowGlyph(cell, @"app", [UIColor systemTealColor]);
         cell.textLabel.text = @"卡片圆角";
         cell.detailTextLabel.text = [NSString stringWithFormat:@"%.0f°（0°~60°，最大 60°）", SLCardCornerRadius()];
-        cell.detailTextLabel.font = [UIFont systemFontOfSize:11.0];
-        cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }
@@ -385,12 +407,12 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
         if (!cell) {
             cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:shadowId];
         }
+        SLStyleSettingsRow(cell);
+        SLSetRowGlyph(cell, @"rectangle.on.rectangle", [UIColor systemIndigoColor]);
         CGFloat lv = SLCardShadowLevel();
         cell.textLabel.text = @"浮窗阴影";
         cell.detailTextLabel.text = (lv <= 0.0) ? @"关闭" :
             [NSString stringWithFormat:@"%.0f%%%@", lv, (fabs(lv - 30.0) < 0.5) ? @"（默认·柔和）" : @""];
-        cell.detailTextLabel.font = [UIFont systemFontOfSize:11.0];
-        cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }
@@ -405,6 +427,8 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
             [sw addTarget:self action:@selector(cornerSwitchChanged:) forControlEvents:UIControlEventValueChanged];
             cell.accessoryView = sw;
         }
+        SLStyleSettingsRow(cell);
+        SLSetRowGlyph(cell, @"square.dashed", [UIColor systemGreenColor]);
         cell.textLabel.text = @"角落拉伸手柄";
         ((UISwitch *)cell.accessoryView).on = SLSettingBool(@"cornerResize", YES);
         return cell;
@@ -422,8 +446,15 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
         }
         NSArray<NSString *> *titles = @[ @"自动吸附", @"把手上/下滑快滑", @"点按把手切形态", @"全屏视频自动横屏浮窗" ];
         NSArray<NSString *> *keys = @[ @"autoDock", @"stowSwipe", @"tapToggle", @"videoLandscape" ];
+        // v0.1.133：手势开关行的图标（吸附 / 上下 / 点按 / 视频）
+        NSArray<NSString *> *symbols = @[ @"arrow.down.to.line", @"arrow.up.arrow.down", @"hand.tap", @"play.rectangle" ];
+        NSArray<UIColor *> *tints = @[ [UIColor systemBlueColor], [UIColor systemTealColor],
+                                       [UIColor systemGreenColor], [UIColor systemOrangeColor] ];
         NSInteger row = indexPath.row;
-        cell.textLabel.text = (row < (NSInteger)titles.count) ? titles[row] : @"";
+        SLStyleSettingsRow(cell);
+        SLSetRowGlyph(cell, (row < (NSInteger)symbols.count) ? symbols[row] : nil,
+                      (row < (NSInteger)tints.count) ? tints[row] : nil);
+        cell.textLabel.text = (row < (NSInteger)titles.count) ? titles[row] : "";
         UISwitch *sw = (UISwitch *)cell.accessoryView;
         sw.tag = 200 + row;
         if (row < (NSInteger)keys.count) sw.on = SLSettingBool(keys[row], YES);
@@ -435,7 +466,9 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
     if (!cell) {
         cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cellId];
     }
+    SLStyleSettingsRow(cell);
     cell.accessoryType = UITableViewCellAccessoryNone;
+    cell.imageView.image = nil;               // v0.1.133：复用前清掉上一行图标（恢复默认设置行不带图标）
     cell.textLabel.textColor = [UIColor labelColor];
     cell.textLabel.textAlignment = NSTextAlignmentNatural;
     cell.detailTextLabel.text = nil;
@@ -445,36 +478,32 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
             cell.textLabel.text = @"默认目标";
             NSString *bid = SLTargetBundleId();
             NSString *name = self.names[bid] ?: bid;
+            cell.imageView.image = SLAppRowIcon(bid, @"target", [UIColor systemPurpleColor]);
             cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · %@", name, bid];
-            cell.detailTextLabel.font = [UIFont systemFontOfSize:11.0];
-            cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
             break;
         }
         case SLSettingsSectionOpenMode: {
             cell.textLabel.text = @"默认打开形态";
+            SLSetRowGlyph(cell, @"macwindow", [UIColor systemBlueColor]);
             cell.detailTextLabel.text = SLSettingOpenModeTitle(SLSettingString(@"openMode", @"float"));
-            cell.detailTextLabel.font = [UIFont systemFontOfSize:11.0];
-            cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
             break;
         }
         case SLSettingsSectionScale: {
             cell.textLabel.text = @"卡片大小";
+            SLSetRowGlyph(cell, @"arrow.up.left.and.arrow.down.right", [UIColor systemOrangeColor]);
             cell.detailTextLabel.text = SLSettingScaleTitle(SLCardScale());
-            cell.detailTextLabel.font = [UIFont systemFontOfSize:11.0];
-            cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
             break;
         }
         case SLSettingsSectionRadial: {
             cell.textLabel.text = @"底角手势";
+            SLSetRowGlyph(cell, @"dot.radiowaves.left.and.right", [UIColor systemPinkColor]);
             cell.detailTextLabel.text = [NSString stringWithFormat:@"启用交互 %@ · 触发范围 %.0fpt · 总时长 %.0f/%.0fms · 默认组 %lu 项",
                                          SLRadialEnabled() ? @"开" : @"关",
                                          SLCornerTriggerRange(), SLRadialExpandMs(), SLRadialRetractMs(),
                                          (unsigned long)SLRadialPins(1).count];
-            cell.detailTextLabel.font = [UIFont systemFontOfSize:11.0];
-            cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
             break;
         }

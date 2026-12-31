@@ -5,7 +5,7 @@
 extern "C" {
 #endif
 
-#define SL_VERSION "0.1.132"
+#define SL_VERSION "0.1.133"
 
 /// 外部唤起通知名（可在越狱终端 `notifyutil -p com.yxh41.slip.open` 触发）
 #define SL_OPEN_NOTIFICATION "com.yxh41.slip.open"
@@ -68,6 +68,10 @@ NSArray<NSDictionary *> *SLInstalledApps(void);
 NSString *SLAppNameForBundleId(NSString *bundleId);
 /// v0.1.130：真实 App 图标（私有 API + 按 bundleID 缓存，扇形菜单与弹窗网格共用）；取不到返回 nil
 UIImage *SLAppIconForBundleId(NSString *bundleId);
+/// v0.1.133：设置页行图标 —— 28×28 圆角方块（tint 16% 底）+ 居中 SF Symbol（tint 实色）；符号取不到回退成圆点
+UIImage *SLSettingsGlyph(NSString *symbolName, UIColor *tint);
+/// v0.1.133：设置页「应用行」图标 —— 取真实 App 图标缩到 28×28；取不到回退成符号方块
+UIImage *SLAppRowIcon(NSString *bundleId, NSString *fallbackSymbol, UIColor *tint);
 /// v0.1.130：最近打开（最多 8 条，最新在前；纯文本 com.yxh41.slip.recent），弹窗「最近」分段用
 void SLRememberRecentApp(NSString *bundleId);
 NSArray<NSString *> *SLRecentApps(void);

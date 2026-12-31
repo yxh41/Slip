@@ -259,6 +259,47 @@ UIImage *SLAppIconForBundleId(NSString *bundleId) {
     return img;
 }
 
+/// v0.1.133：设置页行图标（28×28 圆角方块浅底 + 居中 SF Symbol）。
+/// 不用缓存：每次 reload 至多十几张 28pt 小图，微秒级；换来的是深浅色切换后颜色立刻正确。
+UIImage *SLSettingsGlyph(NSString *symbolName, UIColor *tint) {
+    const CGFloat side = 28.0;
+    UIColor *t = tint ?: [UIColor systemGrayColor];
+    UIImageSymbolConfiguration *cfg =
+        [UIImageSymbolConfiguration configurationWithPointSize:15.0 weight:UIImageSymbolWeightSemibold];
+    UIImage *sym = (symbolName.length > 0) ? [UIImage systemImageNamed:symbolName withConfiguration:cfg] : nil;
+    if (sym) sym = [sym imageWithTintColor:t renderingMode:UIImageRenderingModeAlwaysOriginal];
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+    fmt.opaque = NO;
+    UIGraphicsImageRenderer *ren = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(side, side) format:fmt];
+    return [ren imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        (void)ctx;
+        UIBezierPath *box = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0.0, 0.0, side, side) cornerRadius:8.0];
+        [[t colorWithAlphaComponent:0.16] setFill];
+        [box fill];
+        if (sym) {
+            CGSize s = sym.size;
+            [sym drawInRect:CGRectMake((side - s.width) / 2.0, (side - s.height) / 2.0, s.width, s.height)];
+        } else {
+            UIBezierPath *dot = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(side * 0.34, side * 0.34,
+                                                                                 side * 0.32, side * 0.32)];
+            [t setFill];
+            [dot fill];
+        }
+    }];
+}
+
+/// v0.1.133：设置页「应用行」图标（App 原图 ⭢ 28×28；取不到回退符号方块）
+UIImage *SLAppRowIcon(NSString *bundleId, NSString *fallbackSymbol, UIColor *tint) {
+    UIImage *icon = SLAppIconForBundleId(bundleId);
+    if (!icon) return SLSettingsGlyph(fallbackSymbol, tint);
+    const CGFloat side = 28.0;
+    UIGraphicsImageRenderer *ren = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(side, side)];
+    return [ren imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        (void)ctx;
+        [icon drawInRect:CGRectMake(0.0, 0.0, side, side)];
+    }];
+}
+
 /// v0.1.84：全部应用（含系统 App），收藏添加页用；扇形菜单只用上面的单点查询，不扫全表。
 NSArray<NSDictionary *> *SLAllApps(void) {
     Class cls = NSClassFromString(@"LSApplicationWorkspace");

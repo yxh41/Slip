@@ -7,9 +7,12 @@
 
 #pragma mark - 通用行模型
 
+/// v0.1.133：行图标（符号名 + 色系），nil 表示该行不带图标
 @interface SLSliderRow : NSObject
 @property (nonatomic, copy) NSString *title;
 @property (nonatomic, copy) NSString *subtitle;
+@property (nonatomic, copy) NSString *iconName;
+@property (nonatomic, strong) UIColor *iconTint;
 @property (nonatomic, assign) double minValue;
 @property (nonatomic, assign) double maxValue;
 @property (nonatomic, copy) double (^getter)(void);
@@ -23,6 +26,8 @@
 @interface SLSwitchRow : NSObject
 @property (nonatomic, copy) NSString *title;
 @property (nonatomic, copy) NSString *subtitle;
+@property (nonatomic, copy) NSString *iconName;
+@property (nonatomic, strong) UIColor *iconTint;
 @property (nonatomic, copy) BOOL (^getter)(void);
 @property (nonatomic, copy) void (^setter)(BOOL on);
 @end
@@ -37,6 +42,7 @@
 @property (nonatomic, strong) UILabel *subtitleLabel;
 @property (nonatomic, strong) UILabel *valueLabel;
 @property (nonatomic, strong) UISlider *slider;
+@property (nonatomic, strong) UIImageView *glyphView;   // v0.1.133：行图标
 @end
 
 @implementation SLSliderCell
@@ -45,6 +51,8 @@
     self = [super initWithStyle:style reuseIdentifier:reuseIdentifier];
     if (self) {
         self.selectionStyle = UITableViewCellSelectionStyleNone;
+        _glyphView = [[UIImageView alloc] init];
+        [self.contentView addSubview:_glyphView];
         _titleLabel = [[UILabel alloc] init];
         _titleLabel.font = [UIFont systemFontOfSize:15.0];
         _titleLabel.textColor = [UIColor labelColor];
@@ -68,11 +76,15 @@
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat w = self.contentView.bounds.size.width;
-    self.titleLabel.frame = CGRectMake(16.0, 8.0, w - 120.0, 20.0);
+    BOOL hasIcon = (self.glyphView.image != nil);   // v0.1.133：有图标时文字整体右移 40pt
+    CGFloat x0 = hasIcon ? 56.0 : 16.0;
+    self.glyphView.hidden = !hasIcon;
+    self.glyphView.frame = CGRectMake(16.0, 12.0, 28.0, 28.0);
+    self.titleLabel.frame = CGRectMake(x0, 8.0, w - x0 - 104.0, 20.0);
     self.valueLabel.frame = CGRectMake(w - 112.0, 9.0, 96.0, 18.0);
-    self.subtitleLabel.frame = CGRectMake(16.0, 26.0, w - 32.0, 16.0);
+    self.subtitleLabel.frame = CGRectMake(x0, 27.0, w - x0 - 16.0, 16.0);
     self.subtitleLabel.hidden = (self.subtitleLabel.text.length == 0);
-    self.slider.frame = CGRectMake(16.0, 44.0, w - 32.0, 30.0);
+    self.slider.frame = CGRectMake(x0, 46.0, w - x0 - 16.0, 30.0);
 }
 
 @end
@@ -141,6 +153,7 @@
     SLSliderCell *cell = [tableView dequeueReusableCellWithIdentifier:cid];
     if (!cell) cell = [[SLSliderCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:cid];
     SLSliderRow *row = self.rows[indexPath.row];
+    cell.glyphView.image = (row.iconName.length > 0) ? SLSettingsGlyph(row.iconName, row.iconTint) : nil;   // v0.1.133
     cell.titleLabel.text = row.title;
     cell.subtitleLabel.text = row.subtitle ?: @"";
     cell.slider.minimumValue = (float)row.minValue;
@@ -244,10 +257,11 @@
         cell.accessoryView = sw;
     }
     SLSwitchRow *row = self.rows[indexPath.row];
+    cell.imageView.image = (row.iconName.length > 0) ? SLSettingsGlyph(row.iconName, row.iconTint) : nil;   // v0.1.133
     cell.textLabel.text = row.title;
     cell.detailTextLabel.text = row.subtitle;
     cell.detailTextLabel.numberOfLines = 2;
-    cell.detailTextLabel.font = [UIFont systemFontOfSize:11.0];
+    cell.detailTextLabel.font = [UIFont systemFontOfSize:12.0];
     cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
     UISwitch *sw = (UISwitch *)cell.accessoryView;
     sw.tag = indexPath.row;
@@ -280,7 +294,7 @@
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = self.group == 2 ? @"添加应用（第二组）" : @"添加应用";
-    self.tableView.rowHeight = 54.0;
+    self.tableView.rowHeight = 56.0;   // v0.1.133：容纳 28pt 图标
     self.tableView.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
     self.searchBar = [[UISearchBar alloc] initWithFrame:CGRectMake(0, 0, self.view.bounds.size.width, 44.0)];
     self.searchBar.placeholder = @"搜索应用名或 Bundle ID";
@@ -330,16 +344,20 @@
     }
     NSDictionary *app = self.shownApps[indexPath.row];
     NSString *bid = app[@"bid"] ?: @"";
+    cell.imageView.image = SLAppRowIcon(bid, @"app", [UIColor systemOrangeColor]);   // v0.1.133：App 原图
     cell.textLabel.text = app[@"name"] ?: bid;
     cell.detailTextLabel.text = bid;
-    cell.detailTextLabel.font = [UIFont systemFontOfSize:11.0];
+    cell.detailTextLabel.font = [UIFont systemFontOfSize:12.0];
     cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
     UIButton *star = (UIButton *)cell.accessoryView;
     star.tag = indexPath.row;
     BOOL pinned = [self.pins containsObject:bid];
-    [star setTitle:pinned ? @"★" : @"☆" forState:UIControlStateNormal];
-    [star setTitleColor:pinned ? [UIColor systemOrangeColor] : [UIColor systemBlueColor]
-               forState:UIControlStateNormal];
+    // v0.1.133：星形按钮换成 SF Symbol（实心橙 / 空心蓝）
+    UIImageSymbolConfiguration *starCfg = [UIImageSymbolConfiguration configurationWithPointSize:19.0
+                                                                                           weight:UIImageSymbolWeightRegular];
+    [star setImage:[UIImage systemImageNamed:(pinned ? @"star.fill" : @"star") withConfiguration:starCfg]
+          forState:UIControlStateNormal];
+    star.tintColor = pinned ? [UIColor systemOrangeColor] : [UIColor systemBlueColor];
     return cell;
 }
 
@@ -378,7 +396,7 @@
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"底角应用";
-    self.tableView.rowHeight = 54.0;
+    self.tableView.rowHeight = 56.0;   // v0.1.133：容纳 28pt 图标
     self.group = 1;
     self.pins = SLRadialPins(self.group);
     self.navigationItem.rightBarButtonItem = self.editButtonItem;
@@ -422,20 +440,24 @@
     static NSString *cid = @"SLRadialAppsCell";
     UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cid];
     if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cid];
-    cell.detailTextLabel.font = [UIFont systemFontOfSize:11.0];
+    cell.detailTextLabel.font = [UIFont systemFontOfSize:12.0];
     cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
     cell.accessoryType = UITableViewCellAccessoryNone;
+    cell.imageView.image = nil;   // v0.1.133：复用前清掉上一行图标
     cell.textLabel.textColor = [UIColor labelColor];
 
     if (indexPath.section == 0) {
         NSInteger g = indexPath.row + 1;
         cell.textLabel.text = g == 2 ? @"第二组" : @"默认组";
+        cell.imageView.image = SLSettingsGlyph(g == 2 ? @"square.grid.2x2" : @"square.grid.2x2.fill",
+                                               g == 2 ? [UIColor systemPurpleColor] : [UIColor systemBlueColor]);
         cell.detailTextLabel.text = g == 2 ? @"可单独指定生效底角" : @"两侧底角都使用（除第二组生效的那一侧）";
         cell.accessoryType = (self.group == g) ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
         return cell;
     }
     if (indexPath.section == 1) {
         cell.textLabel.text = @"生效位置";
+        cell.imageView.image = SLSettingsGlyph(@"mappin.and.ellipse", [UIColor systemOrangeColor]);
         cell.detailTextLabel.text = SLRadialGroup2SideTitle();
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
@@ -443,10 +465,12 @@
     if (indexPath.row == (NSInteger)self.pins.count) {
         cell.textLabel.text = @"添加应用";
         cell.textLabel.textColor = [UIColor systemBlueColor];
+        cell.imageView.image = SLSettingsGlyph(@"plus.circle.fill", [UIColor systemBlueColor]);
         cell.detailTextLabel.text = nil;
         return cell;
     }
     NSString *bid = self.pins[indexPath.row];
+    cell.imageView.image = SLAppRowIcon(bid, @"app", [UIColor systemBlueColor]);
     cell.textLabel.text = SLAppNameForBundleId(bid) ?: bid;
     cell.detailTextLabel.text = bid;
     return cell;
@@ -570,6 +594,13 @@
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     NSInteger row = indexPath.row;
     NSString *title = self.titles[row];
+    // v0.1.133：8 行各配一个符号图标（颜色按功能分组）
+    NSArray<NSString *> *symbols = @[ @"power", @"pause.circle", @"square.grid.2x2", @"ellipsis.circle",
+                                      @"mappin.and.ellipse", @"scope", @"moon", @"paintbrush" ];
+    NSArray<UIColor *> *tints = @[ [UIColor systemGreenColor], [UIColor systemTealColor], [UIColor systemBlueColor],
+                                   [UIColor systemGrayColor], [UIColor systemOrangeColor], [UIColor systemPurpleColor],
+                                   [UIColor systemIndigoColor], [UIColor systemPinkColor] ];
+    UIImage *glyph = (row < (NSInteger)symbols.count) ? SLSettingsGlyph(symbols[row], tints[row]) : nil;
     BOOL isSwitch = (row == 0 || row == 1 || row == 3);
     if (isSwitch) {
         static NSString *sid = @"SLRadialSwitchCell";
@@ -581,8 +612,10 @@
             [sw addTarget:self action:@selector(swChanged:) forControlEvents:UIControlEventValueChanged];
             cell.accessoryView = sw;
         }
+        cell.imageView.image = glyph;
         cell.textLabel.text = title;
-        cell.detailTextLabel.font = [UIFont systemFontOfSize:11.0];
+        cell.textLabel.font = [UIFont systemFontOfSize:16.0];
+        cell.detailTextLabel.font = [UIFont systemFontOfSize:12.0];
         cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
         UISwitch *sw = (UISwitch *)cell.accessoryView;
         sw.tag = row;
@@ -601,8 +634,10 @@
     static NSString *aid = @"SLRadialEntryCell";
     UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:aid];
     if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:aid];
+    cell.imageView.image = glyph;
     cell.textLabel.text = title;
-    cell.detailTextLabel.font = [UIFont systemFontOfSize:11.0];
+    cell.textLabel.font = [UIFont systemFontOfSize:16.0];
+    cell.detailTextLabel.font = [UIFont systemFontOfSize:12.0];
     cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
     cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     if (row == 2) {
@@ -674,6 +709,8 @@
         vc.footer = @"触发范围：底部两角的手势识别区域（圆心在屏幕直角、半径即该值的四分之一圆）。命中范围：以菜单原点为圆心、菜单半径 ± 该值的环带内就算命中。";
         SLSliderRow *trigger = [[SLSliderRow alloc] init];
         trigger.title = @"触发范围";
+        trigger.iconName = @"scope";                                  // v0.1.133
+        trigger.iconTint = [UIColor systemPurpleColor];
         trigger.subtitle = @"调整底部两角的手势识别区域大小";
         trigger.minValue = 24.0;
         trigger.maxValue = 160.0;
@@ -682,6 +719,8 @@
         trigger.formatter = ^NSString *(double v) { return [NSString stringWithFormat:@"%.0f pt", v]; };
         SLSliderRow *hit = [[SLSliderRow alloc] init];
         hit.title = @"命中范围";
+        hit.iconName = @"target";                                     // v0.1.133
+        hit.iconTint = [UIColor systemOrangeColor];
         hit.subtitle = @"调整菜单中手指与图标的命中半径";
         hit.minValue = 40.0;
         hit.maxValue = 220.0;
@@ -731,16 +770,22 @@
         vc.footer = @"命中以下场景时暂停底角手势（其它时候照常）。iOS 没有系统级「游戏模式」开关，该项先保留，暂不生效。";
         SLSwitchRow *land = [[SLSwitchRow alloc] init];
         land.title = @"横屏模式";
+        land.iconName = @"arrow.left.and.right";                      // v0.1.133
+        land.iconTint = [UIColor systemOrangeColor];
         land.subtitle = @"横屏时暂停底角手势";
         land.getter = ^BOOL { return SLPauseInLandscape(); };
         land.setter = ^(BOOL on) { SLSetPauseInLandscape(on); };
         SLSwitchRow *game = [[SLSwitchRow alloc] init];
         game.title = @"游戏模式";
+        game.iconName = @"gamecontroller";                            // v0.1.133
+        game.iconTint = [UIColor systemGreenColor];
         game.subtitle = @"游戏模式下暂停（iOS 无系统游戏模式，暂不生效）";
         game.getter = ^BOOL { return SLPauseInGameMode(); };
         game.setter = ^(BOOL on) { SLSetPauseInGameMode(on); };
         SLSwitchRow *kb = [[SLSwitchRow alloc] init];
         kb.title = @"拉起键盘";
+        kb.iconName = @"keyboard";                                    // v0.1.133
+        kb.iconTint = [UIColor systemTealColor];
         kb.subtitle = @"键盘弹出时暂停底角手势";
         kb.getter = ^BOOL { return SLPauseInKeyboard(); };
         kb.setter = ^(BOOL on) { SLSetPauseInKeyboard(on); };
@@ -754,6 +799,8 @@
     vc.footer = @"图标大小 / 菜单大小 / 背景遮罩 / 展开收回时长；「选中特效」在下一级页面。";
     SLSliderRow *icon = [[SLSliderRow alloc] init];
     icon.title = @"图标大小";
+    icon.iconName = @"app";                                           // v0.1.133
+    icon.iconTint = [UIColor systemBlueColor];
     icon.subtitle = @"菜单与面板内图标的基准直径";
     icon.minValue = 32.0;
     icon.maxValue = 56.0;
@@ -762,6 +809,8 @@
     icon.formatter = ^NSString *(double v) { return [NSString stringWithFormat:@"%.0f pt", v]; };
     SLSliderRow *radius = [[SLSliderRow alloc] init];
     radius.title = @"菜单大小";
+    radius.iconName = @"arrow.up.left.and.arrow.down.right";          // v0.1.133
+    radius.iconTint = [UIColor systemBlueColor];
     radius.subtitle = @"同时放大或缩小左右两侧菜单半径（100 为默认）";
     radius.minValue = 70.0;
     radius.maxValue = 140.0;
@@ -770,6 +819,8 @@
     radius.formatter = ^NSString *(double v) { return [NSString stringWithFormat:@"%.0f%%", v]; };
     SLSliderRow *backdrop = [[SLSliderRow alloc] init];
     backdrop.title = @"背景遮罩";
+    backdrop.iconName = @"circle.lefthalf.filled";                    // v0.1.133
+    backdrop.iconTint = [UIColor systemIndigoColor];
     backdrop.subtitle = @"向左压暗，向右系统模糊，0 为不处理";
     backdrop.minValue = -100.0;
     backdrop.maxValue = 100.0;
@@ -782,6 +833,8 @@
     };
     SLSliderRow *expand = [[SLSliderRow alloc] init];
     expand.title = @"展开时长";
+    expand.iconName = @"arrow.up.right.circle";                       // v0.1.133
+    expand.iconTint = [UIColor systemGreenColor];
     expand.subtitle = @"菜单铺开的动画时长，背景压暗与模糊也按它渐变";
     expand.minValue = 100.0;
     expand.maxValue = 1000.0;
@@ -790,6 +843,8 @@
     expand.formatter = ^NSString *(double v) { return [NSString stringWithFormat:@"%.0f ms", v]; };
     SLSliderRow *retract = [[SLSliderRow alloc] init];
     retract.title = @"收回时长";
+    retract.iconName = @"arrow.down.left.circle";                     // v0.1.133
+    retract.iconTint = [UIColor systemRedColor];
     retract.subtitle = @"松手或选中目标后收起的动画时长";
     retract.minValue = 100.0;
     retract.maxValue = 1000.0;
@@ -817,6 +872,8 @@
         SLShimmerField field = (SLShimmerField)f;
         SLSliderRow *r = [[SLSliderRow alloc] init];
         r.title = SLShimmerTitle(field);
+        r.iconName = @"sparkles";                                      // v0.1.133
+        r.iconTint = [UIColor systemPinkColor];
         r.minValue = (double)SLShimmerMin(field);
         r.maxValue = (double)SLShimmerMax(field);
         switch (field) {
@@ -846,9 +903,13 @@
     sw.tag = 9001;
     [sw addTarget:self action:@selector(shimmerSwitchChanged:) forControlEvents:UIControlEventValueChanged];
     UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.view.bounds.size.width, 56.0)];
-    UILabel *lab = [[UILabel alloc] initWithFrame:CGRectMake(16.0, 0, MAX(120.0, header.bounds.size.width - 100.0), 56.0)];
+    // v0.1.133：表头也带图标，与下面的滑条行动齐
+    UIImageView *glyph = [[UIImageView alloc] initWithFrame:CGRectMake(16.0, 14.0, 28.0, 28.0)];
+    glyph.image = SLSettingsGlyph(@"sparkles", [UIColor systemPinkColor]);
+    [header addSubview:glyph];
+    UILabel *lab = [[UILabel alloc] initWithFrame:CGRectMake(56.0, 0, MAX(120.0, header.bounds.size.width - 136.0), 56.0)];
     lab.text = @"启用特效";
-    lab.font = [UIFont systemFontOfSize:15.0];
+    lab.font = [UIFont systemFontOfSize:16.0];
     [header addSubview:lab];
     sw.frame = CGRectMake(header.bounds.size.width - 16.0 - 51.0, 13.0, 51.0, 31.0);
     [header addSubview:sw];

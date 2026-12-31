@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.132）
+# 轻窗 Slip（PoC · v0.1.133）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -87,6 +87,15 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 `mszhangopopop/gracesplit`（收纳条形态）。
 
 ## 逐版记录
+
+- **v0.1.133**：设置页 UI 整理 —— 全表加图标（SF Symbols 圆角方块 + 真实 App 图标），行高/字号统一
+  - **动机**：设置主页 6 个分组、底角手势 8 项、再加 7 个子页全是「纯文字两行」——**一个图标都没有**，找项只能逐行读字；副标题是 11pt 小灰字、主标题又是系统默认 17pt，层级不清；行高 52/54/56/60/68/84 六种各不相同；收藏星号还是 `★/☆` 文本字符，跟 iOS 16 的符号体系不搭。
+  - **① 图标合成（提到公共层）**：`SLConfig` 新增 `SLSettingsGlyph(symbol, tint)` —— **28×28 圆角方块**（`cornerRadius 8`、`tint` 16% 透明底）+ 居中 15pt Semibold SF Symbol（同色实心）；符号取不到（名字写错/系统版本低）自动回退成同色圆点，不会出现空白图标。`SLAppRowIcon(bundleId, fallback, tint)` 取 `SLAppIconForBundleId()` 的真 App 图标缩到 28×28，取不到同样回退符号方块。两者都不缓存：至多十几张 28pt 小图，换来深浅色切换后颜色立刻正确。
+  - **② 设置主页**：行高 52→56；每行左侧一个图标 —— 默认目标（**真实 App 图标**，回退紫 `target`）、默认打开形态（蓝 `macwindow`）、卡片大小（橙 `arrow.up.left.and.arrow.down.right`）、卡片圆角（青 `app`）、角落拉伸手柄（绿 `square.dashed`）、浮窗阴影（靛 `rectangle.on.rectangle`）、底角手势（粉 `dot.radiowaves.left.and.right`）；卡片手势 4 个开关各配图标（蓝 `arrow.down.to.line` / 青 `arrow.up.arrow.down` / 绿 `hand.tap` / 橙 `play.rectangle`）；「恢复默认设置」保持红字居中、**不带图标**。统一字体：主标题 16pt、副标题 12pt；cell 复用前先清 `imageView.image`，避免「恢复默认设置」行残留上一行图标。
+  - **③ 三个子页**：默认目标选择 / 添加收藏 / 收藏管理都换成左侧真实 App 图标；收藏星号由 `★/☆` 文本改成 SF Symbol `star.fill` / `star`（已收藏实心橙、未收藏空心蓝）；收藏管理页名字改用 `SLAppNameForBundleId` 兜底（原来 `names` 从没赋值，一律只显示 bundleID）。
+  - **④ 底角手势页（`SLRadialSettings`）**：主页 8 行各配图标（绿 `power` 启用交互 / 青 `pause.circle` 保持挂起 / 蓝 `square.grid.2x2` 底角应用 / 灰 `ellipsis.circle` 隐藏更多 / 橙 `mappin.and.ellipse` 触发位置 / 紫 `scope` 识别范围 / 靛 `moon` 场景屏蔽 / 粉 `paintbrush` 外观细节）；`SLSliderRow` / `SLSwitchRow` 新增 `iconName` / `iconTint`，`SLSliderCell` 加 `glyphView`、有图标时文字与滑条整体右移 40pt（无图标维持原样）：识别范围（`scope` / `target`）、场景屏蔽（`arrow.left.and.right` / `gamecontroller` / `keyboard`）、外观细节（`app` / 缩放箭头 / `circle.lefthalf.filled` / `arrow.up.right.circle` / `arrow.down.left.circle`）、选中特效（8 条滑条 + 表头统一 `sparkles`）。底角应用页：分组图标、生效位置（`mappin.and.ellipse`）、添加应用（`plus.circle.fill`）、已固定项用真实 App 图标；添加应用页星号同样换 SF Symbol。两页行高 54→56。
+  - 日志 `[settings] 设置页图标已启用 主表行高=%.0f`。
+  - **验收**：设置页每一行左边都有彩色圆角图标方块（默认目标那一行是真实 App 图标），主副标题字号一致、行高统一；逐个进「默认目标 / 底角手势 / 底角应用 / 识别范围 / 场景屏蔽 / 外观细节 / 选中特效」⇒ 每行都有图标、文字不压图标、滑条不被挤掉；收藏与底角应用的星号是矢量星形而不是文字 ★；浅色与深色下图标底色和符号都清晰；真横屏（逻辑画布）下同样整齐。
 
 - **v0.1.132**：修「刚打开弹窗分段在『全部』、内容却是收藏列表」
   - **根因**：`SLAppGridController` 里分段有两份状态——控件 `_segmented.selectedSegmentIndex = 2`，数据源 `self.segment` 是 ivar **默认 0（收藏）**；`viewDidLoad` 末尾的 `refreshLists` → `rebuildItems` 就按 0 建表，所以首帧显示收藏。手动切一次分段走 `segmentChanged` 才把 `self.segment` 写成控件值，因此「切一次再切回来就正常」。
