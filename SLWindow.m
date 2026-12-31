@@ -866,6 +866,7 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
 /// v0.1.55：右上角悬挂提示块（对齐 OPPO 小窗引导：半透明灰底圆角块 + 小窗图标 +「拖至此处小窗」）。
 /// 纯视觉层（userInteractionEnabled=NO），位置与目标挂靠位完全重合 ⇒ 拖进提示块松手即悬挂右上角。
 @interface SLDockHintView : UIView
+- (instancetype)initWithFrame:(CGRect)frame forSplit:(BOOL)forSplit;
 - (void)setHot:(BOOL)hot;
 @end
 
@@ -874,11 +875,17 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     UILabel *_titleLabel;
     CAShapeLayer *_dashLayer;
     BOOL _hot;
+    BOOL _forSplit;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
+    return [self initWithFrame:frame forSplit:NO];
+}
+
+- (instancetype)initWithFrame:(CGRect)frame forSplit:(BOOL)forSplit {
     self = [super initWithFrame:frame];
     if (self) {
+        _forSplit = forSplit;
         self.userInteractionEnabled = NO;
         self.backgroundColor = [UIColor colorWithWhite:0.42 alpha:0.55];
         self.layer.cornerRadius = 18.0;
@@ -892,15 +899,20 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
         _dashLayer.lineDashPattern = @[ @5, @4 ];
         [self.layer addSublayer:_dashLayer];
 
-        UIImage *icon = [UIImage systemImageNamed:@"pip.enter"];
-        if (!icon) icon = [UIImage systemImageNamed:@"rectangle.portrait"];
-        _iconView = [[UIImageView alloc] initWithImage:[icon imageWithTintColor:[UIColor colorWithWhite:1.0 alpha:0.88]
+        // v0.1.153：左上角分屏占位用分屏图标 + 蓝紫高亮，右上角悬挂仍是 pip 图标
+        NSString *iconName = forSplit ? @"rectangle.split.1x2" : @"pip.enter";
+        if (forSplit) iconName = @"square.split.2x1";
+        UIImage *icon = [UIImage systemImageNamed:iconName];
+        if (!icon) icon = [UIImage systemImageNamed:forSplit ? @"rectangle.split.1x2" : @"rectangle.portrait"];
+        UIColor *iconTint = forSplit ? [UIColor colorWithRed:0.72 green:0.80 blue:1.0 alpha:0.95]
+                                     : [UIColor colorWithWhite:1.0 alpha:0.88];
+        _iconView = [[UIImageView alloc] initWithImage:[icon imageWithTintColor:iconTint
                                                               renderingMode:UIImageRenderingModeAlwaysOriginal]];
         _iconView.contentMode = UIViewContentModeScaleAspectFit;
         [self addSubview:_iconView];
 
         _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-        _titleLabel.text = @"拖至此处小窗";
+        _titleLabel.text = forSplit ? @"拖至此处分屏" : @"拖至此处小窗";
         _titleLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.92];
         _titleLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightMedium];
         _titleLabel.textAlignment = NSTextAlignmentCenter;
@@ -924,9 +936,18 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
 - (void)setHot:(BOOL)hot {
     if (_hot == hot) return;
     _hot = hot;
-    self.backgroundColor = hot ? [UIColor colorWithWhite:0.56 alpha:0.78] : [UIColor colorWithWhite:0.42 alpha:0.55];
-    _dashLayer.strokeColor = [UIColor colorWithWhite:1.0 alpha:(hot ? 0.85 : 0.42)].CGColor;
-    _titleLabel.text = hot ? @"松手悬挂" : @"拖至此处小窗";
+    if (_forSplit) {
+        // v0.1.153：左上角分屏占位 —— 碰到时蓝紫底 + 高亮虚线 +「松手分屏」
+        self.backgroundColor = hot ? [UIColor colorWithRed:0.34 green:0.44 blue:0.86 alpha:0.82]
+                                    : [UIColor colorWithWhite:0.42 alpha:0.55];
+        _dashLayer.strokeColor = hot ? [UIColor colorWithRed:0.78 green:0.86 blue:1.0 alpha:0.95].CGColor
+                                     : [UIColor colorWithWhite:1.0 alpha:0.42].CGColor;
+        _titleLabel.text = hot ? @"松手分屏" : @"拖至此处分屏";
+    } else {
+        self.backgroundColor = hot ? [UIColor colorWithWhite:0.56 alpha:0.78] : [UIColor colorWithWhite:0.42 alpha:0.55];
+        _dashLayer.strokeColor = [UIColor colorWithWhite:1.0 alpha:(hot ? 0.85 : 0.42)].CGColor;
+        _titleLabel.text = hot ? @"松手悬挂" : @"拖至此处小窗";
+    }
     [UIView animateWithDuration:0.16 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                      animations:^{
         self.transform = hot ? CGAffineTransformMakeScale(1.06, 1.06) : CGAffineTransformIdentity;
@@ -984,6 +1005,47 @@ static void SLEnsureTopRightHintWindow(void) {
     w.hidden = YES;
     sSLTopRightHintWindow = w;
     sSLTopRightHintView = hint;
+}
+
+// ===== v0.1.153：左上角分屏占位提示框（与右上角悬挂提示共存，同一套上滑停顿手势） =====
+static SLDockHintWindow *sSLSplitHintWindow = nil;
+static SLDockHintView *sSLSplitHintView = nil;
+static BOOL sSLSplitHintShown = NO;
+
+static CGRect SLSplitHintFrameForBounds(CGRect bounds) {
+    // 与右上角悬挂占位对称：宽/高、上下边距一致，贴逻辑屏左上角
+    CGRect tr = SLTopRightHintFrameForBounds(bounds);
+    return CGRectMake(CGRectGetMinX(bounds) + SLDockSideMargin() - 6.0,
+                      tr.origin.y, tr.size.width, tr.size.height);
+}
+
+static void SLEnsureSplitHintWindow(void) {
+    if (sSLSplitHintWindow) return;
+    UIWindowScene *scene = nil;
+    for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
+        if (![s isKindOfClass:[UIWindowScene class]]) continue;
+        UIWindowScene *ws = (UIWindowScene *)s;
+        if (!scene) scene = ws;
+        if (ws.activationState == UISceneActivationStateForegroundActive) { scene = ws; break; }
+    }
+    CGRect b = scene ? scene.coordinateSpace.bounds : [UIScreen mainScreen].bounds;
+    if (CGRectGetWidth(b) < 100.0 || CGRectGetHeight(b) < 100.0) b = [UIScreen mainScreen].bounds;
+    SLDockHintWindow *w = scene ? [[SLDockHintWindow alloc] initWithWindowScene:scene]
+                                : [[SLDockHintWindow alloc] initWithFrame:b];
+    w.frame = b;
+    w.windowLevel = UIWindowLevelAlert + 91.0;
+    w.backgroundColor = [UIColor clearColor];
+    w.userInteractionEnabled = NO;
+    UIViewController *vc = SLCreateStageViewController();
+    vc.view.backgroundColor = [UIColor clearColor];
+    vc.view.userInteractionEnabled = NO;
+    w.rootViewController = vc;
+    SLApplyDisplayLogicalOrientation(vc.view, b.size);
+    SLDockHintView *hint = [[SLDockHintView alloc] initWithFrame:SLSplitHintFrameForBounds(vc.view.bounds) forSplit:YES];
+    [vc.view addSubview:hint];
+    w.hidden = YES;
+    sSLSplitHintWindow = w;
+    sSLSplitHintView = hint;
 }
 
 /// v0.1.81：细腻沙尘粒子场——2800 枚羽状簇分布的软点纹理细粒，双频湍流慢速上浮飘散。
@@ -2031,6 +2093,54 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
 + (BOOL)cardRectTouchesTopRightDockHint:(CGRect)cardRect {
     if (CGRectIsEmpty(cardRect) || CGRectIsNull(cardRect)) return NO;
     CGRect hint = [self topRightDockHintFrameInScreen];
+    if (CGRectIsEmpty(hint) || CGRectIsNull(hint)) return NO;
+    CGSize screen = [UIScreen mainScreen].bounds.size;
+    if (screen.width < 1.0) return NO;
+    if (CGRectGetWidth(cardRect) > screen.width * 0.60) return NO;
+    return CGRectIntersectsRect(cardRect, CGRectInset(hint, -8.0, -8.0));
+}
+
+/// v0.1.153：左上角「分屏占位框」——与右上角悬挂提示同时显示、独立高亮，松手按碰到哪个分流。
++ (void)showSplitDockHint:(BOOL)show hot:(BOOL)hot {
+    if (show && !SLSplitEnabledSetting()) show = NO;
+    if (show) SLEnsureSplitHintWindow();
+    if (!sSLSplitHintWindow) {
+        sSLSplitHintShown = NO;
+        return;
+    }
+    sSLSplitHintWindow.hidden = !show;
+    sSLSplitHintView.hidden = !show;
+    if (show) {
+        [sSLSplitHintView setHot:hot];
+        if (!sSLSplitHintShown) {
+            sSLSplitHintShown = YES;
+            CGRect hf = sSLSplitHintView.frame;
+            SLLog(@"[window] 上滑停驻 左上角分屏占位框 显示 区=(%.0f,%.0f;%.0fx%.0f) 卡片碰到即就绪，松手进分屏",
+                  hf.origin.x, hf.origin.y, hf.size.width, hf.size.height);
+        }
+    } else {
+        [sSLSplitHintView setHot:NO];
+        if (sSLSplitHintShown) {
+            sSLSplitHintShown = NO;
+            SLLog(@"[window] 上滑停驻 左上角分屏占位框 隐藏");
+        }
+    }
+}
+
++ (BOOL)pointInSplitDockHint:(CGPoint)point {
+    if (!sSLSplitHintView || sSLSplitHintView.hidden) return NO;
+    return CGRectContainsPoint(CGRectInset(sSLSplitHintView.frame, -24.0, -24.0), point);
+}
+
++ (CGRect)splitDockHintFrameInScreen {
+    if (!sSLSplitHintView || sSLSplitHintView.hidden) return CGRectZero;
+    return sSLSplitHintView.frame;
+}
+
+/// 上滑缩小的系统 App 卡片碰到左上角分屏占位框 ⇒ 就绪（高亮「松手分屏」），判定门槛同右上角。
++ (BOOL)cardRectTouchesSplitDockHint:(CGRect)cardRect {
+    if (CGRectIsEmpty(cardRect) || CGRectIsNull(cardRect)) return NO;
+    CGRect hint = [self splitDockHintFrameInScreen];
     if (CGRectIsEmpty(hint) || CGRectIsNull(hint)) return NO;
     CGSize screen = [UIScreen mainScreen].bounds.size;
     if (screen.width < 1.0) return NO;

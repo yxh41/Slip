@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.152）
+# 轻窗 Slip（PoC · v0.1.153）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -87,6 +87,12 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 `mszhangopopop/gracesplit`（收纳条形态）。
 
 ## 逐版记录
+
+- **v0.1.153**：**上滑停顿：右上角悬挂与左上角分屏占位共存（两个占位框都画出来 + 接触反馈分流）**
+  - **v0.1.152 的问题**：分屏开关开着时直接把右上角悬挂占位框禁掉了、松手无条件进分屏 —— 用户要的是**两种操作共用同一个「全屏上滑停顿」手势**，拖到左上角触发分屏、拖到右上角触发悬挂，两个框都要画出来、碰到都要有反馈。
+  - **左上角分屏占位框**：`SLDockHintView` 加 `forSplit:` 变体（分屏图标 + 蓝紫高亮底 + 高亮虚线，文案 `拖至此处分屏` → 碰到变 `松手分屏`，同样 1.06 倍弹性放大反馈）；新增独立全穿透窗口 `SLEnsureSplitHintWindow` / `sSLSplitHintWindow` / `sSLSplitHintView`，几何 `SLSplitHintFrameForBounds` 与右上角悬挂占位**等大、等上下边距、左右对称贴左上角**。SLWindow 新增公开接口 `showSplitDockHint:hot:` / `pointInSplitDockHint:` / `splitDockHintFrameInScreen` / `cardRectTouchesSplitDockHint:`（沿用右上角「卡片宽度 ≤ 屏宽 60% 且与占位框外扩 8pt 相交」的就绪门槛）。
+  - **共存与分流**：`Tweak.xm` 悬停确认时右上角悬挂占位**照常显示**，仅当 `splitLayout` 开着再一起显示左上角分屏占位；`SLSlHomeSwipeHotAtPoint` 同时返回 `hot`（右上）与 `splitHot`（左上），`SLSlHomeSwipeRefreshHot` 各自维护 `sSlHomeSwipeHot` / `sSlHomeSwipeSplitHot` 并分别刷新两个占位框的高亮；松手**按卡片接触哪个框分流**：左上角 ⇒ `[SLWindow openFullscreenAppAsSplit:]`（App 进上半屏 + 下方选第 2 个 App），右上角 ⇒ 原 `openFullscreenAppAsSmallWindow: dockedTopRight:YES`（直接悬挂右上角，带卡片矩形弹簧过渡），都没碰到 ⇒ 交还系统正常回主屏。`SLSlResetHomeSwipe` / 回落取消 / 两条触发分支统一隐藏两个框。
+  - **验收**：① 设置「上滑停顿分屏」打开；② 全屏 App 底部中段上滑停住 ⇒ **同时看到右上角「拖至此处小窗」与左上角「拖至此处分屏」两个占位框**，日志 `显示右上角悬挂占位 + 左上角分屏占位`；③ 把缩小跟手的系统卡片拖向左上角 ⇒ 左上框变蓝紫高亮 +「松手分屏」+ 放大反馈（日志 `卡片接触左上角分屏占位框`），松手进分屏占位与下方 App 选择面板；④ 同样一次上滑改拖向右上角 ⇒ 右上框变亮 +「松手悬挂」，松手直接右上角悬挂小窗（与以前完全一样）；⑤ 停在中间哪个都不碰就松手 ⇒ 正常回主屏、两个框都消失；⑥ 关掉「上滑停顿分屏」开关 ⇒ 只剩右上角悬挂占位，行为与旧版一致。
 
 - **v0.1.152**：**分屏拖动不再卡顿（丝滑）+ 触发改成「全屏 App 上滑停顿」（OPPO 式）+ 拖接缝到顶/底关窗**
   - **卡顿根因（v0.1.151 日志 `02:38:54`~`02:38:56`）**：拖动接缝时每 0.10s 给两窗各写一次 scene frame + 重排宿主栈 + 补画布（`[host] 分屏画布 390x418 ⇒ 390x490`、`[split] 分屏画布同步`），也就是**两份 App 每 0.1s 全量重排一次**，主线程直接被压死。

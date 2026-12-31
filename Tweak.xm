@@ -608,6 +608,7 @@ static CGPoint sSlHomeSwipeStart = CGPointZero;
 static CGPoint sSlHomeSwipeLast = CGPointZero;
 static BOOL sSlHomeSwipePaused = NO;
 static BOOL sSlHomeSwipeHot = NO;
+static BOOL sSlHomeSwipeSplitHot = NO;   // v0.1.153：卡片是否接触左上角分屏占位框
 static BOOL sSlHomeSwipeReachedHold = NO;
 static BOOL sSlHomeSwipeWaitingCardLogged = NO;
 static CGFloat sSlHomeSwipeMaxUp = 0.0;
@@ -706,18 +707,16 @@ static void SLSlStartHomeSwipeSampler(NSUInteger token) {
         }
         sSlHomeSwipePaused = YES;
         sSlHomeSwipeHot = NO;
+        sSlHomeSwipeSplitHot = NO;
         sSlHomeSwipeHotPollAt = 0.0;
         sSlHomeSwipeHotLostAt = 0.0;
         [sSlHomeSwipeSystemGesture activateLock];   // v0.1.66：此刻才压住系统主屏手势并锁定后续 Moved
-        if ([SLWindow splitLayoutEnabled]) {
-            // v0.1.152：分屏开关开着 ⇒ 上滑停顿＝触发分屏（不再出右上角悬挂提示）；松手就把这个 App 放进上半屏
-            SLLog(@"[window] 上滑停顿 悬停确认（分屏开关开）⇒ 松手进分屏（上半屏占位 + 下方选第 2 个 App） 上滑=%.0fpt 卡片=%@ 前台=%@",
-                  up, NSStringFromCGRect(card), sSlHomeSwipeFront);
-            return;
-        }
         [SLWindow showTopRightDockHint:YES hot:NO];
-        SLLog(@"[window] 上滑停驻 悬停确认 已成卡片且停稳 上滑=%.0fpt 卡片=%@ 前台=%@ 漂移=%.1fpt 上移=%.1fpt ⇒ 显示右上角占位框（继续让卡片触及才高亮「松手悬挂」）",
-              up, NSStringFromCGRect(card), sSlHomeSwipeFront, maxDrift, upDelta);
+        BOOL splitOn = [SLWindow splitLayoutEnabled];
+        if (splitOn) [SLWindow showSplitDockHint:YES hot:NO];
+        SLLog(@"[window] 上滑停顿 悬停确认 已成卡片且停稳 上滑=%.0fpt 卡片=%@ 前台=%@ 漂移=%.1fpt 上移=%.1fpt ⇒ 显示右上角悬挂占位%@（卡片拖到哪个占位框松手就走哪条）",
+              up, NSStringFromCGRect(card), sSlHomeSwipeFront, maxDrift, upDelta,
+              splitOn ? @" + 左上角分屏占位" : @"");
     });
     sSlHomeSwipeTimer = timer;
     dispatch_resume(timer);
@@ -732,6 +731,7 @@ static void SLSlResetHomeSwipe(void) {
     sSlHomeSwipeLast = CGPointZero;
     sSlHomeSwipePaused = NO;
     sSlHomeSwipeHot = NO;
+    sSlHomeSwipeSplitHot = NO;
     sSlHomeSwipeReachedHold = NO;
     sSlHomeSwipeWaitingCardLogged = NO;
     sSlHomeSwipeMaxUp = 0.0;
@@ -747,6 +747,7 @@ static void SLSlResetHomeSwipe(void) {
     sSlHomeSwipeHotLostAt = 0.0;
     for (NSInteger i = 0; i < SLHomeSwipeStillSamples; i++) sSlHomeSwipeSamples[i] = CGPointZero;
     [SLWindow showTopRightDockHint:NO hot:NO];
+    [SLWindow showSplitDockHint:NO hot:NO];
 }
 
 /// v0.1.63：SpringBoard 进程里系统手势网关会把同一根手指分发出两份 UITouch 对象
@@ -938,11 +939,12 @@ static CGRect SLSlHomeSwipeCardRect(CGPoint finger) {
 }
 
 /// v0.1.72：就绪判定只看系统卡片 —— 读不到卡片一律不就绪（不再退化为“手指在占位框内”）。
-static BOOL SLSlHomeSwipeHotAtPoint(CGPoint p, CGRect *cardOut, BOOL *cardKnownOut) {
+static BOOL SLSlHomeSwipeHotAtPoint(CGPoint p, CGRect *cardOut, BOOL *cardKnownOut, BOOL *splitHotOut) {
     CGRect card = SLSlHomeSwipeCardRect(p);
     BOOL known = !CGRectIsEmpty(card) && !CGRectIsNull(card);
     if (cardOut) *cardOut = card;
     if (cardKnownOut) *cardKnownOut = known;
+    if (splitHotOut) *splitHotOut = NO;
     if (!known) {
         CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
         if (sSlHomeSwipeNoCardLogCount < 6 && now - sSlHomeSwipeNoCardLogAt >= 0.50) {
@@ -953,38 +955,42 @@ static BOOL SLSlHomeSwipeHotAtPoint(CGPoint p, CGRect *cardOut, BOOL *cardKnownO
         return NO;
     }
     BOOL hot = [SLWindow cardRectTouchesTopRightDockHint:card];
+    BOOL splitHot = [SLWindow cardRectTouchesSplitDockHint:card];   // v0.1.153：左上角分屏占位
+    if (splitHotOut) *splitHotOut = splitHot;
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     // v0.1.68：限频留痕（接触态变化或每 0.25s），便于核对每一帧的卡片矩形
     if (sSlHomeSwipeCardRectLogCount < 12 &&
-        (now - sSlHomeSwipeCardLogAt >= 0.25 || hot != sSlHomeSwipeHot)) {
+        (now - sSlHomeSwipeCardLogAt >= 0.25 || hot != sSlHomeSwipeHot || splitHot != sSlHomeSwipeSplitHot)) {
         sSlHomeSwipeCardRectLogCount++;
         sSlHomeSwipeCardLogAt = now;
-        SLLog(@"[window] 上滑停驻 卡片 已识别 类=%@ 矩形=%@ 于=(%.0f,%.0f) 接触=%@",
+        SLLog(@"[window] 上滑停驻 卡片 已识别 类=%@ 矩形=%@ 于=(%.0f,%.0f) 右上=%@ 左上分屏=%@",
               NSStringFromClass([sSlHomeSwipeCardView class]),
-              NSStringFromCGRect(card), p.x, p.y, hot ? @"是" : @"否");
+              NSStringFromCGRect(card), p.x, p.y, hot ? @"接触" : @"否", splitHot ? @"接触" : @"否");
     }
     return hot;
 }
 
-/// v0.1.72：刷新“卡片是否接触右上角占位框”——接触 ⇒ 占位框高亮「松手悬挂」；离开 ⇒ 恢复普通占位。
-/// 悬停期间由 0.05s 轮询与 Moved 双路调用，接触态变化才改提示并打日志。
+/// v0.1.72 / v0.1.153：刷新两个占位框的高亮 —— 卡片碰到右上角 ⇒「松手悬挂」，
+/// 碰到左上角分屏占位 ⇒「松手分屏」；悬停期间由 0.05s 轮询与 Moved 双路调用。
 static void SLSlHomeSwipeRefreshHot(void) {
     if (!sSlHomeSwipePaused || !sSlHomeSwipeTouch) return;
-    if ([SLWindow splitLayoutEnabled]) return;   // v0.1.152：分屏占位不用右上角占位框那套判定
     CGPoint p = sSlHomeSwipeLast;
     CGRect card = CGRectZero;
     BOOL cardKnown = NO;
-    BOOL hot = SLSlHomeSwipeHotAtPoint(p, &card, &cardKnown);
+    BOOL splitHot = NO;
+    BOOL hot = SLSlHomeSwipeHotAtPoint(p, &card, &cardKnown, &splitHot);
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     if (!cardKnown) {
-        if (sSlHomeSwipeHot) {
+        if (sSlHomeSwipeHot || sSlHomeSwipeSplitHot) {
             // v0.1.73：高亮期间短时读不到卡片（系统卡片层级重建/动画瞬态）先保持 0.30s，
             // 不立刻掉回普通提示，避免占位框反复明暗闪烁
             if (sSlHomeSwipeHotLostAt <= 0.0) sSlHomeSwipeHotLostAt = now;
             if (now - sSlHomeSwipeHotLostAt < 0.30) return;
             sSlHomeSwipeHot = NO;
+            sSlHomeSwipeSplitHot = NO;
             sSlHomeSwipeHotLostAt = 0.0;
             [SLWindow showTopRightDockHint:YES hot:NO];
+            [SLWindow showSplitDockHint:YES hot:NO];
             SLLog(@"[window] 上滑停驻 卡片持续未识别 ⇒ 占位框恢复普通提示（不高亮） 于=(%.0f,%.0f)", p.x, p.y);
         }
         return;
@@ -996,6 +1002,13 @@ static void SLSlHomeSwipeRefreshHot(void) {
         SLLog(@"[window] 上滑停驻 卡片%@右上角占位框 卡片=%@ 于=(%.0f,%.0f) ⇒ %@",
               hot ? @"接触" : @"离开", NSStringFromCGRect(card), p.x, p.y,
               hot ? @"高亮提示「松手悬挂」（此刻松手才悬挂）" : @"恢复普通占位（移开即取消，松手交还系统）");
+    }
+    if (splitHot != sSlHomeSwipeSplitHot) {
+        sSlHomeSwipeSplitHot = splitHot;
+        [SLWindow showSplitDockHint:YES hot:splitHot];
+        SLLog(@"[window] 上滑停顿 卡片%@左上角分屏占位框 卡片=%@ 于=(%.0f,%.0f) ⇒ %@",
+              splitHot ? @"接触" : @"离开", NSStringFromCGRect(card), p.x, p.y,
+              splitHot ? @"高亮提示「松手分屏」" : @"恢复普通分屏占位");
     }
 }
 
@@ -1078,25 +1091,30 @@ static void SLSlObserveHomeSwipeTouches(NSSet *touches) {
                 } else if (up < SLHomeSwipeCancelUp) {
                     sSlHomeSwipePaused = NO;
                     sSlHomeSwipeHot = NO;
+                    sSlHomeSwipeSplitHot = NO;
                     sSlHomeSwipeSampleCount = 0;
                     [SLWindow showTopRightDockHint:NO hot:NO];
+                    [SLWindow showSplitDockHint:NO hot:NO];
                     SLLog(@"[window] 上滑停驻 手指回落取消悬停 上滑=%.0fpt ⇒ 隐藏占位框", up);
                 }
                 sSlHomeSwipeLast = p;
                 if (sSlHomeSwipePaused) SLSlHomeSwipeRefreshHot();
             } else if (ph == UITouchPhaseEnded || ph == UITouchPhaseCancelled) {
-                // v0.1.72：松手只认「卡片正接触右上角占位框」——未到达/已移开/未读到都不触发，交还系统正常回主屏
+                // v0.1.72 / v0.1.153：松手按「卡片正接触哪个占位框」分流 —— 左上角=分屏，右上角=悬挂小窗，
+                // 都没碰到则交还系统正常回主屏。
                 CGRect endCard = CGRectZero;
                 BOOL endCardKnown = NO;
                 BOOL endHot = NO;
+                BOOL endSplitHot = NO;
                 if (sSlHomeSwipePaused && ph == UITouchPhaseEnded) {
-                    endHot = SLSlHomeSwipeHotAtPoint(p, &endCard, &endCardKnown);
+                    endHot = SLSlHomeSwipeHotAtPoint(p, &endCard, &endCardKnown, &endSplitHot);
                 }
-                if (sSlHomeSwipePaused && ph == UITouchPhaseEnded && [SLWindow splitLayoutEnabled]) {
-                    // v0.1.152：上滑停顿松手 ⇒ 触发分屏（该 App 收到上半屏占位，下方弹 App 选择面板选第 2 个）
+                if (sSlHomeSwipePaused && ph == UITouchPhaseEnded && endSplitHot) {
                     NSString *front = sSlHomeSwipeFront;
-                    SLLog(@"[window] 上滑停顿 松手 ⇒ 触发分屏占位 前台=%@（丢弃右上角悬挂那套）", front);
+                    SLLog(@"[window] 上滑停顿 松手（卡片正接触左上角分屏占位框 卡片=%@）⇒ 触发分屏占位 前台=%@",
+                          endCardKnown ? NSStringFromCGRect(endCard) : @"未读到", front);
                     [SLWindow showTopRightDockHint:NO hot:NO];
+                    [SLWindow showSplitDockHint:NO hot:NO];
                     [SLWindow openFullscreenAppAsSplit:front];
                     UIImpactFeedbackGenerator *fb = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
                     [fb impactOccurred];
@@ -1105,13 +1123,14 @@ static void SLSlObserveHomeSwipeTouches(NSSet *touches) {
                     SLLog(@"[window] 上滑停驻 松手（卡片正接触右上角占位框 卡片=%@）⇒ 直接悬挂右上角 前台=%@",
                           endCardKnown ? NSStringFromCGRect(endCard) : @"未读到", front);
                     [SLWindow showTopRightDockHint:NO hot:NO];
+                    [SLWindow showSplitDockHint:NO hot:NO];
                     // v0.1.73：把松手时系统卡片的矩形传给开窗逻辑 ⇒ 卡片从松手位置弹簧缩到右上角悬挂位
                     [SLWindow openFullscreenAppAsSmallWindow:front dockedTopRight:YES
                                                 fromCardRect:(endCardKnown ? endCard : CGRectZero)];
                     UIImpactFeedbackGenerator *fb = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
                     [fb impactOccurred];
                 } else if (sSlHomeSwipePaused) {
-                    SLLog(@"[window] 上滑停驻 松手时卡片未接触占位框（未到达右上角/已移开）⇒ 交还系统（正常回主屏） 卡片=%@ 于=(%.0f,%.0f)",
+                    SLLog(@"[window] 上滑停驻 松手时卡片未接触占位框（未到达左上角/右上角或已移开）⇒ 交还系统（正常回主屏） 卡片=%@ 于=(%.0f,%.0f)",
                           endCardKnown ? NSStringFromCGRect(endCard) : @"未读到", p.x, p.y);
                 }
                 // v0.1.62：所有候选起手都留痕，后续未触发时可直接看出 Moved 是否到达、峰值和相位
