@@ -891,33 +891,15 @@ BOOL SLInteractionBlocked(void) {
     return NO;
 }
 
-/// v0.1.118：常驻触觉反馈器（参照 GraceSplit 05 gsHaptic / PullOver-X POQuickSwitchSelectionFeedback）
-static UIImpactFeedbackGenerator *sSLCornerImpact = nil;
+/// v0.1.118~122：常驻触觉反馈器（参照 GraceSplit 05 gsHaptic / PullOver-X POQuickSwitchSelectionFeedback）
+/// v0.1.122：底角手势达标触发的 Medium 震动已整块移除，只保留扇形滑选 App/更多的 Light 轻震。
 static UIImpactFeedbackGenerator *sSLSelectionImpact = nil;
 
 static void SLSlEnsureFeedbackGenerators(void) {
-    if (!sSLCornerImpact) {
-        sSLCornerImpact = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
-    }
     if (!sSLSelectionImpact) {
         // v0.1.120：UISelectionFeedbackGenerator 在 SpringBoard 进程内 selectionChanged 会抛异常（日志 0 次证实），
-        // 改用与底角触发同源、已验证可用的 UIImpactFeedbackGenerator（Light，手感更轻）。
+        // 改用已验证可用的 UIImpactFeedbackGenerator（Light，手感更轻）。
         sSLSelectionImpact = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
-    }
-}
-
-/// 底角手势达标接管时震动（桌面 / 全屏 App 系统手势两条通道共用）
-void SLSlCornerFeedback(void) {
-    static NSUInteger sCount = 0;
-    @try {
-        SLSlEnsureFeedbackGenerators();
-        [sSLCornerImpact impactOccurred];
-        [sSLCornerImpact prepare];
-        if (sCount < 8) {
-            sCount++;
-            SLLog(@"[arc] 触发震动（底角手势接管）");
-        }
-    } @catch (NSException *e) {
     }
 }
 

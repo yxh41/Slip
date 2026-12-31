@@ -15,9 +15,9 @@ extern "C" {
 /// 诊断日志（同时落盘 + NSLog，便于真机抓）
 void SLLog(NSString *fmt, ...);
 
-/// v0.1.118~120：底角手势触觉反馈（对齐 GraceSplit gsHaptic）
-/// 常驻 UIImpactFeedbackGenerator：底角达标接管用 Medium impact、扇形滑选 App 用 Light impact；松手打开不震。
-void SLSlCornerFeedback(void);
+/// v0.1.118~122：滑选触觉反馈（对齐 GraceSplit gsHaptic）
+/// 常驻 UIImpactFeedbackGenerator(Light)：仅扇形滑选 App/更多时震；松手打开不震。
+/// v0.1.122：底角手势达标触发的 Medium 震动已移除（SLSlCornerFeedback 一并删除）。
 void SLSlSelectionFeedback(void);
 
 /// v0.1.122：真屏幕横屏（系统显示方向 3/4）适配（对齐 FloatSplit DisplayRotationMode）
