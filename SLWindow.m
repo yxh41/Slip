@@ -56,6 +56,9 @@ static const CGFloat SLHandleGap = -4.0;
 static const CGFloat SLHandleHitPad = 16.0;   // v0.1.63：12→16，把手命中区 108x56
 static const CGFloat SLHandleLineWidth = 60.0;
 static const CGFloat SLHandleLineHeight = 4.5;
+// v0.1.124：真横屏键盘弹出时浮窗整体放大到能同时看到键盘与输入框——只显示卡片画布底部这一块
+static const CGFloat SLKbLandscapeFocusHeight = 480.0;   // 画布坐标（390x844）下可视高度：输入框 + 键盘
+static const CGFloat SLKbLandscapeMargin = 6.0;          // 放大后浮窗距逻辑屏边的最小留白
 static const CGFloat SLHandleFlipBottomMargin = 36.0;   // v0.1.74：96→36，只有卡片底边距屏底 <36pt（几乎贴底）才翻到卡片上方
 // v0.1.80：上滑关闭保持利落快滑，下滑全屏改为「明显下拖即可」——放宽入口/完成门槛，且交还不再依赖动画 completion
 static const CGFloat SLSwipeMorphMinTranslation = 56.0;          // 上滑入口最小位移
@@ -186,6 +189,8 @@ static NSInteger sSLActiveSlot = -1;
 /// 现在卡片内保留一块与场景同尺寸（390x844）的逻辑画布，App 按整屏布局；
 /// 画布整体等比缩放到卡片（float ~0.72、dock ~0.40），内容完整可见，
 /// 触摸坐标经 UIKit 变换自动映射回逻辑坐标。
+/// v0.1.124：SLCardView 支持「焦点裁切」——focusRect 非空时只显示画布内该矩形（等比放大铺满卡片），
+/// 真横屏键盘弹出时用：卡片变成更大的一块，只看画布底部的输入框 + 键盘。
 @interface SLCardView : UIView
 @property (nonatomic, strong) UIView *sceneContainer;
 @property (nonatomic, strong) UIActivityIndicatorView *spinner;
@@ -193,6 +198,9 @@ static NSInteger sSLActiveSlot = -1;
 - (instancetype)initWithFrame:(CGRect)frame canvasSize:(CGSize)canvasSize;
 - (void)setLoading:(BOOL)loading;
 - (void)sl_syncCardLayer;
+- (CGSize)canvasSize;
+- (void)sl_setCanvasSize:(CGSize)size;
+- (void)setFocusRect:(CGRect)rect;
 @end
 
 /// v0.1.93b：一圈柔和但不抢眼的浮窗阴影（强度 0~100%，0 = 无；默认 30% 极淡）
@@ -270,6 +278,8 @@ static CGPathRef SLCreateRoundedRectPath(CGRect rect, CGFloat radius) {
 
 @implementation SLCardView {
     BOOL _loading;
+    CGSize _canvasSize;
+    CGRect _focusRect;
 }
 
 + (Class)layerClass {
@@ -289,6 +299,8 @@ static CGPathRef SLCreateRoundedRectPath(CGRect rect, CGFloat radius) {
         // v0.1.93：柔和阴影可在设置里调节（默认 30%，比原先 0.35/18/6 更淡更均匀）
         SLApplyCardShadowLevelToLayer(self.layer, SLCardShadowLevel());
 
+        _canvasSize = canvasSize;
+        _focusRect = CGRectZero;
         _sceneContainer = [[UIView alloc] initWithFrame:(CGRect){ CGPointZero, canvasSize }];
         _sceneContainer.backgroundColor = [UIColor blackColor];
         _sceneContainer.clipsToBounds = YES;   // 真正裁切圆角内容的内层
@@ -355,15 +367,48 @@ static CGPathRef SLCreateRoundedRectPath(CGRect rect, CGFloat radius) {
     _loadingLabel.center = CGPointMake(cx, cy + 14.0);
 }
 
+- (CGSize)canvasSize {
+    return _canvasSize;
+}
+
+- (void)sl_setCanvasSize:(CGSize)size {
+    if (size.width < 1.0 || size.height < 1.0) return;
+    if (CGSizeEqualToSize(_canvasSize, size)) return;
+    _canvasSize = size;
+    [self setNeedsLayout];
+}
+
+- (void)setFocusRect:(CGRect)rect {
+    _focusRect = rect;
+    [self setNeedsLayout];
+}
+
 - (void)layoutCanvas {
     if (!_sceneContainer) return;
-    CGSize canvas = _sceneContainer.bounds.size;
+    CGSize canvas = _canvasSize;
+    if (canvas.width < 1.0 || canvas.height < 1.0) {
+        canvas = _sceneContainer.bounds.size;
+        _canvasSize = canvas;
+    }
     CGSize card = self.bounds.size;
     if (canvas.width < 1.0 || canvas.height < 1.0 || card.width < 1.0 || card.height < 1.0) return;
     _sceneContainer.transform = CGAffineTransformIdentity;
-    _sceneContainer.center = CGPointMake(card.width / 2.0, card.height / 2.0);
-    _sceneContainer.transform = CGAffineTransformMakeScale(card.width / canvas.width,
-                                                           card.height / canvas.height);
+    CGRect focus = _focusRect;
+    BOOL zoom = focus.size.width > 1.0 && focus.size.height > 1.0 &&
+                focus.origin.x >= -0.5 && focus.origin.y >= -0.5 &&
+                CGRectGetMaxX(focus) <= canvas.width + 0.5 && CGRectGetMaxY(focus) <= canvas.height + 0.5;
+    if (zoom) {
+        // v0.1.124：只暴露画布里的焦点区（container.bounds.origin = 焦点原点 ⇒ 子视图按画布坐标自动错位）
+        _sceneContainer.bounds = focus;
+        _sceneContainer.center = CGPointMake(card.width / 2.0, card.height / 2.0);
+        _sceneContainer.transform = CGAffineTransformMakeScale(card.width / focus.size.width,
+                                                               card.height / focus.size.height);
+    } else {
+        _sceneContainer.bounds = (CGRect){ CGPointZero, canvas };
+        _sceneContainer.center = CGPointMake(card.width / 2.0, card.height / 2.0);
+        _sceneContainer.transform = CGAffineTransformMakeScale(card.width / canvas.width,
+                                                               card.height / canvas.height);
+    }
 }
 @end
 
@@ -451,11 +496,13 @@ static CGPathRef SLCreateRoundedRectPath(CGRect rect, CGFloat radius) {
 /// 拖动抓取时略微放大提亮（lifted），松手弹回。
 @interface SLGrabberView : UIView
 - (void)playRevealFromSide:(BOOL)below;
+- (void)playRevealFromSide:(BOOL)below vertical:(BOOL)vertical;
 - (void)setLifted:(BOOL)lifted;
 @end
 
 @implementation SLGrabberView {
     UIView *_line;
+    BOOL _vertical;   // v0.1.124：真横屏把手在卡片左右侧边 ⇒ 竖条
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -480,37 +527,50 @@ static CGPathRef SLCreateRoundedRectPath(CGRect rect, CGFloat radius) {
 
 /// v0.1.37：从卡片边缘探出——below=YES 说明把手在卡片底部，从上方（卡片侧）向下弹出。
 - (void)playRevealFromSide:(BOOL)below {
+    [self playRevealFromSide:below vertical:NO];
+}
+
+/// v0.1.124：按方向播放探出动画（vertical=YES 时沿 x 轴位移、竖条粗细方向压扁）。
+- (void)playRevealFromSide:(BOOL)below vertical:(BOOL)vertical {
     if (!_line) return;
-    CGFloat dy = below ? -8.0 : 8.0;
+    CGFloat d = below ? -8.0 : 8.0;
     CAAnimationGroup *g = [CAAnimationGroup animation];
     g.duration = 0.36;
     g.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
-    CAKeyframeAnimation *ty = [CAKeyframeAnimation animationWithKeyPath:@"transform.translation.y"];
-    ty.values = @[@(dy), @(-dy * 0.12), @0.0];
-    ty.keyTimes = @[@0.0, @0.62, @1.0];
-    CAKeyframeAnimation *sy = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale.y"];
-    sy.values = @[@0.20, @1.30, @0.92, @1.0];
-    sy.keyTimes = @[@0.0, @0.46, @0.76, @1.0];
-    CAKeyframeAnimation *sx = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale.x"];
-    sx.values = @[@0.62, @1.08, @1.0];
-    sx.keyTimes = @[@0.0, @0.55, @1.0];
+    CAKeyframeAnimation *tt = [CAKeyframeAnimation animationWithKeyPath:vertical
+                               ? @"transform.translation.x" : @"transform.translation.y"];
+    tt.values = @[@(d), @(-d * 0.12), @0.0];
+    tt.keyTimes = @[@0.0, @0.62, @1.0];
+    CAKeyframeAnimation *sThin = [CAKeyframeAnimation animationWithKeyPath:vertical
+                                 ? @"transform.scale.x" : @"transform.scale.y"];
+    sThin.values = @[@0.20, @1.30, @0.92, @1.0];
+    sThin.keyTimes = @[@0.0, @0.46, @0.76, @1.0];
+    CAKeyframeAnimation *sLong = [CAKeyframeAnimation animationWithKeyPath:vertical
+                                 ? @"transform.scale.y" : @"transform.scale.x"];
+    sLong.values = @[@0.62, @1.08, @1.0];
+    sLong.keyTimes = @[@0.0, @0.55, @1.0];
     CAKeyframeAnimation *op = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
     op.values = @[@0.0, @1.0, @1.0];
     op.keyTimes = @[@0.0, @0.30, @1.0];
-    g.animations = @[ty, sy, sx, op];
+    g.animations = @[tt, sThin, sLong, op];
     [_line.layer addAnimation:g forKey:@"slReveal"];
 }
 
 /// v0.1.37：拖动卡片时把手轻微放大提亮（lifted=YES），松手弹回。
 - (void)setLifted:(BOOL)lifted {
     if (!_line) return;
+    CGFloat thin = lifted ? 1.14 : 1.0;
+    CGFloat long = lifted ? 1.30 : 1.0;
+    CGAffineTransform tf = _vertical ? CGAffineTransformMakeScale(long, thin)
+                                     : CGAffineTransformMakeScale(thin, long);
+    if (!lifted) tf = CGAffineTransformIdentity;
     [UIView animateWithDuration:lifted ? 0.14 : 0.26
                           delay:0
          usingSpringWithDamping:lifted ? 1.0 : 0.55
           initialSpringVelocity:0
                         options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                      animations:^{
-        self->_line.transform = lifted ? CGAffineTransformMakeScale(1.14, 1.30) : CGAffineTransformIdentity;
+        self->_line.transform = tf;
         self->_line.layer.shadowOpacity = lifted ? 0.46 : 0.32;
     } completion:nil];
 }
@@ -519,10 +579,13 @@ static CGPathRef SLCreateRoundedRectPath(CGRect rect, CGFloat radius) {
     [super layoutSubviews];
     CGSize s = self.bounds.size;
     if (s.width < 1.0 || s.height < 1.0) return;
+    _vertical = (s.height > s.width);
+    CGSize lineSize = _vertical ? CGSizeMake(SLHandleLineHeight, SLHandleLineWidth)
+                                : CGSizeMake(SLHandleLineWidth, SLHandleLineHeight);
     UIView *line = _line ?: [self viewWithTag:1];
-    line.frame = CGRectMake(round((s.width - SLHandleLineWidth) / 2.0),
-                            round((s.height - SLHandleLineHeight) / 2.0),
-                            SLHandleLineWidth, SLHandleLineHeight);
+    line.frame = CGRectMake(round((s.width - lineSize.width) / 2.0),
+                            round((s.height - lineSize.height) / 2.0),
+                            lineSize.width, lineSize.height);
 }
 @end
 
@@ -1274,12 +1337,16 @@ static NSString *SLDismissFullscreenForSmallWindow(NSString *bundleId) {
     NSUInteger _keyboardSeq;
     BOOL _keyboardSeen;            // v0.1.100：最近一次场景发布里的键盘层存在状态（只处理变化）
     BOOL _keyboardDesired;         // v0.1.100：最近一次键盘过渡的目标（YES=铺满全屏 / NO=缩回浮卡）
-    // v0.1.123：真横屏｜底角手势浮卡贴左 + 键盘局部放大
+    // v0.1.123：真横屏｜底角手势浮卡贴左（v0.1.124：避开灵动岛/刘海安全区）
     BOOL _openFromGesture;
-    BOOL _kbLocalLandscape;        // 真横屏键盘局部放大生效中（键盘层从卡片抽到右侧大面板）
-    UIView *_kbPanel;              // 放大键盘面板（挂在逻辑画布根视图上）
-    CGRect _kbNotifFrame;          // 最近一次键盘帧（画布坐标，来自 WillChangeFrame）
-    NSUInteger _kbHitLogCount;
+    // v0.1.124：真横屏
+    BOOL _handleOnLeft;            // 把手竖条在卡片左侧（默认右侧）
+    CGRect _preDockFloatFrame;     // 挂靠前浮卡原位置（挂靠点按恢复时回这里，不再强制居中）
+    BOOL _hasPreDockFloatFrame;
+    BOOL _kbLandscapeZoom;         // 真横屏键盘放大态（浮窗整体放大只显示输入框+键盘）
+    CGRect _kbPrevVisualFrame;     // 放大前浮卡可视矩形
+    CGSize _kbPrevBoundsSize;      // 放大前卡片逻辑 bounds（浮卡尺寸）
+    BOOL _kbHasPrevFrame;
     // v0.1.102：竖屏下托管 App 进入横屏（视频全屏播放）⇒ 只让浮窗变横屏宽条
     BOOL _videoLandscape;
     UIInterfaceOrientation _videoLandscapeOrientation;
@@ -1989,11 +2056,8 @@ static NSTimer *sSLDedupeTimer = nil;
 /// 方向切换后重新套用逻辑画布并重排卡片（挂靠 → 重新落位；浮卡 → 夹回逻辑屏并重新适配缩放）。
 - (void)sl_displayOrientationDidChange {
     [self sl_applyDisplayOrientation];
-    // v0.1.123：真横屏局部放大键盘面板跟随方向变化（回竖屏则收回卡片内）
-    if (_kbLocalLandscape) {
-        if (SLDisplayRotationMode() != 0) [self sl_keyboardLocalLayout];
-        else [self sl_keyboardLocalHide];
-    }
+    // v0.1.124：真横屏键盘放大态遇方向切换 ⇒ 先缩回浮卡，避免画布坐标错位
+    if (_kbLandscapeZoom) [self sl_animateKeyboardLandscapeZoom:NO];
     CGSize s = [self slScreenSize];
     if (SLWindowStateIsDocked(_state)) {
         [self applyCardVisualFrame:[self dockFrame:_state]];
@@ -2185,12 +2249,35 @@ static NSTimer *sSLDedupeTimer = nil;
     return top < need;
 }
 
+/// v0.1.124：真横屏把手放在卡片左右侧边（竖条）。默认右侧，右侧贴边没空间才翻到左侧（带 16pt 滞回）。
+- (BOOL)handleGoesLeftForCardFrame:(CGRect)cf {
+    CGFloat left = CGRectGetMinX(cf);
+    CGFloat right = [self slScreenSize].width - CGRectGetMaxX(cf);
+    CGFloat need = SLHandleHeight + SLHandleGap;
+    CGFloat margin = _handleOnLeft ? (SLHandleFlipBottomMargin + 16.0) : SLHandleFlipBottomMargin;
+    if (right >= margin) return NO;
+    return left < need;
+}
+
 - (CGRect)handleHostFrameForCardFrame:(CGRect)cf {
+    CGSize scr = [self slScreenSize];
+    // v0.1.124：真横屏（非视频横屏）⇒ 卡片左/右侧边的竖条容器（宽高对调：24x76）
+    if (SLDisplayRotationMode() != 0 && !_videoLandscape) {
+        BOOL left = [self handleGoesLeftForCardFrame:cf];
+        CGFloat x = left ? (CGRectGetMinX(cf) - SLHandleGap - SLHandleHeight)
+                         : (CGRectGetMaxX(cf) + SLHandleGap);
+        CGFloat maxX = scr.width - SLHandleHeight;
+        if (maxX > 0.0) x = MAX(0.0, MIN(maxX, x));
+        CGFloat y = CGRectGetMidY(cf) - SLHandleWidth / 2.0;
+        CGFloat maxY = scr.height - SLHandleWidth;
+        if (maxY > 0.0) y = MAX(0.0, MIN(maxY, y));
+        return CGRectMake(round(x), round(y), SLHandleHeight, SLHandleWidth);
+    }
     BOOL below = [self handleGoesBelowForCardFrame:cf];
     CGFloat y = below ? (CGRectGetMaxY(cf) + SLHandleGap)
                       : (CGRectGetMinY(cf) - SLHandleGap - SLHandleHeight);
     // v0.1.32：翻到底部后若卡片太大顶出屏幕，夹回屏内保证把手始终可抓
-    CGFloat maxY = [self slScreenSize].height - SLHandleHeight;
+    CGFloat maxY = scr.height - SLHandleHeight;
     if (maxY > 0.0) y = MAX(0.0, MIN(maxY, y));
     return CGRectMake(round(CGRectGetMidX(cf) - SLHandleWidth / 2.0), round(y),
                       SLHandleWidth, SLHandleHeight);
@@ -2427,6 +2514,7 @@ static NSTimer *sSLDedupeTimer = nil;
         _gripShownR = NO;
         _gripShownL = NO;
         _handleAtBottom = NO;
+        _handleOnLeft = NO;
         _dockHint.hidden = YES;
         _dockShield.hidden = YES;
         _dockShield.userInteractionEnabled = NO;
@@ -2452,6 +2540,7 @@ static NSTimer *sSLDedupeTimer = nil;
         _gripShownR = NO;
         _gripShownL = NO;
         _handleAtBottom = NO;
+        _handleOnLeft = NO;
         _dockHint.hidden = YES;
         _dockShield.hidden = YES;
         _dockShield.userInteractionEnabled = NO;
@@ -2467,30 +2556,44 @@ static NSTimer *sSLDedupeTimer = nil;
         _cornerGripR.frame = CGRectZero;
         _cornerGripL.frame = CGRectZero;
         _handleAtBottom = NO;
+        _handleOnLeft = NO;
     } else if (SLWindowStateIsDocked(_state)) {
-        // v0.1.40：悬挂（挂靠）态不操作卡片内 App，把手也不显示——卡片本身就是「点一下回居中浮卡」的按钮
+        // v0.1.40：悬挂（挂靠）态不操作卡片内 App，把手也不显示——卡片本身就是「点一下回浮卡」的按钮
         _stowBar.frame = CGRectZero;
         _chrome.frame = CGRectZero;
         _chrome.hidden = YES;
         _handleAtBottom = NO;
+        _handleOnLeft = NO;
     } else {
         _stowBar.frame = CGRectZero;
         _chrome.hidden = NO;
         CGRect cf = [self visualCardFrame];
-        BOOL below = [self handleGoesBelowForCardFrame:cf];
         _chrome.frame = [self handleHostFrameForCardFrame:cf];
-        if (below != _handleAtBottom) {
-            _handleAtBottom = below;
-            // v0.1.73：窗口关闭/隐藏后的复位 sync（close finish 里 _card.transform 还原后 center 仍在角落）
-            // 不再当成一次真正的翻面打「把手位置 上=-174」噪声日志
-            if (_open && !_closing && !self.hidden) {
-                CGFloat top = CGRectGetMinY(cf);
-                CGFloat bottom = [self slScreenSize].height - CGRectGetMaxY(cf);
-                SLLog(@"[window] 把手位置 ⇒ %@ 槽=%ld 上=%.0f 下=%.0f",
-                      below ? @"卡片下方（默认）" : @"卡片上方（靠底自动翻转）",
-                      (long)_slot, top, bottom);
-                // v0.1.37：翻面时从卡片边缘"探出来"（位移+压扁回弹+淡入）
-                [_chrome playRevealFromSide:below];
+        if (SLDisplayRotationMode() != 0 && !_videoLandscape) {
+            // v0.1.124：真横屏 ⇒ 把手竖条贴卡片左/右侧边
+            BOOL leftSide = [self handleGoesLeftForCardFrame:cf];
+            if (leftSide != _handleOnLeft) {
+                _handleOnLeft = leftSide;
+                if (_open && !_closing && !self.hidden) {
+                    SLLog(@"[window] 把手位置 ⇒ 卡片%@侧（真横屏竖条） 槽=%ld", leftSide ? @"左" : @"右", (long)_slot);
+                    [_chrome playRevealFromSide:!leftSide vertical:YES];
+                }
+            }
+        } else {
+            BOOL below = [self handleGoesBelowForCardFrame:cf];
+            if (below != _handleAtBottom) {
+                _handleAtBottom = below;
+                // v0.1.73：窗口关闭/隐藏后的复位 sync（close finish 里 _card.transform 还原后 center 仍在角落）
+                // 不再当成一次真正的翻面打「把手位置 上=-174」噪声日志
+                if (_open && !_closing && !self.hidden) {
+                    CGFloat top = CGRectGetMinY(cf);
+                    CGFloat bottom = [self slScreenSize].height - CGRectGetMaxY(cf);
+                    SLLog(@"[window] 把手位置 ⇒ %@ 槽=%ld 上=%.0f 下=%.0f",
+                          below ? @"卡片下方（默认）" : @"卡片上方（靠底自动翻转）",
+                          (long)_slot, top, bottom);
+                    // v0.1.37：翻面时从卡片边缘"探出来"（位移+压扁回弹+淡入）
+                    [_chrome playRevealFromSide:below];
+                }
             }
         }
     }
@@ -2685,9 +2788,6 @@ static NSTimer *sSLDedupeTimer = nil;
     CGPoint local = [self convertPoint:point toView:self.rootViewController.view];
     CGRect card = _card.frame;
     BOOL geomInCard = CGRectContainsPoint(card, local);
-    // v0.1.123：真横屏局部放大键盘面板内的触摸直接放给键盘层
-    BOOL inKbPanel = _kbLocalLandscape && _kbPanel && _kbPanel.superview &&
-                     CGRectContainsPoint(_kbPanel.frame, local);
     BOOL stowed = (_state == SLWindowStateStowed);
     BOOL dockedNow = SLWindowStateIsDocked(_state);
     // v0.1.44：悬挂态 = 卡片本体 + 10pt 手指容差（卡外更远仍穿透）
@@ -2707,7 +2807,8 @@ static NSTimer *sSLDedupeTimer = nil;
                      ([self cornerGripLeftVisibleForCardFrame:card] &&
                       CGRectContainsPoint([self cornerHitFrameForCardFrame:card right:NO], local)));
     // v0.1.40：悬挂态没有把手（不显示），整张缩略卡都是「点按回浮卡」的认领区
-    BOOL inTop = !landscapeOnly && !dockedNow &&
+    // v0.1.124：键盘输入放大期间把手隐藏，命中区不再认领（否则放大卡片右侧/上方会出现死角挡住输入）
+    BOOL inTop = !landscapeOnly && !dockedNow && !_keyboardFullscreen &&
                  CGRectContainsPoint([self topHandleHitFrameForCardFrame:card], local);
     BOOL inExit = _videoLandscape && !_keyboardFullscreen &&
                   CGRectContainsPoint([self exitLandscapeHitFrame], local);
@@ -2722,13 +2823,12 @@ static NSTimer *sSLDedupeTimer = nil;
     }
     // v0.1.36（P0-3）：触摸落在本窗认领区（卡片/把手/角落/细条）⇒ 下一轮 runloop 把本窗置活跃并抬层级，
     // 不在此处直接改 windowLevel，避免事件派发中被系统重排。
-    BOOL claimed = stowed ? inStow : (inCard || inTop || inCorner || inExit || inKbPanel);
+    BOOL claimed = stowed ? inStow : (inCard || inTop || inCorner || inExit);
     if (claimed && sSLActiveSlot != _slot) {
         __weak SLWindow *weakSelf = self;
         dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf activateWindowSlot]; });
     }
     if (stowed) return inStow ? self.rootViewController.view : nil;
-    if (inKbPanel && !inCard && !inTop && !inCorner && !inExit) return superHit ?: _kbPanel;
     if (!inCard && !inTop && !inCorner && !inExit) return nil;
     if (inExit) return superHit ?: _exitLandscapeButton;
     if (inCorner) return self.rootViewController.view;
@@ -2804,11 +2904,48 @@ static NSTimer *sSLDedupeTimer = nil;
     return CGRectMake(round(x), round(y), w, h);
 }
 
-/// v0.1.123：真横屏下底角手势触发的浮卡贴左摆放（不居中）
+/// v0.1.124：真横屏逻辑屏左侧需避开的刘海/灵动岛宽度（thickness）。
+/// mode 3（画布 +90°）= 逻辑左边对应窗口顶部（物理顶部/灵动岛）⇒ 左侧有安全区；
+/// mode 4（画布 -90°）= 灵动岛在逻辑右侧 ⇒ 左侧无需避让。若状态栏矩形能明确映射成逻辑屏上的竖条，则以其所在侧为准。
+static CGFloat SLLandscapeLeftSafeInset(void) {
+    NSInteger mode = SLDisplayRotationMode();
+    if (mode == 0) return 0.0;
+    CGFloat thickness = 54.0;
+    BOOL islandLeft = (mode == 3);
+    @try {
+        UIWindowScene *scene = nil;
+        for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+            if (![sc isKindOfClass:[UIWindowScene class]]) continue;
+            UIWindowScene *ws = (UIWindowScene *)sc;
+            if (ws.activationState == UISceneActivationStateForegroundActive) { scene = ws; break; }
+            if (!scene) scene = ws;
+        }
+        CGRect sb = scene ? scene.statusBarManager.statusBarFrame : CGRectZero;
+        if (!CGRectIsNull(sb) && !CGRectIsEmpty(sb) && sb.size.width > 1.0 && sb.size.height > 1.0) {
+            CGFloat t = MIN(sb.size.width, sb.size.height);
+            if (t >= 20.0 && t <= 80.0) thickness = t;
+            CGSize scr = SLDisplayLogicalSize();
+            CGPoint p1 = SLDisplayLogicalPointFromWindowPoint(CGPointMake(CGRectGetMinX(sb), CGRectGetMinY(sb)));
+            CGPoint p2 = SLDisplayLogicalPointFromWindowPoint(CGPointMake(CGRectGetMaxX(sb), CGRectGetMaxY(sb)));
+            CGFloat minX = MIN(p1.x, p2.x), maxX = MAX(p1.x, p2.x);
+            CGFloat minY = MIN(p1.y, p2.y), maxY = MAX(p1.y, p2.y);
+            CGFloat bw = maxX - minX, bh = maxY - minY;
+            if (bw > 1.0 && bh > scr.height * 0.7 && bh > bw + 40.0) {
+                islandLeft = (minX + maxX) / 2.0 < scr.width / 2.0;
+            }
+        }
+    } @catch (NSException *e) {}
+    return islandLeft ? thickness : 0.0;
+}
+
+/// v0.1.123：真横屏下底角手势触发的浮卡贴左摆放（不居中）；v0.1.124：贴左时避开刘海/灵动岛安全区
 - (CGRect)cornerGestureFloatFrame {
     CGSize s = [self slScreenSize];
     CGSize f = [self scaledFloatSize];
-    CGFloat x = 8.0;
+    CGFloat safeLeft = SLLandscapeLeftSafeInset();
+    CGFloat x = safeLeft + 8.0;
+    CGFloat maxX = MAX(0.0, s.width - f.width - 8.0);
+    if (x > maxX) x = maxX;
     CGFloat y = round((s.height - f.height) / 2.0 + [self slotSpawnOffset].y);
     CGFloat maxY = MAX(0.0, s.height - f.height);
     y = MAX(0.0, MIN(maxY, y));
@@ -2818,6 +2955,16 @@ static NSTimer *sSLDedupeTimer = nil;
 - (CGRect)initialFloatFrameForGesture {
     if (_openFromGesture && SLDisplayRotationMode() != 0) return [self cornerGestureFloatFrame];
     return [self floatFrame];
+}
+
+/// v0.1.124：从悬挂/挂靠点按恢复浮卡时回到「挂靠之前浮窗所在的原位置」（不再一律回居中）；
+/// 没有记录（如挂靠开局）才退回默认浮卡位置。
+- (CGRect)dockRestoreFloatFrame {
+    if (_hasPreDockFloatFrame && _preDockFloatFrame.size.width > 10.0 && _preDockFloatFrame.size.height > 10.0) {
+        CGPoint c = CGPointMake(CGRectGetMidX(_preDockFloatFrame), CGRectGetMidY(_preDockFloatFrame));
+        return [self floatFrameAtCenter:c];
+    }
+    return [self initialFloatFrameForGesture];
 }
 
 - (CGRect)floatFrame {
@@ -2964,9 +3111,11 @@ static NSTimer *sSLDedupeTimer = nil;
             [self unstow];
             SLLog(@"[window] 同目标再触发 ⇒ 从细条恢复 %@ 槽=%ld", bundleId, (long)_slot);
         } else if (_state != SLWindowStateFloat) {
-            [self animateCardToFrame:[self initialFloatFrameForGesture] state:SLWindowStateFloat];
+            BOOL gestureLeft = (_openFromGesture && SLDisplayRotationMode() != 0);
+            CGRect rf = gestureLeft ? [self initialFloatFrameForGesture] : [self dockRestoreFloatFrame];
+            [self animateCardToFrame:rf state:SLWindowStateFloat];
             SLLog(@"[window] 同目标再触发 ⇒ 浮卡%@ %@ 槽=%ld",
-                  (_openFromGesture && SLDisplayRotationMode() != 0) ? @"贴左" : @"居中",
+                  gestureLeft ? @"贴左" : (_hasPreDockFloatFrame ? @"回挂靠前原位置" : @"居中"),
                   bundleId, (long)_slot);
         } else {
             SLLog(@"[window] 同目标再触发（已在浮卡）%@ 槽=%ld", bundleId, (long)_slot);
@@ -2988,9 +3137,15 @@ static NSTimer *sSLDedupeTimer = nil;
     _keyboardSeen = NO;
     _keyboardDesired = NO;
     _keyboardSeq++;
-    _kbLocalLandscape = NO;
-    _kbNotifFrame = CGRectZero;
-    if (_kbPanel) { [_kbPanel removeFromSuperview]; _kbPanel = nil; }
+    // v0.1.124：清掉上一个会话残留的横屏键盘放大/挂靠前浮卡位置记录
+    _kbLandscapeZoom = NO;
+    _kbHasPrevFrame = NO;
+    _kbPrevVisualFrame = CGRectZero;
+    _kbPrevBoundsSize = CGSizeZero;
+    _hasPreDockFloatFrame = NO;
+    _preDockFloatFrame = CGRectZero;
+    _handleOnLeft = NO;
+    [_card setFocusRect:CGRectZero];
     [_card.layer removeAnimationForKey:@"slKeyboardPosition"];
     [_card.layer removeAnimationForKey:@"slKeyboardTransform"];
     [_card.layer removeAnimationForKey:@"slKeyboardCorner"];
@@ -3003,6 +3158,7 @@ static NSTimer *sSLDedupeTimer = nil;
     _videoLandscapeSeq++;
     _exitLandscapeButton.hidden = YES;
     [UIView performWithoutAnimation:^{
+        [_card sl_setCanvasSize:SLSceneCanvasSize()];
         _card.bounds = (CGRect){ CGPointZero, SLCardFloatSize() };
         _card.sceneContainer.bounds = (CGRect){ CGPointZero, SLSceneCanvasSize() };
         [_card setNeedsLayout];
@@ -3086,7 +3242,8 @@ static NSTimer *sSLDedupeTimer = nil;
 
     CGRect f = (startState == SLWindowStateFloat) ? [self initialFloatFrameForGesture] : [self dockFrame:startState];
     if (startState == SLWindowStateFloat && _openFromGesture && SLDisplayRotationMode() != 0) {
-        SLLog(@"[window] 真横屏 底角手势浮卡贴左 卡=%@ 槽=%ld", NSStringFromCGRect(f), (long)_slot);
+        SLLog(@"[window] 真横屏 底角手势浮卡贴左(避开安全区 %.0f) 卡=%@ 槽=%ld",
+              SLLandscapeLeftSafeInset(), NSStringFromCGRect(f), (long)_slot);
     }
     // v0.1.19：对齐 flyme/PullOver-X，开窗必须 makeKeyAndVisible，否则浮窗可能不在命中测试顶层。
     UIWindow *prev = self.isKeyWindow ? nil : (self.windowScene.keyWindow ?: [UIApplication sharedApplication].keyWindow);
@@ -3097,6 +3254,7 @@ static NSTimer *sSLDedupeTimer = nil;
     self.alpha = 0.0;
     CGFloat openScale = _card.bounds.size.width > 0 ? f.size.width / _card.bounds.size.width : 1.0;
     _handleAtBottom = NO;   // v0.1.37：重置把手侧，首次 sync 会按卡片位置智能选侧并打日志/播"探出"动画
+    _handleOnLeft = NO;
     BOOL dockMorph = (hintOpen && hintDockTopRight && startState == SLWindowStateDockedTopRight &&
                       !CGRectIsEmpty(dockStartRect) && !CGRectIsNull(dockStartRect) &&
                       dockStartRect.size.width >= 60.0 && dockStartRect.size.height >= 60.0);
@@ -3134,7 +3292,8 @@ static NSTimer *sSLDedupeTimer = nil;
         _card.center = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f));
         _card.transform = CGAffineTransformMakeScale(openScale * 0.88, openScale * 0.88);
         [self syncChromeFrame];
-        [_chrome playRevealFromSide:_handleAtBottom];
+        BOOL vertHandle = (SLDisplayRotationMode() != 0 && !_videoLandscape);
+        [_chrome playRevealFromSide:vertHandle ? !_handleOnLeft : _handleAtBottom vertical:vertHandle];
         [UIView animateWithDuration:0.28 delay:0
              usingSpringWithDamping:0.82 initialSpringVelocity:0
                             options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
@@ -3218,8 +3377,9 @@ static NSTimer *sSLDedupeTimer = nil;
     _keyboardSeen = NO;
     _keyboardDesired = NO;
     _keyboardSeq++;
-    _kbLocalLandscape = NO;
-    if (_kbPanel) { [_kbPanel removeFromSuperview]; _kbPanel = nil; }
+    _kbLandscapeZoom = NO;
+    _kbHasPrevFrame = NO;
+    [_card setFocusRect:CGRectZero];
     if (_mountedKeyboardStack) {
         _mountedKeyboardStack.transform = CGAffineTransformIdentity;
         _mountedKeyboardStack.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -3243,6 +3403,8 @@ static NSTimer *sSLDedupeTimer = nil;
         [_card.layer removeAnimationForKey:@"slVideoLandscapeShadow"];
         [_card.sceneContainer.layer removeAnimationForKey:@"slVideoLandscapeClipCorner"];
         [UIView performWithoutAnimation:^{
+            [_card sl_setCanvasSize:SLSceneCanvasSize()];
+            [_card setFocusRect:CGRectZero];
             _card.bounds = (CGRect){ CGPointZero, SLCardFloatSize() };
             _card.sceneContainer.bounds = (CGRect){ CGPointZero, SLSceneCanvasSize() };
             [_card setNeedsLayout];
@@ -3874,6 +4036,14 @@ static NSTimer *sSLDedupeTimer = nil;
         return;
     }
     BOOL changed = (_state != state);
+    // v0.1.124：浮卡 ⇒ 挂靠前记住当前浮卡位置，之后从悬挂点按恢复时回到这个原位置
+    if (_state == SLWindowStateFloat && SLWindowStateIsDocked(state) && state != _state) {
+        CGRect vis = [self visualCardFrame];
+        if (vis.size.width > 10.0 && vis.size.height > 10.0) {
+            _preDockFloatFrame = vis;
+            _hasPreDockFloatFrame = YES;
+        }
+    }
     _state = state;
     // v0.1.55：落到挂靠（含拖入右上角悬挂提示松手）即消费掉悬挂提示，之后不再显示
     if (SLWindowStateIsDocked(state)) {
@@ -3915,6 +4085,13 @@ static NSTimer *sSLDedupeTimer = nil;
 /// 胶囊快速下扫 ⇒ 收纳成右侧细条，保留托管会话与前一次形态（不交还全屏、不关窗）。
 - (void)stow {
     if (!_open || _closing || _state == SLWindowStateStowed) return;
+    if (_state == SLWindowStateFloat) {
+        CGRect vis = [self visualCardFrame];
+        if (vis.size.width > 10.0 && vis.size.height > 10.0) {
+            _preDockFloatFrame = vis;
+            _hasPreDockFloatFrame = YES;
+        }
+    }
     _stowedPrevState = _state;
     _autoDockPending = NO;
     _autoDockSeq++;
@@ -3940,10 +4117,12 @@ static NSTimer *sSLDedupeTimer = nil;
     _cornerGripR.hidden = YES;
     _cornerGripL.hidden = YES;
     _stowBar.hidden = YES;
-    CGRect f = (prev == SLWindowStateFloat) ? [self floatFrame] : [self dockFrame:prev];
+    CGRect f = (prev == SLWindowStateFloat) ? [self dockRestoreFloatFrame] : [self dockFrame:prev];
     [self applyCardVisualFrame:f];
-    [_chrome playRevealFromSide:_handleAtBottom];   // v0.1.37：从细条恢复时把手探出
+    BOOL vertHandle = (SLDisplayRotationMode() != 0 && !_videoLandscape);
+    [_chrome playRevealFromSide:vertHandle ? !_handleOnLeft : _handleAtBottom vertical:vertHandle];   // v0.1.37：从细条恢复时把手探出
     [self animateCardToFrame:f state:prev];
+    [self syncChromeFrame];
     SLLog(@"[window] 从细条恢复 ⇒ %@ 槽=%ld", SLWindowStateName(prev), (long)_slot);
 }
 
@@ -4146,8 +4325,10 @@ static NSTimer *sSLDedupeTimer = nil;
     _autoDockPending = NO;
     _autoDockSeq++;
     _dockRestoreBlocking = YES;   // v0.1.52：整卡交互盾 + 宿主禁用保持到恢复动画 completion
-    [self animateCardToFrame:[self floatFrame] state:SLWindowStateFloat];
-    SLLog(@"[window] 交互盾按下 ⇒ 恢复居中浮卡 槽=%ld", (long)_slot);
+    CGRect rf = [self dockRestoreFloatFrame];
+    [self animateCardToFrame:rf state:SLWindowStateFloat];
+    SLLog(@"[window] 交互盾按下 ⇒ 恢复浮卡（%@） 卡=%@ 槽=%ld",
+          _hasPreDockFloatFrame ? @"回挂靠前原位置" : @"默认位置", NSStringFromCGRect(rf), (long)_slot);
 }
 
 /// v0.1.45：悬挂卡交互盾的原生点按（盾盖在卡片+10pt容差上）⇒ 立即回居中浮卡。
@@ -4161,8 +4342,10 @@ static NSTimer *sSLDedupeTimer = nil;
     _autoDockPending = NO;
     _autoDockSeq++;
     _dockRestoreBlocking = YES;
-    [self animateCardToFrame:[self floatFrame] state:SLWindowStateFloat];
-    SLLog(@"[window] 点按悬挂卡片 ⇒ 恢复居中浮卡 槽=%ld", (long)_slot);
+    CGRect rf = [self dockRestoreFloatFrame];
+    [self animateCardToFrame:rf state:SLWindowStateFloat];
+    SLLog(@"[window] 点按悬挂卡片 ⇒ 恢复浮卡（%@） 卡=%@ 槽=%ld",
+          _hasPreDockFloatFrame ? @"回挂靠前原位置" : @"默认位置", NSStringFromCGRect(rf), (long)_slot);
 }
 
 /// v0.1.26：单击延迟 0.30s 执行，双击时取消待执行的单击并关闭。
@@ -4187,8 +4370,10 @@ static NSTimer *sSLDedupeTimer = nil;
         _singleTapSeq++;
         _autoDockPending = NO;
         _autoDockSeq++;
-        [self animateCardToFrame:[self floatFrame] state:SLWindowStateFloat];
-        SLLog(@"[window] 点按悬挂卡片 ⇒ 恢复居中浮卡 槽=%ld", (long)_slot);
+        CGRect rf = [self dockRestoreFloatFrame];
+        [self animateCardToFrame:rf state:SLWindowStateFloat];
+        SLLog(@"[window] 点按悬挂卡片 ⇒ 恢复浮卡（%@） 卡=%@ 槽=%ld",
+              _hasPreDockFloatFrame ? @"回挂靠前原位置" : @"默认位置", NSStringFromCGRect(rf), (long)_slot);
         return;
     }
     if (_state == SLWindowStateStowed) {
@@ -4228,8 +4413,10 @@ static NSTimer *sSLDedupeTimer = nil;
         [self animateCardToFrame:[self dockFrame:SLWindowStateDockedRight] state:SLWindowStateDockedRight];
         SLLog(@"[window] 点按胶囊 浮卡 → 右下挂靠 槽=%ld", (long)_slot);
     } else {
-        [self animateCardToFrame:[self floatFrame] state:SLWindowStateFloat];
-        SLLog(@"[window] 点按胶囊 挂靠 → 居中浮卡 槽=%ld", (long)_slot);
+        CGRect rf = [self dockRestoreFloatFrame];
+        [self animateCardToFrame:rf state:SLWindowStateFloat];
+        SLLog(@"[window] 点按胶囊 挂靠 → 浮卡（%@） 槽=%ld",
+              _hasPreDockFloatFrame ? @"回挂靠前原位置" : @"默认位置", (long)_slot);
     }
 }
 
@@ -4337,6 +4524,12 @@ static NSTimer *sSLDedupeTimer = nil;
         _dockHintHot = NO;
         if (inZone) {
             [self animateCardToFrame:[self dockFrame:SLWindowStateDockedTopRight] state:SLWindowStateDockedTopRight];
+            // v0.1.124：拖动进角落挂靠 ⇒ 「挂靠前原位置」记拖动开始前的浮卡位置（不是松手瞬间贴着角落的位置）
+            if (_hasPreDockFloatFrame && _dragVisualSize.width > 1.0 && _dragVisualSize.height > 1.0) {
+                _preDockFloatFrame = CGRectMake(round(_dragStartCenter.x - _dragVisualSize.width / 2.0),
+                                                round(_dragStartCenter.y - _dragVisualSize.height / 2.0),
+                                                _dragVisualSize.width, _dragVisualSize.height);
+            }
             SLLog(@"[window] 拖入悬挂提示 ⇒ 悬挂右上角 槽=%ld", (long)_slot);
             return;
         }
@@ -4394,6 +4587,12 @@ static NSTimer *sSLDedupeTimer = nil;
         else if (nearRight) { st = SLWindowStateDockedRight; corner = @"右下角"; }
         else { st = SLWindowStateDockedLeft; corner = @"左下角"; }
         [self animateCardToFrame:[self dockFrame:st] state:st];
+        // v0.1.124：拖动吸附挂靠 ⇒ 「挂靠前原位置」记拖动开始前的浮卡位置（不是松手瞬间贴着角落的位置）
+        if (_hasPreDockFloatFrame && _dragVisualSize.width > 1.0 && _dragVisualSize.height > 1.0) {
+            _preDockFloatFrame = CGRectMake(round(_dragStartCenter.x - _dragVisualSize.width / 2.0),
+                                            round(_dragStartCenter.y - _dragVisualSize.height / 2.0),
+                                            _dragVisualSize.width, _dragVisualSize.height);
+        }
         SLLog(@"[window] 吸附 %@ 缝=(左%.0f 右%.0f 顶%.0f 底%.0f) 槽=%ld",
               corner, gapLeft, gapRight, gapTop, gapBottom, (long)_slot);
     } else {
@@ -4440,16 +4639,12 @@ static NSTimer *sSLDedupeTimer = nil;
     CGRect frame = [fv CGRectValue];
     BOOL visible = [self sl_keyboardEndFrameVisible:frame];
     if (visible) {
-        _kbNotifFrame = frame;   // v0.1.123：记录下来给真横屏局部放大键盘用（画布坐标同屏坐标）
-        // v0.1.123：真横屏局部放大模式 ⇒ 只按新键盘帧重排放大面板，不进入全屏输入
-        if (_kbLocalLandscape) {
-            [self sl_keyboardLocalLayout];
-            return;
-        }
-        // 收起动画刚起手又弹回键盘（键盘层还在）⇒ 无缝回到全屏输入
+        // v0.1.124：真横屏已处于放大态 ⇒ 只需保持（不再按键盘帧反复重排面板）
+        if (_kbLandscapeZoom) return;
+        // 收起动画刚起手又弹回键盘（键盘层还在）⇒ 无缝回到全屏/放大输入
         if ((!_keyboardFullscreen || !_keyboardDesired) && _keyboardSeen &&
             _state == SLWindowStateFloat && !_dockRestoreBlocking) {
-            SLLog(@"[window] 键盘重新出现 ⇒ 提前铺满全屏 槽=%ld", (long)_slot);
+            SLLog(@"[window] 键盘重新出现 ⇒ 提前进入输入放大 槽=%ld", (long)_slot);
             [self sl_animateKeyboardFullscreen:YES];
         }
         return;
@@ -4462,128 +4657,127 @@ static NSTimer *sSLDedupeTimer = nil;
 
 - (void)sl_keyboardWillHide:(NSNotification *)note {
     if (!_open || _closing) return;
-    if (_kbLocalLandscape) {
-        // v0.1.123：真横屏局部放大键盘 ⇒ 正常等键盘层从场景撤除（sceneHost 里收面板）；
-        // 0.35s 内没等到（个别 App 不撤层）则兜底直接收回
-        __weak SLWindow *weakKb = self;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            SLWindow *ss = weakKb;
-            if (ss && ss->_kbLocalLandscape && !ss->_keyboardSeen) [ss sl_keyboardLocalHide];
-        });
-        return;
-    }
     if (_keyboardFullscreen && _keyboardDesired) {
         SLLog(@"[window] 键盘开始收起（WillHide）⇒ 与键盘同时缩回浮窗 槽=%ld", (long)_slot);
         [self sl_animateKeyboardFullscreen:NO];
     }
 }
 
-#pragma mark - v0.1.123 真横屏局部放大键盘（不铺满全屏、不动卡片）
+#pragma mark - v0.1.124 真横屏键盘：浮窗整体放大到能同时看到键盘与输入框
 
-/// 键盘在托管画布（390x844 竖屏画布）里的矩形：优先用系统键盘帧，取不到按底部 40% 估。
-- (CGRect)sl_keyboardCanvasRect {
+/// 放大时只显示卡片画布底部这一块（输入框 + 键盘都在里面），画布坐标。
+- (CGRect)keyboardLandscapeFocusRect {
     CGSize canvas = SLSceneCanvasSize();
     if (canvas.width < 10.0 || canvas.height < 10.0) canvas = CGSizeMake(390.0, 844.0);
-    CGRect kb = _kbNotifFrame;
-    if (kb.size.width < 40.0 || kb.size.height < 40.0) {
-        kb = CGRectMake(0.0, round(canvas.height * 0.60), canvas.width, round(canvas.height * 0.40));
-    }
-    kb.origin.x = MAX(0.0, MIN(canvas.width - 20.0, kb.origin.x));
-    kb.origin.y = MAX(0.0, MIN(canvas.height - 20.0, kb.origin.y));
-    if (kb.origin.x + kb.size.width > canvas.width) kb.size.width = canvas.width - kb.origin.x;
-    if (kb.origin.y + kb.size.height > canvas.height) kb.size.height = canvas.height - kb.origin.y;
-    return kb;
+    CGFloat fh = MIN(canvas.height, SLKbLandscapeFocusHeight);
+    return CGRectMake(0.0, round(canvas.height - fh), canvas.width, fh);
 }
 
-/// 把键盘层从卡片里抽出来，等比放大后挂在逻辑屏右下角（面板只裁剪键盘区域）。
-- (void)sl_keyboardLocalLayout {
-    if (!_kbLocalLandscape || !_kbPanel || !_mountedKeyboardStack) return;
-    UIView *root = self.rootViewController.view;
-    if (!root) return;
+/// 放大后的浮窗在逻辑屏上的可视矩形：按焦点区比例尽量占满逻辑屏高，左右居中。
+- (CGRect)keyboardLandscapeZoomFrame {
     CGSize s = [self slScreenSize];
-    if (s.width < 10.0 || s.height < 10.0) return;
     CGSize canvas = SLSceneCanvasSize();
     if (canvas.width < 10.0 || canvas.height < 10.0) canvas = CGSizeMake(390.0, 844.0);
-    CGRect kb = [self sl_keyboardCanvasRect];
-    // 等比放大：尽量到逻辑屏宽 58%，同时高度不超过屏高减 10
-    CGFloat kMaxW = (s.width * 0.58) / MAX(1.0, kb.size.width);
-    CGFloat kMaxH = (s.height - 10.0) / MAX(1.0, kb.size.height);
-    CGFloat k = MIN(kMaxW, kMaxH);
-    if (k < 0.55) k = 0.55;
-    CGFloat pw = round(kb.size.width * k);
-    CGFloat ph = round(kb.size.height * k);
-    CGFloat px = round(s.width - pw - 8.0);
-    CGFloat py = round(s.height - ph - 6.0);
-    if (px < 4.0) px = 4.0;
-    if (py < 4.0) py = 4.0;
-    if (!_kbPanel.superview) [root addSubview:_kbPanel];
-    _kbPanel.frame = CGRectMake(px, py, pw, ph);
-    _kbPanel.clipsToBounds = YES;
-
-    UIView *kbStack = _mountedKeyboardStack;
-    if (kbStack.superview != _kbPanel) {
-        [kbStack removeFromSuperview];
-        kbStack.autoresizingMask = UIViewAutoresizingNone;
-        [_kbPanel addSubview:kbStack];
+    CGFloat fh = MIN(canvas.height, SLKbLandscapeFocusHeight);
+    CGFloat vh = s.height - SLKbLandscapeMargin * 2.0;
+    CGFloat vw = round(vh * canvas.width / fh);
+    CGFloat maxW = s.width - SLKbLandscapeMargin * 2.0;
+    if (vw > maxW) {
+        vw = maxW;
+        vh = round(vw * fh / canvas.width);
     }
-    kbStack.transform = CGAffineTransformIdentity;
-    kbStack.bounds = (CGRect){ CGPointZero, canvas };
-    kbStack.transform = CGAffineTransformMakeScale(k, k);
-    // 画布点 (kb.x, kb.y) 映射到面板 (0,0)：center 反算
-    kbStack.center = CGPointMake(round((canvas.width / 2.0 - kb.origin.x) * k),
-                                 round((canvas.height / 2.0 - kb.origin.y) * k));
-    kbStack.userInteractionEnabled = YES;
-    if (_kbHitLogCount < 6) {
-        _kbHitLogCount++;
-        SLLog(@"[window] 键盘真横屏 局部放大 键区(canvas)=%@ 面板=%@ 倍率=%.2f 卡=%@ 槽=%ld",
-              NSStringFromCGRect(kb), NSStringFromCGRect(_kbPanel.frame), k,
-              NSStringFromCGRect([self visualCardFrame]), (long)_slot);
-    }
+    return CGRectMake(round((s.width - vw) / 2.0), round((s.height - vh) / 2.0), vw, vh);
 }
 
-- (void)sl_keyboardLocalShow {
+/// 真横屏键盘放大/收缩过渡（UIView 弹簧，同步驱动卡片 bounds / transform / 焦点裁切）。
+- (void)sl_animateKeyboardLandscapeZoom:(BOOL)expand {
     if (!_open || _closing) return;
-    if (_state != SLWindowStateFloat || _dockRestoreBlocking || _videoLandscape) {
-        SLLog(@"[window] 键盘真横屏 局部放大忽略（当前=%@%@） 槽=%ld", SLWindowStateName(_state),
-              _dockRestoreBlocking ? @" 恢复浮卡中" : @"", (long)_slot);
+    if (expand) {
+        if (_state != SLWindowStateFloat || _dockRestoreBlocking) {
+            SLLog(@"[window] 键盘真横屏 放大忽略（当前=%@%@） 槽=%ld", SLWindowStateName(_state),
+                  _dockRestoreBlocking ? @" 恢复浮卡中" : @"", (long)_slot);
+            return;
+        }
+        if (_kbLandscapeZoom) return;
+    } else if (!_kbLandscapeZoom) {
         return;
     }
-    if (_kbLocalLandscape) {
-        [self sl_keyboardLocalLayout];
-        return;
-    }
-    if (!_mountedKeyboardStack) return;
-    UIView *root = self.rootViewController.view;
-    if (!root) return;
+    NSUInteger seq = ++_keyboardSeq;
     _autoDockPending = NO;
     _autoDockSeq++;
-    _keyboardDesired = YES;
-    _kbLocalLandscape = YES;
-    _kbHitLogCount = 0;
-    if (_kbPanel) [_kbPanel removeFromSuperview];
-    _kbPanel = [[UIView alloc] initWithFrame:CGRectZero];
-    _kbPanel.backgroundColor = [UIColor clearColor];
-    _kbPanel.clipsToBounds = YES;
-    _kbPanel.userInteractionEnabled = YES;
-    [root addSubview:_kbPanel];
-    [self sl_keyboardLocalLayout];
-    SLLog(@"[window] 键盘真横屏 弹出 ⇒ 只局部放大键盘（卡片保持原样不铺满） 槽=%ld", (long)_slot);
-}
 
-- (void)sl_keyboardLocalHide {
-    if (!_kbLocalLandscape) return;
-    _kbLocalLandscape = NO;
-    _keyboardDesired = NO;
-    [_kbPanel removeFromSuperview];
-    _kbPanel = nil;
-    if (_mountedKeyboardStack) {
-        _mountedKeyboardStack.transform = CGAffineTransformIdentity;
-        _mountedKeyboardStack.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        _mountedKeyboardStack.frame = _card.sceneContainer.bounds;
-        [_card.sceneContainer addSubview:_mountedKeyboardStack];
+    if (expand) {
+        if (!_keyboardFullscreen) {
+            CGRect prevVis = [self visualCardFrame];
+            if (prevVis.size.width > 10.0 && prevVis.size.height > 10.0) {
+                _kbPrevVisualFrame = prevVis;
+                _kbPrevBoundsSize = _card.bounds.size;
+                _kbHasPrevFrame = YES;
+            }
+        }
+        _keyboardDesired = YES;
+        _keyboardFullscreen = YES;
+        _kbLandscapeZoom = YES;
+        [self syncChromeFrame];
+        CGRect focus = [self keyboardLandscapeFocusRect];
+        CGRect target = [self keyboardLandscapeZoomFrame];
+        CGFloat scale = target.size.width / MAX(1.0, focus.size.width);
+        SLLog(@"[window] 键盘真横屏 弹出 ⇒ 浮窗整体放大（可见输入框+键盘） 焦点=%@ 目标=%@ 倍率=%.2f 槽=%ld",
+              NSStringFromCGRect(focus), NSStringFromCGRect(target), scale, (long)_slot);
+        [UIView animateWithDuration:0.34 delay:0
+             usingSpringWithDamping:0.86 initialSpringVelocity:0
+                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                         animations:^{
+            self->_card.bounds = (CGRect){ CGPointZero, focus.size };
+            [self->_card setFocusRect:focus];
+            [self->_card setNeedsLayout];
+            [self->_card layoutIfNeeded];
+            self->_card.center = CGPointMake(CGRectGetMidX(target), CGRectGetMidY(target));
+            self->_card.transform = CGAffineTransformMakeScale(scale, scale);
+        } completion:^(BOOL finished) {
+            if (seq != self->_keyboardSeq || !self->_open || self->_closing) return;
+            [self syncChromeFrame];
+            SLLog(@"[window] 键盘真横屏 放大完成 可视=%.0fx%.0f 槽=%ld",
+                  target.size.width, target.size.height, (long)self->_slot);
+        }];
+        return;
     }
-    SLLog(@"[window] 键盘真横屏 局部放大结束 ⇒ 键盘归位/收起 槽=%ld", (long)_slot);
+
+    _keyboardDesired = NO;
+    _kbLandscapeZoom = NO;
+    CGSize restoreBounds = (_kbPrevBoundsSize.width > 10.0 && _kbPrevBoundsSize.height > 10.0)
+                           ? _kbPrevBoundsSize : SLCardFloatSize();
+    CGRect target;
+    if (_kbHasPrevFrame && _kbPrevVisualFrame.size.width > 10.0 && _kbPrevVisualFrame.size.height > 10.0) {
+        CGSize s = [self slScreenSize];
+        CGSize f = _kbPrevVisualFrame.size;
+        CGFloat cx = MAX(f.width / 2.0, MIN(s.width - f.width / 2.0, CGRectGetMidX(_kbPrevVisualFrame)));
+        CGFloat cy = MAX(f.height / 2.0, MIN(s.height - f.height / 2.0, CGRectGetMidY(_kbPrevVisualFrame)));
+        target = CGRectMake(round(cx - f.width / 2.0), round(cy - f.height / 2.0), f.width, f.height);
+    } else {
+        target = [self floatFrame];
+    }
+    CGFloat scale = target.size.width / MAX(1.0, restoreBounds.width);
+    SLLog(@"[window] 键盘真横屏 收起 ⇒ 浮窗缩回原浮卡 可视=%.0fx%.0f 槽=%ld",
+          target.size.width, target.size.height, (long)_slot);
+    [UIView animateWithDuration:0.34 delay:0
+         usingSpringWithDamping:0.86 initialSpringVelocity:0
+                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                     animations:^{
+        [self->_card setFocusRect:CGRectZero];
+        self->_card.bounds = (CGRect){ CGPointZero, restoreBounds };
+        [self->_card setNeedsLayout];
+        [self->_card layoutIfNeeded];
+        self->_card.center = CGPointMake(CGRectGetMidX(target), CGRectGetMidY(target));
+        self->_card.transform = CGAffineTransformMakeScale(scale, scale);
+    } completion:^(BOOL finished) {
+        if (seq != self->_keyboardSeq || !self->_open || self->_closing) return;
+        self->_keyboardFullscreen = NO;
+        self->_kbHasPrevFrame = NO;
+        [self syncChromeFrame];
+        SLLog(@"[window] 键盘过渡完成 ⇒ 真横屏浮卡恢复 可视=%.0fx%.0f 槽=%ld",
+              target.size.width, target.size.height, (long)self->_slot);
+    }];
 }
 
 /// v0.1.100：键盘弹出 ⇒ 居中浮卡丝滑铺满全屏；收起 ⇒ 缩回浮窗。
@@ -4591,7 +4785,9 @@ static NSTimer *sSLDedupeTimer = nil;
 /// ② 过渡期间保持操作件隐藏，到位后才恢复，避免把手/圆弧在旧位置提前弹出；
 /// ③ 用同一组弹簧参数显式驱动 center/transform/圆角/阴影路径/画布裁切圆角，四条动画完全同步，
 ///    中途键盘反复收放也能从当前呈现值无缝续接。
+/// v0.1.124：真横屏改为「浮窗整体放大（焦点裁切，只显示输入框+键盘）」，竖屏保持原全屏输入。
 - (void)sl_animateKeyboardFullscreen:(BOOL)expand {
+    BOOL wantLandscapeZoom = (SLDisplayRotationMode() != 0 && !_videoLandscape);
     if (expand) {
         if (_state != SLWindowStateFloat || _dockRestoreBlocking) {
             SLLog(@"[window] 键盘 忽略全屏（当前=%@%@） 槽=%ld",
@@ -4601,6 +4797,11 @@ static NSTimer *sSLDedupeTimer = nil;
         if (_keyboardFullscreen && _keyboardDesired) return;   // 已在全屏/正在展开
     } else {
         if (!_keyboardFullscreen || !_keyboardDesired) return; // 未展开或已在收起
+    }
+    // 真横屏放大态：进入/退出都走专用过渡
+    if (_kbLandscapeZoom || wantLandscapeZoom) {
+        [self sl_animateKeyboardLandscapeZoom:expand];
+        return;
     }
 
     NSUInteger seq = ++_keyboardSeq;
@@ -4870,14 +5071,16 @@ static NSTimer *sSLDedupeTimer = nil;
     // v0.1.102：托管画布横竖切换时同步卡片逻辑 bounds（390x844 ⇄ 844x390），
     // 让 SLCardView.layoutCanvas 保持等比缩放，不拉伸视频画面。
     CGSize stackSize = stack.bounds.size;
-    CGSize containerSize = container.bounds.size;
+    CGSize containerSize = [_card canvasSize];
+    CGSize canvasNow = containerSize;
     if (fabs(stackSize.width - containerSize.width) > 0.5 ||
         fabs(stackSize.height - containerSize.height) > 0.5) {
         BOOL landscape = stackSize.width > stackSize.height;
         CGSize cardBounds = landscape ? SLVideoLandscapeCanvasSize() : SLCardFloatSize();
+        [_card sl_setCanvasSize:stackSize];
+        canvasNow = stackSize;
         [UIView performWithoutAnimation:^{
-            container.bounds = (CGRect){ CGPointZero, stackSize };
-            _card.bounds = (CGRect){ CGPointZero, cardBounds };
+            if (!_kbLandscapeZoom) _card.bounds = (CGRect){ CGPointZero, cardBounds };
             [_card setNeedsLayout];
             [_card layoutIfNeeded];
         }];
@@ -4892,7 +5095,7 @@ static NSTimer *sSLDedupeTimer = nil;
         _mountedSceneStack = nil;
         _mountedKeyboardStack = nil;
         // 画布保持整屏逻辑尺寸（390x844），由 SLCardView 统一等比缩放到卡片；不再把 stack 压进卡片 bounds。
-        stack.frame = container.bounds;
+        stack.frame = (CGRect){ CGPointZero, canvasNow };
         stack.autoresizingMask = UIViewAutoresizingNone;
         [container addSubview:stack];
         _mountedSceneStack = stack;
@@ -4901,43 +5104,39 @@ static NSTimer *sSLDedupeTimer = nil;
         [_mountedKeyboardStack removeFromSuperview];
         _mountedKeyboardStack = nil;
         if (keyboardStack) {
-            keyboardStack.frame = container.bounds;
+            keyboardStack.frame = (CGRect){ CGPointZero, canvasNow };
             keyboardStack.autoresizingMask = UIViewAutoresizingNone;
             [container addSubview:keyboardStack];
             _mountedKeyboardStack = keyboardStack;
         }
     }
     // v0.1.100：键盘层变化只在「变化」时处理一次；仅浮卡态铺满全屏输入，
-    // 悬挂/收纳态保持原样（悬挂仍是点一下回居中浮卡）。
+    // 悬挂/收纳态保持原样（悬挂仍是点一下回浮卡）。
+    // v0.1.124：真横屏改走「浮窗整体放大」（sl_animateKeyboardFullscreen 内分流）。
     BOOL kbNow = (keyboardStack != nil);
     if (kbNow != _keyboardSeen && _open && !_closing) {
         _keyboardSeen = kbNow;
         if (kbNow) {
             if (_state == SLWindowStateFloat && !_dockRestoreBlocking) {
-                if (SLDisplayRotationMode() != 0 && !_videoLandscape) {
-                    // v0.1.123：真横屏 ⇒ 不铺满全屏，只把键盘层局部放大
-                    [self sl_keyboardLocalShow];
-                } else {
-                    [self sl_animateKeyboardFullscreen:YES];
-                }
+                [self sl_animateKeyboardFullscreen:YES];
             } else {
-                SLLog(@"[window] 键盘弹出 当前=%@ ⇒ 不进入键盘全屏（悬挂点一下回浮卡即可） 槽=%ld",
+                SLLog(@"[window] 键盘弹出 当前=%@ ⇒ 不进入键盘输入放大（悬挂点一下回浮卡即可） 槽=%ld",
                       SLWindowStateName(_state), (long)_slot);
             }
-        } else if (_kbLocalLandscape) {
-            [self sl_keyboardLocalHide];
         } else if (_keyboardFullscreen) {
             [self sl_animateKeyboardFullscreen:NO];
         }
-    } else if (kbNow && _kbLocalLandscape) {
-        // 键盘栈重建/发布时保持放大面板布局（可能刚被宿主挂回卡片容器）
-        [self sl_keyboardLocalLayout];
+    }
+    if (_kbLandscapeZoom) {
+        // v0.1.124：放大态下键盘栈重建/画布更新 ⇒ 重新套用焦点裁切布局
+        [_card setNeedsLayout];
+        [_card layoutIfNeeded];
     }
     [_card setLoading:NO];
     if (!_loggedContentScale) {
         _loggedContentScale = YES;
         CGRect cf = [self visualCardFrame];
-        CGSize canvas = container.bounds.size;
+        CGSize canvas = canvasNow;
         SLLog(@"[window] 内容缩放 画布=%.0fx%.0f → 卡片=%.0fx%.0f 比例=%.3f 槽=%ld",
               canvas.width, canvas.height, cf.size.width, cf.size.height,
               cf.size.width / MAX(1.0, canvas.width), (long)_slot);

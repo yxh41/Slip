@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.123）
+# 轻窗 Slip（PoC · v0.1.124）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -87,6 +87,13 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 `mszhangopopop/gracesplit`（收纳条形态）。
 
 ## 逐版记录
+
+- **v0.1.124**：真横屏四处修正 —— 底角浮卡避让灵动岛、悬挂点按回浮卡记原位置、弹键盘改浮窗整体放大、把手改左右侧边竖条
+  - **① 底角手势浮卡贴左避开刘海/灵动岛（真横屏）**：`cornerGestureFloatFrame` 的 x 从固定 8 改为 `SLLandscapeLeftSafeInset() + 8`——真横屏下读 `UIWindowScene.statusBarManager.statusBarFrame` 的厚度（约 47~59pt，兜底 54）作为安全区宽度；安全区落在逻辑屏左侧（mode 3，画布 +90° 时逻辑左 = 物理顶部）时才避让，落在右侧（mode 4）左侧无需避让为 0；状态栏矩形若能映射成逻辑屏上的竖条则以其实际所在侧为准。日志 `[window] 真横屏 底角手势浮卡贴左(避开安全区 %.0f) 卡=…`。
+  - **② 悬挂/挂靠点按回浮卡回到挂靠前原位置**：新增 `_preDockFloatFrame` / `_hasPreDockFloatFrame`——每次「浮卡 → 挂靠」（拖动吸附四角、点按切形态、自动吸附、收纳条前）记下当前浮卡可视矩形；`dockRestoreFloatFrame` 以该位置中心按当前缩放/逻辑屏夹回浮卡（没有记录如挂靠开局才退回默认浮卡）。交互盾按下/点按悬挂卡/把手点按/`performSingleTapToggle`/细条恢复/同目标再触发都改用它，不再一律回居中。日志 `交互盾按下 ⇒ 恢复浮卡（回挂靠前原位置） 卡=…`。
+  - **③ 真横屏弹键盘改为「浮窗整体放大」（移除抽出键盘面板方案）**：删除 v0.1.123 的 `sl_keyboardLocalShow/Layout/Hide`、`_kbPanel/_kbNotifFrame/_kbLocalLandscape` 及 `hitTest:` 放行面板代码（该方案面板与浮卡重叠、键盘栈重建时丢键盘）。`sl_animateKeyboardFullscreen:` 在真横屏（`SLDisplayRotationMode() != 0 && !_videoLandscape`）分流到 `sl_animateKeyboardLandscapeZoom:`：只让卡片显示画布底部一块焦点区（`keyboardLandscapeFocusRect`：390×480 = 输入框 + 键盘），并把卡片放大到逻辑屏高（844×390 下约 307×378，内容放大约 1.78 倍）居中显示；`SLCardView` 新增 `focusRect` / `canvasSize`（`container.bounds = focusRect` 让子视图按画布坐标自动裁切，`layoutCanvas` 按焦点等比铺满），收起时缩回放大前原浮卡位置（`_kbPrevVisualFrame`）。中途再弹/收起用 seq 防串台；竖屏仍走原全屏输入路径。
+  - **④ 真横屏把手改为卡片左右侧边竖条**：`handleHostFrameForCardFrame:` 在真横屏（非视频横屏）返回卡片左/右侧边的 24×76 容器（默认右侧，右侧贴边没空间才翻左侧，带滞回 `handleGoesLeftForCardFrame:`）；`SLGrabberView` 按容器高>宽自动画竖线 4.5×60、`playRevealFromSide:vertical:` 沿 x 探出、`setLifted:` 沿竖轴放大；命中区 `topHandleHitFrameForCardFrame:` 与拖动/点按/双击/快滑逻辑不变。日志 `把手位置 ⇒ 卡片右/左侧（真横屏竖条）`。竖屏仍为卡片上/下横条。
+  - **验收**：真横屏底角扇形打开浮卡贴左但与灵动岛留出安全距离；把浮卡拖到任意位置吸附悬挂后点按恢复 ⇒ 回到吸附前那个位置（不再跳居中）；真横屏浮窗内弹键盘（如 QQ 输入框）⇒ 浮窗整体放大为竖长卡片，上半输入框、下半键盘都清楚可见、可直接打字，键盘不再消失或盖住浮卡；浮卡把手在卡片左/右侧边显示为竖条可拖可点；竖屏全部行为与 v0.1.123 一致。
 
 - **v0.1.123**：真横屏三处细节 —— 悬挂更贴角、底角手势浮卡贴左、浮窗弹键盘只局部放大键盘
   - **① 悬挂窗更靠角落（真横屏）**：`SLWindow dockFrame:` / `dockedTapFrameForCardFrame:` / `SLTopRightHintFrameForBounds` 的贴边距改为按方向取值 `SLDockSideMargin/SLDockTopGap/SLDockBottomGap`——真横屏（mode 3/4）侧 6 / 顶 6 / 底 6（原 10 / 52 / 34，顶 52 是竖屏状态栏避让），竖屏保持原值不变。日志 `[window] 形态 右上/右下挂靠 可视=72x156` 位置随新边距贴到 (766,6) / (766,228) 一带。
