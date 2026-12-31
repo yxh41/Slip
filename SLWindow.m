@@ -185,6 +185,14 @@ static NSInteger sSLActiveSlot = -1;
 /// v0.1.92：全局控制会话期间暂停/恢复本窗本地 pan/tap，杜绝与系统通道双驱动
 - (void)sl_suspendLocalControls;
 - (void)sl_resumeLocalControls;
+/// v0.1.150：双窗上下分屏（V1）—— 分屏几何求解 + 接缝把手
++ (void)sl_refreshSplitLayout:(BOOL)animated;
++ (void)sl_splitDragToY:(CGFloat)y;
++ (void)sl_splitDragEnded;
++ (void)sl_splitResetRatio;
+- (void)sl_splitSeamPan:(UIPanGestureRecognizer *)g;
+- (void)sl_splitSeamTap:(UITapGestureRecognizer *)g;
+- (void)sl_splitPrepareFloatForLayout;
 @end
 
 #pragma mark - 卡片（整屏画布等比缩放呈现面）
@@ -1102,8 +1110,164 @@ static NSString *SLControlKindName(SLControlKind kind) {
         case SLControlKindCornerLeft: return @"左下圆弧";
         case SLControlKindStow: return @"收纳细条";
         case SLControlKindRotateCanvas: return @"画面转90°";
+        case SLControlKindSplitSeam: return @"分屏接缝";
         default: return @"无";
     }
+}
+
+#pragma mark - v0.1.150 双窗上下分屏（V1：对半上下 + 接缝把手拖比例）
+
+/// 形态（V1 只做形态 1 对半上下）：左右各 8pt、顶部让开灵动岛/状态栏、底部 10pt、缝 10pt；
+/// 卡片仍按「整屏画布等比缩放」放进各自槽位（槽位比画布窄时居中留边，绝不改场景尺寸）。
+static const CGFloat SLSplitSideMargin = 8.0;
+static const CGFloat SLSplitBottomMargin = 10.0;
+static const CGFloat SLSplitSeamGap = 10.0;
+static const CGFloat SLSplitRatioMin = 0.30;
+static const CGFloat SLSplitRatioMax = 0.70;
+static const CGFloat SLSplitSeamBarW = 44.0;
+static const CGFloat SLSplitSeamBarH = 5.0;
+static const CGFloat SLSplitSeamHitPad = 16.0;
+
+static BOOL sSLSplitApplied = NO;        // 分屏布局当前生效中
+static BOOL sSLSplitSuspended = NO;      // 因横屏宽条 / 键盘全屏 暂时让位（几何交给它们，不还原）
+static CGFloat sSLSplitRatioCache = -1.0;   // >=0 时优先于设置（拖动中的实时比例）
+static UIView *sSLSplitSeamView = nil;   // 接缝把手命中视图（挂在槽 0 窗口根视图上）
+static UIView *sSLSplitSeamBar = nil;    // 接缝把手可见白条
+static BOOL sSLSplitSeamDragged = NO;    // 本次全局通道触摸是否真的拖过（点了才算点按）
+static NSUInteger sSLSplitLogCount = 0;
+static NSUInteger sSLSplitLayoutLogCount = 0;   // 「分屏布局」日志封顶
+static NSUInteger sSLSplitDragLogCount = 0;     // 「接缝拖动」日志封顶
+static NSUInteger sSLSplitRestoreLogCount = 0;  // 「退出分屏」日志封顶
+static CGFloat sSLSplitAppliedRatio = -1.0;     // 上次已套用的比例
+static CGSize sSLSplitAppliedScreen = { 0.0, 0.0 };   // 上次已套用的逻辑屏尺寸
+
+static BOOL SLSplitEnabledSetting(void) {
+    return [SLSettingString(@"splitLayout", @"0") isEqualToString:@"1"];
+}
+
+static CGFloat SLSplitSavedRatio(void) {
+    NSString *s = SLSettingString(@"splitRatio", @"0.5");
+    CGFloat r = s ? (CGFloat)[s doubleValue] : 0.5;
+    if (!(r > 0.0)) r = 0.5;
+    if (r < SLSplitRatioMin) r = SLSplitRatioMin;
+    if (r > SLSplitRatioMax) r = SLSplitRatioMax;
+    return r;
+}
+
+static void SLSplitSaveRatio(CGFloat r) {
+    if (r < SLSplitRatioMin) r = SLSplitRatioMin;
+    if (r > SLSplitRatioMax) r = SLSplitRatioMax;
+    SLSetSettingString(@"splitRatio", [NSString stringWithFormat:@"%.3f", (double)r]);
+}
+
+static CGFloat SLSplitCurrentRatio(void) {
+    if (sSLSplitRatioCache >= 0.0) return sSLSplitRatioCache;
+    return SLSplitSavedRatio();
+}
+
+static void SLSplitSetRatio(CGFloat r) {
+    if (r < SLSplitRatioMin) r = SLSplitRatioMin;
+    if (r > SLSplitRatioMax) r = SLSplitRatioMax;
+    sSLSplitRatioCache = r;
+}
+
+/// 顶部让位：竖屏取状态栏/灵动岛底 + 6pt（取不到用 54pt）；逻辑横屏（844x390）只留 8pt
+static CGFloat SLSplitTopInsetForScreen(CGSize screen) {
+    if (screen.width > screen.height + 1.0) return 8.0;
+    CGFloat top = 54.0;
+    @try {
+        UIWindowScene *fallback = nil;
+        for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+            if (![sc isKindOfClass:[UIWindowScene class]]) continue;
+            UIWindowScene *ws = (UIWindowScene *)sc;
+            if (!fallback) fallback = ws;
+            if (ws.activationState == UISceneActivationStateForegroundActive) { fallback = ws; break; }
+        }
+        CGRect sb = fallback ? fallback.statusBarManager.statusBarFrame : CGRectZero;
+        if (!CGRectIsNull(sb) && !CGRectIsEmpty(sb)) {
+            CGFloat h = MIN(CGRectGetMaxY(sb), sb.size.height);
+            if (h >= 20.0 && h <= 120.0) top = h + 6.0;
+        }
+    } @catch (NSException *e) {}
+    return top;
+}
+
+/// 求解：给定逻辑屏尺寸与上下比例 ⇒ 上槽 / 下槽 / 接缝条矩形（都在逻辑屏坐标）
+static void SLSplitSolveLayout(CGSize screen, CGFloat ratio, CGRect *outTop, CGRect *outBottom, CGRect *outSeam) {
+    CGFloat side = SLSplitSideMargin;
+    CGFloat top = SLSplitTopInsetForScreen(screen);
+    CGFloat bottom = SLSplitBottomMargin;
+    CGFloat availH = screen.height - top - bottom - SLSplitSeamGap;
+    if (availH < 80.0) availH = MAX(80.0, screen.height - SLSplitSeamGap);
+    CGFloat w = screen.width - side * 2.0;
+    CGFloat hTop = round(availH * ratio);
+    CGFloat hBot = availH - hTop;
+    if (outTop) *outTop = CGRectMake(side, top, w, hTop);
+    if (outBottom) *outBottom = CGRectMake(side, top + hTop + SLSplitSeamGap, w, hBot);
+    if (outSeam) {
+        CGFloat seamY = top + hTop + SLSplitSeamGap * 0.5;
+        *outSeam = CGRectMake(round(screen.width * 0.5 - SLSplitSeamBarW * 0.5),
+                              round(seamY - SLSplitSeamBarH * 0.5), SLSplitSeamBarW, SLSplitSeamBarH);
+    }
+}
+
+/// 按画布宽高比在槽位里等比 fit 居中（整屏画布模型下只会等比缩，不拉伸）
+static CGRect SLSplitFitInSlot(CGRect slot, CGSize base) {
+    if (base.width < 1.0 || base.height < 1.0 || slot.size.width < 1.0 || slot.size.height < 1.0) return slot;
+    CGFloat k = MIN(slot.size.width / base.width, slot.size.height / base.height);
+    CGFloat w = round(base.width * k);
+    CGFloat h = round(base.height * k);
+    return CGRectMake(round(CGRectGetMidX(slot) - w * 0.5), round(CGRectGetMidY(slot) - h * 0.5), w, h);
+}
+
+/// 接缝把手命中区（逻辑屏坐标；比可见白条宽一圈，方便按住）
+static CGRect SLSplitSeamHitRect(CGSize screen, CGFloat ratio) {
+    CGRect top, bot, seam;
+    SLSplitSolveLayout(screen, ratio, &top, &bot, &seam);
+    return CGRectInset(seam, -SLSplitSeamHitPad * 1.5, -SLSplitSeamHitPad);
+}
+
+/// 接缝把手视图（透明命中层 + 中间 44x5 白条）懒建，挂在槽 0 窗根视图上（逻辑屏坐标，
+/// 与卡片/把手同一坐标系）。两窗逻辑屏尺寸一致，缝正好落在两张卡之间。
+static UIView *SLSplitSeamHostView(SLWindow *host) {
+    if (!host) return nil;
+    UIView *root = host.rootViewController.view;
+    if (!root) return nil;
+    if (!sSLSplitSeamView) {
+        UIView *box = [[UIView alloc] initWithFrame:CGRectZero];
+        box.backgroundColor = [UIColor clearColor];
+        box.opaque = NO;
+        box.userInteractionEnabled = YES;
+        box.hidden = YES;
+        UIView *bar = [[UIView alloc] initWithFrame:CGRectZero];
+        bar.userInteractionEnabled = NO;
+        bar.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.62];
+        bar.layer.cornerRadius = SLSplitSeamBarH * 0.5;
+        bar.layer.shadowColor = [UIColor blackColor].CGColor;
+        bar.layer.shadowOpacity = 0.25;
+        bar.layer.shadowRadius = 3.0;
+        bar.layer.shadowOffset = CGSizeMake(0.0, 1.0);
+        [box addSubview:bar];
+        UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:host
+                                                                              action:@selector(sl_splitSeamPan:)];
+        pan.minimumNumberOfTouches = 1;
+        pan.maximumNumberOfTouches = 1;
+        pan.cancelsTouchesInView = NO;
+        [box addGestureRecognizer:pan];
+        UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:host
+                                                                              action:@selector(sl_splitSeamTap:)];
+        tap.numberOfTapsRequired = 1;
+        tap.cancelsTouchesInView = NO;
+        [tap requireGestureRecognizerToFail:pan];
+        [box addGestureRecognizer:tap];
+        sSLSplitSeamView = box;
+        sSLSplitSeamBar = bar;
+    }
+    if (sSLSplitSeamView.superview != root) {
+        [sSLSplitSeamView removeFromSuperview];
+        [root addSubview:sSLSplitSeamView];
+    }
+    return sSLSplitSeamView;
 }
 
 /// 速度平滑：每帧瞬时速度 (Δp/Δt) 与上帧平滑值 35/65 混合，贴近 UIPan 的速度手感
@@ -1401,6 +1565,13 @@ static NSString *SLDismissFullscreenForSmallWindow(NSString *bundleId) {
     // v0.1.149：撤掉「退出横屏」按钮（以及它背后的竖屏强转 / HID 注入点击两条路）。
     // 原因：实测无论写竖屏契约还是注入点击 App 自己的控件，抖音/哔哩哔哩都退不干净；退出全屏一律交给
     // App 自己的按钮（唯一被验证正常的路径），Slip 不再提供这个按钮。
+    // v0.1.150：双窗上下分屏（V1 形态：对半上下 + 接缝把手拖比例）
+    BOOL _splitActive;                  // 本窗正被分屏布局接管（位置/尺寸由求解器给）
+    NSInteger _splitSlot;               // 0 = 上卡 / 1 = 下卡；未参与分屏 = -1
+    CGRect _splitCardFrame;             // 当前分屏卡框（视觉矩形）
+    CGRect _preSplitVisualFrame;        // 进分屏前的视觉卡框（退出分屏时还原）
+    BOOL _preSplitVisualValid;
+    SLWindowState _preSplitState;       // 进分屏前的形态（浮卡/挂靠/收纳，退出分屏时还原）
     // v0.1.103 连续几何弹簧：切画布前抓旧视觉几何，过渡期隐藏操作件，弹簧收尾后恢复
     BOOL _videoChromeHidden;
     CGPoint _videoFromCenter;
@@ -1546,6 +1717,17 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
 /// 找点所在的浮窗控制区（只认浮卡/收纳态；悬挂态交给悬挂交互盾/吞串路径）
 + (SLWindow *)sl_controlWindowForPoint:(CGPoint)point kind:(SLControlKind *)outKind {
     if (outKind) *outKind = SLControlKindNone;
+    // v0.1.150：分屏接缝把手优先（命中区在上下两卡之间，接缝视图挂在槽 0 窗）
+    if (sSLSplitApplied && !sSLSplitSuspended && sSLSplitSeamView && !sSLSplitSeamView.hidden) {
+        SLWindow *host = [self windowForSlot:0];
+        if (host && host->_open && !host->_closing) {
+            CGSize scr = [host slScreenSize];
+            if (CGRectContainsPoint(SLSplitSeamHitRect(scr, SLSplitCurrentRatio()), point)) {
+                if (outKind) *outKind = SLControlKindSplitSeam;
+                return host;
+            }
+        }
+    }
     for (NSInteger slot = 0; slot < SLMaxWindows; slot++) {
         SLWindow *w = [self windowForSlot:slot];
         if (!w->_open || w->_closing || w.hidden) continue;
@@ -1565,6 +1747,7 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
                 kind = SLControlKindGrabber;
             }
         } else if (w->_state == SLWindowStateFloat && !w->_keyboardFullscreen && w.cornerGripsVisible) {
+            // v0.1.150：分屏接管期间把手/圆弧都不认领（只有接缝把手能动）
             if (CGRectContainsPoint([w topHandleHitFrameForCardFrame:[w visualCardFrame]], p)) {
                 kind = SLControlKindGrabber;
             } else if (SLSettingBool(@"cornerResize", YES)) {
@@ -1611,6 +1794,7 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     sSLGlobalCtlDriving = NO;
     sSLGlobalCtlEnded = NO;
     sSLGlobalCtlVelocity = CGPointZero;
+    sSLSplitSeamDragged = NO;   // v0.1.150：新的一根手指，接缝拖动标记先清零
     SLControlKind kind = SLControlKindNone;
     SLWindow *w = [self sl_controlWindowForPoint:point kind:&kind];
     if (!w) return;
@@ -1639,6 +1823,19 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     if (!w || sSLGlobalCtlEnded) return;
     if (!w->_open || w->_closing) return;
     if (sSLGlobalCtlKind == SLControlKindRotateCanvas) return;
+    // v0.1.150：分屏接缝把手——按手指逻辑 y 直接重排两窗（绝对映射，重复调用不叠加位移）
+    if (sSLGlobalCtlKind == SLControlKindSplitSeam) {
+        SLGlobalCtlSamplePoint(point);
+        CGFloat dSeam = hypot(point.x - sSLGlobalCtlDown.x, point.y - sSLGlobalCtlDown.y);
+        if (!sSLGlobalCtlDriving && dSeam < 3.0) return;
+        if (!sSLGlobalCtlDriving) {
+            sSLGlobalCtlDriving = YES;
+            sSLSplitSeamDragged = YES;
+            SLLog(@"[split] 接缝开始拖动 于=(%.0f,%.0f)", point.x, point.y);
+        }
+        [self sl_splitDragToY:point.y];
+        return;
+    }
     SLGlobalCtlSamplePoint(point);
     CGFloat dist = hypot(point.x - sSLGlobalCtlDown.x, point.y - sSLGlobalCtlDown.y);
     CGPoint viewP = point;
@@ -1682,7 +1879,12 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
         CGPoint downView = sSLGlobalCtlDown;
         CGPoint t = CGPointMake(viewP.x - downView.x, viewP.y - downView.y);
         BOOL isCorner = (kind == SLControlKindCornerRight || kind == SLControlKindCornerLeft);
-        if (driving) {
+        if (kind == SLControlKindSplitSeam) {
+            // v0.1.150：接缝把手——真拖过 ⇒ 存盘；只是点按 ⇒ 比例回 0.50
+            if (sSLSplitSeamDragged) [SLWindow sl_splitDragEnded];
+            else if (!cancelled) [SLWindow sl_splitResetRatio];
+            sSLSplitSeamDragged = NO;
+        } else if (driving) {
             SLGlobalCtlSamplePoint(point);
             UIGestureRecognizerState st = cancelled ? UIGestureRecognizerStateCancelled : UIGestureRecognizerStateEnded;
             if (isCorner) {
@@ -1716,6 +1918,14 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
 /// 保护识别器先认领这一根手指，压住系统主屏手势，同时 cancelsTouchesInView=NO 不吞触摸，
 /// 把完整 Moved/Ended 交给我们自己的 _cornerPan / _topPan。
 + (BOOL)hasSlipControlAtPoint:(CGPoint)point {
+    // v0.1.150：分屏接缝把手（上下两卡之间，系统手势通道按逻辑屏坐标认领）
+    if (sSLSplitApplied && !sSLSplitSuspended && sSLSplitSeamView && !sSLSplitSeamView.hidden) {
+        SLWindow *host = [self windowForSlot:0];
+        if (host) {
+            CGSize scr = [host slScreenSize];
+            if (CGRectContainsPoint(SLSplitSeamHitRect(scr, SLSplitCurrentRatio()), point)) return YES;
+        }
+    }
     for (NSInteger slot = 0; slot < SLMaxWindows; slot++) {
         SLWindow *w = [self windowForSlot:slot];
         if (!w->_open || w->_closing || w.hidden) continue;
@@ -2045,6 +2255,8 @@ static NSTimer *sSLDedupeTimer = nil;
 
 + (void)dedupeMonitorTick:(NSTimer *)timer {
     (void)timer;
+    // v0.1.150：0.35s 一次的分屏布局守护（开窗数/开关/让位条件变化 ⇒ 自动进出分屏）
+    [self sl_refreshSplitLayout:NO];
     BOOL anyOpen = NO;
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     // v0.1.71：主判据改为 SpringBoard 显示布局（系统全屏前台元素）是否包含目标 App：
@@ -2127,6 +2339,13 @@ static NSTimer *sSLDedupeTimer = nil;
     // v0.1.124：真横屏键盘放大态遇方向切换 ⇒ 先缩回浮卡，避免画布坐标错位
     if (_kbLandscapeZoom) [self sl_animateKeyboardLandscapeZoom:NO];
     CGSize s = [self slScreenSize];
+    // v0.1.150：分屏接管期间方向切换 ⇒ 立刻按新逻辑屏重算分屏几何（不走浮卡/挂靠落位）
+    if (_splitActive) {
+        [self syncChromeFrame];
+        [SLWindow sl_refreshSplitLayout:NO];
+        SLLog(@"[window] 真横屏重排（分屏） 逻辑屏=%.0fx%.0f 槽=%ld", s.width, s.height, (long)_slot);
+        return;
+    }
     if (SLWindowStateIsDocked(_state)) {
         [self applyCardVisualFrame:[self dockFrame:_state]];
     } else if (_state == SLWindowStateFloat && !_videoLandscape && !_keyboardFullscreen) {
@@ -2532,9 +2751,10 @@ static NSTimer *sSLDedupeTimer = nil;
 }
 
 /// v0.1.34：角落圆弧手柄只在浮卡态显示（收纳细条、左右挂靠都不显示）。
+/// v0.1.150：分屏接管期间也不显示（槽位已由分屏布局占满，拉伸改由接缝把手管）。
 - (BOOL)cornerGripsVisible {
     if (!_open || _closing || self.hidden) return NO;
-    return _state == SLWindowStateFloat && !_keyboardFullscreen && !_videoLandscape && !_videoChromeHidden;
+    return _state == SLWindowStateFloat && !_keyboardFullscreen && !_videoLandscape && !_videoChromeHidden && !_splitActive;
 }
 
 /// v0.1.38：浮卡接近左/右边缘（<=44pt）⇒ 只显示远离边缘那一侧圆弧，避免贴边时弧线顶到屏外/挤在一起。
@@ -2570,6 +2790,27 @@ static NSTimer *sSLDedupeTimer = nil;
 }
 
 - (void)syncChromeFrame {
+    // v0.1.150：分屏接管期间 —— 把手上移/圆弧/细条/旋转按钮全收，卡片位置由分屏求解器给
+    if (_splitActive) {
+        _chrome.frame = CGRectZero;
+        _chrome.hidden = YES;
+        _stowBar.frame = CGRectZero;
+        _stowBar.hidden = YES;
+        _cornerGripR.frame = CGRectZero;
+        _cornerGripL.frame = CGRectZero;
+        _cornerGripR.hidden = YES;
+        _cornerGripL.hidden = YES;
+        _rotateCanvasButton.hidden = YES;
+        _gripsShown = NO;
+        _gripShownR = NO;
+        _gripShownL = NO;
+        _handleAtBottom = NO;
+        _handleOnLeft = NO;
+        _dockHint.hidden = YES;
+        _dockShield.hidden = YES;
+        _dockShield.userInteractionEnabled = NO;
+        return;
+    }
     // v0.1.102/0.1.103：横屏宽条与横竖过渡全程收起把手/圆弧/悬挂（v0.1.149 起只剩「画面转 90°」按钮）
     if (_videoLandscape || _videoChromeHidden) {
         _chrome.frame = CGRectZero;
@@ -2861,6 +3102,14 @@ static NSTimer *sSLDedupeTimer = nil;
     BOOL geomInCard = CGRectContainsPoint(card, local);
     BOOL stowed = (_state == SLWindowStateStowed);
     BOOL dockedNow = SLWindowStateIsDocked(_state);
+    // v0.1.150：分屏接缝把手优先认领（接缝视图挂在槽 0 窗根视图上；槽 1 让位让触摸落到槽 0）
+    if (sSLSplitApplied && !sSLSplitSuspended && sSLSplitSeamView && !sSLSplitSeamView.hidden) {
+        CGSize scr = [self slScreenSize];
+        if (CGRectContainsPoint(SLSplitSeamHitRect(scr, SLSplitCurrentRatio()), local)) {
+            if (_slot == 0 && sSLSplitSeamView.superview == self.rootViewController.view) return sSLSplitSeamView;
+            return nil;
+        }
+    }
     // v0.1.44：悬挂态 = 卡片本体 + 10pt 手指容差（卡外更远仍穿透）
     BOOL landscapeOnly = _videoLandscape || _videoChromeHidden;
     BOOL inDockNear = !landscapeOnly && dockedNow && !geomInCard &&
@@ -2879,7 +3128,7 @@ static NSTimer *sSLDedupeTimer = nil;
                       CGRectContainsPoint([self cornerHitFrameForCardFrame:card right:NO], local)));
     // v0.1.40：悬挂态没有把手（不显示），整张缩略卡都是「点按回浮卡」的认领区
     // v0.1.124：键盘输入放大期间把手隐藏，命中区不再认领（否则放大卡片右侧/上方会出现死角挡住输入）
-    BOOL inTop = !landscapeOnly && !dockedNow && !_keyboardFullscreen &&
+    BOOL inTop = !landscapeOnly && !dockedNow && !_keyboardFullscreen && !_splitActive &&
                  CGRectContainsPoint([self topHandleHitFrameForCardFrame:card], local);
     // v0.1.149：撤掉「退出横屏」按钮（inExit），横屏宽条只剩「画面转 90°」按钮
     BOOL inRotate = _videoLandscape && !_keyboardFullscreen &&
@@ -3561,6 +3810,12 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
 - (void)closeHandingBack:(BOOL)handBack keepApplicationForeground:(BOOL)keep style:(SLCloseStyle)style {
     if (!_open || _closing) return;
     _closing = YES;
+    // v0.1.150：退出分屏——本窗交还自己的落位（另一半窗由下面的 refresh 立刻还原原几何）
+    BOOL wasSplit = _splitActive;
+    _splitActive = NO;
+    _splitSlot = -1;
+    _preSplitVisualValid = NO;
+    if (wasSplit) [SLWindow sl_refreshSplitLayout:NO];
     _expandHandoffSent = NO;
     _expandCloseAt = CFAbsoluteTimeGetCurrent();
     _dedupeArmed = NO;
@@ -4446,6 +4701,8 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch {
     CGPoint p = [touch locationInView:self.rootViewController.view];
+    // v0.1.150：分屏接管期间卡片不能拖动/拉角（只有接缝把手能动）
+    if (_splitActive && (g == _topPan || g == _topTap || g == _cornerPan)) return NO;
     // v0.1.33：角落拉伸手柄只在左右下角命中框内起手；收纳/关闭或设置关闭时不响应。
     if (g == _cornerPan) {
         if (![self cornerGripsVisible]) return NO;
@@ -4464,6 +4721,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
 }
 
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
+    if (_splitActive && (g == _topPan || g == _topTap || g == _cornerPan)) return NO;   // v0.1.150
     if (g == _dockSlidePan) return SLWindowStateIsDocked(_state);
     if (g == _cornerPan) {
         if (![self cornerGripsVisible]) return NO;
@@ -5399,6 +5657,215 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     if (![self slAcceptSession:host bundleId:bundleId]) return;   // v0.1.35 D4 / v0.1.62
     SLLog(@"[window] 托管失败 %@ 槽=%ld", reason, (long)_slot);
     [self close];
+}
+
+#pragma mark - v0.1.150 双窗上下分屏（V1：对半上下 + 接缝把手拖比例）
+
+/// 按「设置开关 + 已开窗数 + 是否让位」重算分屏布局。
+///  · 开关开 且 正好两扇窗开着 且 没有窗处于横屏宽条/键盘全屏/横竖过渡 ⇒ 生效：
+///    按比例求解上下两槽，两窗各自把整屏画布等比 fit 居中落进槽里，接缝把手跟着走；
+///  · 让位（横屏宽条/键盘全屏）⇒ 只藏接缝、不还原几何（几何交给它们），恢复后再落位；
+///  · 其它（关开关 / 只剩一窗 / 两窗都关）⇒ 退出分屏，把两窗还原成进分屏前的形态与几何。
++ (void)sl_refreshSplitLayout:(BOOL)animated {
+    BOOL want = SLSplitEnabledSetting();
+    SLWindow *w0 = nil, *w1 = nil;
+    for (NSInteger slot = 0; slot < SLMaxWindows; slot++) {
+        SLWindow *w = [self windowForSlot:slot];
+        if (!w || !w->_open || w->_closing) continue;
+        if (!w0) w0 = w;
+        else if (!w1) w1 = w;
+    }
+    BOOL suspended = NO;
+    if (w0 && (w0->_videoLandscape || w0->_keyboardFullscreen || w0->_videoChromeHidden)) suspended = YES;
+    if (w1 && (w1->_videoLandscape || w1->_keyboardFullscreen || w1->_videoChromeHidden)) suspended = YES;
+    sSLSplitSuspended = suspended;
+
+    if (!(want && w0 && w1 && !suspended)) {
+        if (suspended && sSLSplitApplied) {
+            // 让位：接缝先藏，几何不还原（横屏宽条/键盘放大已经接管卡片）
+            sSLSplitApplied = NO;
+            if (sSLSplitSeamView) sSLSplitSeamView.hidden = YES;
+            return;
+        }
+        BOOL restored = NO;
+        for (NSInteger slot = 0; slot < SLMaxWindows; slot++) {
+            SLWindow *w = [self windowForSlot:slot];
+            if (!w || !w->_splitActive) continue;
+            SLWindowState ps = w->_preSplitState;
+            w->_splitActive = NO;
+            w->_splitSlot = -1;
+            BOOL alive = (w->_open && !w->_closing);
+            if (!alive) { w->_preSplitVisualValid = NO; continue; }
+            if (ps == SLWindowStateStowed) {
+                w->_card.hidden = NO;
+                w->_state = SLWindowStateFloat;
+                w->_preSplitVisualValid = NO;
+                [w stow];
+                restored = YES;
+            } else if (SLWindowStateIsDocked(ps)) {
+                w->_state = ps;
+                w->_preSplitVisualValid = NO;
+                [w applyCardVisualFrame:[w dockFrame:ps]];
+                restored = YES;
+            } else {
+                w->_state = SLWindowStateFloat;
+                if (w->_preSplitVisualValid) {
+                    w->_preSplitVisualValid = NO;
+                    [w applyCardVisualFrame:w->_preSplitVisualFrame];
+                    restored = YES;
+                }
+            }
+        }
+        if (sSLSplitApplied) {
+            if (sSLSplitRestoreLogCount < 20) {
+                sSLSplitRestoreLogCount++;
+                SLLog(@"[split] 退出分屏 ⇒ 还原两窗原几何");
+            }
+        }
+        if (sSLSplitSeamView) sSLSplitSeamView.hidden = YES;
+        sSLSplitApplied = NO;
+        sSLSplitRatioCache = -1.0;
+        sSLSplitAppliedRatio = -1.0;
+        sSLSplitAppliedScreen = CGSizeZero;
+        (void)restored;
+        return;
+    }
+
+    // 生效：求解 + 落位
+    CGFloat ratio = SLSplitCurrentRatio();
+    CGSize scr = [w0 slScreenSize];
+    CGRect topR = CGRectZero, botR = CGRectZero, seamR = CGRectZero;
+    SLSplitSolveLayout(scr, ratio, &topR, &botR, &seamR);
+    SLWindow *wins[2] = { w0, w1 };
+    CGRect rects[2] = { topR, botR };
+    BOOL needs = !sSLSplitApplied ||
+                 fabs(sSLSplitAppliedRatio - ratio) > 0.0001 ||
+                 !CGSizeEqualToSize(sSLSplitAppliedScreen, scr) ||
+                 !w0->_splitActive || !w1->_splitActive ||
+                 w0->_splitSlot != 0 || w1->_splitSlot != 1;
+    if (needs) {
+        for (NSInteger i = 0; i < 2; i++) {
+            SLWindow *w = wins[i];
+            [w sl_splitPrepareFloatForLayout];
+            w->_splitSlot = i;
+            w->_splitCardFrame = SLSplitFitInSlot(rects[i], w->_card.bounds.size);
+            if (animated) {
+                [UIView animateWithDuration:0.25 delay:0.0
+                                    options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut
+                                 animations:^{
+                    [w applyCardVisualFrame:w->_splitCardFrame];
+                } completion:nil];
+            } else {
+                [w applyCardVisualFrame:w->_splitCardFrame];
+            }
+        }
+        sSLSplitAppliedRatio = ratio;
+        sSLSplitAppliedScreen = scr;
+        if (!sSLSplitSeamDragged && sSLSplitLayoutLogCount < 24) {
+            sSLSplitLayoutLogCount++;
+            SLLog(@"[split] 分屏布局 形态=1 比例=%.2f 上卡=(%.0f,%.0f;%.0fx%.0f) 下卡=(%.0f,%.0f;%.0fx%.0f)",
+                  ratio,
+                  CGRectGetMinX(w0->_splitCardFrame), CGRectGetMinY(w0->_splitCardFrame),
+                  CGRectGetWidth(w0->_splitCardFrame), CGRectGetHeight(w0->_splitCardFrame),
+                  CGRectGetMinX(w1->_splitCardFrame), CGRectGetMinY(w1->_splitCardFrame),
+                  CGRectGetWidth(w1->_splitCardFrame), CGRectGetHeight(w1->_splitCardFrame));
+        }
+    }
+    UIView *seam = SLSplitSeamHostView(w0);
+    if (seam) {
+        if (seam.superview) [seam.superview bringSubviewToFront:seam];
+        seam.hidden = NO;
+        seam.frame = SLSplitSeamHitRect(scr, ratio);
+        if (sSLSplitSeamBar) {
+            sSLSplitSeamBar.frame = CGRectMake(round((seam.bounds.size.width - SLSplitSeamBarW) * 0.5),
+                                               round((seam.bounds.size.height - SLSplitSeamBarH) * 0.5),
+                                               SLSplitSeamBarW, SLSplitSeamBarH);
+        }
+    }
+    sSLSplitApplied = YES;
+}
+
+/// 接缝拖动：按手指的逻辑 y 反解比例（0.30~0.70，0.01 步进），立即重排两窗。
+/// 因为是「位置→比例」的绝对映射，全局通道与本地 pan 各调一次也不会叠加位移。
++ (void)sl_splitDragToY:(CGFloat)y {
+    if (!sSLSplitApplied) return;
+    SLWindow *host = [self windowForSlot:0];
+    CGSize scr = [host slScreenSize];
+    CGFloat top = SLSplitTopInsetForScreen(scr);
+    CGFloat availH = scr.height - top - SLSplitBottomMargin - SLSplitSeamGap;
+    if (availH < 80.0) return;
+    CGFloat r = (y - top - SLSplitSeamGap * 0.5) / availH;
+    if (r < SLSplitRatioMin) r = SLSplitRatioMin;
+    if (r > SLSplitRatioMax) r = SLSplitRatioMax;
+    r = round(r * 100.0) / 100.0;
+    if (fabs(r - SLSplitCurrentRatio()) < 0.004) return;
+    SLSplitSetRatio(r);
+    [self sl_refreshSplitLayout:NO];
+    if (sSLSplitDragLogCount < 24) {
+        sSLSplitDragLogCount++;
+        SLLog(@"[split] 接缝拖动 比例=%.2f", r);
+    }
+}
+
+/// 接缝松手：把当前比例存进设置，清掉拖动缓存。
++ (void)sl_splitDragEnded {
+    CGFloat r = SLSplitCurrentRatio();
+    if (!sSLSplitApplied) { sSLSplitRatioCache = -1.0; return; }
+    SLSplitSaveRatio(r);
+    sSLSplitRatioCache = -1.0;
+    SLLog(@"[split] 接缝松手 存盘 比例=%.3f", r);
+    [self sl_refreshSplitLayout:NO];
+}
+
+/// 点按接缝把手 ⇒ 比例回 0.50（并存盘）。
++ (void)sl_splitResetRatio {
+    if (!sSLSplitApplied) return;
+    sSLSplitRatioCache = -1.0;
+    SLSplitSaveRatio(0.5);
+    SLLog(@"[split] 接缝点按 ⇒ 比例回 0.50");
+    [self sl_refreshSplitLayout:YES];
+}
+
+/// 分屏接管前的准备：记住进分屏前的形态与卡框（只记一次），禁掉自动吸附，
+/// 形态强制回浮卡（槽位由分屏布局给，不再走挂靠/收纳）。
+- (void)sl_splitPrepareFloatForLayout {
+    if (!_splitActive) {
+        _preSplitState = _state;
+        if (!_preSplitVisualValid) {
+            _preSplitVisualFrame = [self visualCardFrame];
+            _preSplitVisualValid = YES;
+        }
+    }
+    _autoDockPending = NO;
+    _autoDockSeq++;
+    if (_state == SLWindowStateStowed) _card.hidden = NO;
+    _state = SLWindowStateFloat;
+    _splitActive = YES;
+}
+
+/// 接缝把手本地拖动（桌面态/本地路径；App 前台时由系统手势通道驱动同一套函数）
+- (void)sl_splitSeamPan:(UIPanGestureRecognizer *)g {
+    if (sSLGlobalCtlKind == SLControlKindSplitSeam && sSLGlobalCtlDownTime > 0.0) return;   // 全局通道在驱动
+    UIView *root = self.rootViewController.view;
+    CGPoint p = root ? [g locationInView:root] : CGPointZero;
+    if (g.state == UIGestureRecognizerStateBegan) {
+        sSLSplitSeamDragged = YES;
+        SLLog(@"[split] 接缝开始拖动 于=(%.0f,%.0f)", p.x, p.y);
+    } else if (g.state == UIGestureRecognizerStateChanged) {
+        sSLSplitSeamDragged = YES;
+        [SLWindow sl_splitDragToY:p.y];
+    } else if (g.state == UIGestureRecognizerStateEnded || g.state == UIGestureRecognizerStateCancelled) {
+        if (g.state == UIGestureRecognizerStateCancelled && !sSLSplitSeamDragged) return;
+        [SLWindow sl_splitDragEnded];
+        sSLSplitSeamDragged = NO;
+    }
+}
+
+/// 接缝把手本地点按 ⇒ 比例回 0.50
+- (void)sl_splitSeamTap:(UITapGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateEnded) return;
+    if (sSLGlobalCtlKind == SLControlKindSplitSeam && sSLGlobalCtlDownTime > 0.0) return;
+    [SLWindow sl_splitResetRatio];
 }
 
 @end

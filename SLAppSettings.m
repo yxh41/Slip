@@ -379,7 +379,7 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
         case SLSettingsSectionTarget: return 1;
         case SLSettingsSectionOpenMode: return 1;
         case SLSettingsSectionScale: return 4;
-        case SLSettingsSectionCardGestures: return 4;
+        case SLSettingsSectionCardGestures: return 5;
         case SLSettingsSectionRadial: return 1;
         case SLSettingsSectionReset: return 1;
         default: return 0;
@@ -444,12 +444,14 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
             [sw addTarget:self action:@selector(switchChanged:) forControlEvents:UIControlEventValueChanged];
             cell.accessoryView = sw;
         }
-        NSArray<NSString *> *titles = @[ @"自动吸附", @"把手上/下滑快滑", @"点按把手切形态", @"全屏视频自动横屏浮窗" ];
-        NSArray<NSString *> *keys = @[ @"autoDock", @"stowSwipe", @"tapToggle", @"videoLandscape" ];
+        NSArray<NSString *> *titles = @[ @"自动吸附", @"把手上/下滑快滑", @"点按把手切形态", @"全屏视频自动横屏浮窗", @"双窗上下分屏" ];
+        NSArray<NSString *> *keys = @[ @"autoDock", @"stowSwipe", @"tapToggle", @"videoLandscape", @"splitLayout" ];
         // v0.1.133：手势开关行的图标（吸附 / 上下 / 点按 / 视频）
-        NSArray<NSString *> *symbols = @[ @"arrow.down.to.line", @"arrow.up.arrow.down", @"hand.tap", @"play.rectangle" ];
+        // v0.1.150：加「双窗上下分屏」
+        NSArray<NSString *> *symbols = @[ @"arrow.down.to.line", @"arrow.up.arrow.down", @"hand.tap", @"play.rectangle", @"rectangle.split.1x2" ];
         NSArray<UIColor *> *tints = @[ [UIColor systemBlueColor], [UIColor systemTealColor],
-                                       [UIColor systemGreenColor], [UIColor systemOrangeColor] ];
+                                       [UIColor systemGreenColor], [UIColor systemOrangeColor],
+                                       [UIColor systemIndigoColor] ];
         NSInteger row = indexPath.row;
         SLStyleSettingsRow(cell);
         SLSetRowGlyph(cell, (row < (NSInteger)symbols.count) ? symbols[row] : nil,
@@ -457,7 +459,11 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
         cell.textLabel.text = (row < (NSInteger)titles.count) ? titles[row] : @"";
         UISwitch *sw = (UISwitch *)cell.accessoryView;
         sw.tag = 200 + row;
-        if (row < (NSInteger)keys.count) sw.on = SLSettingBool(keys[row], YES);
+        if (row < (NSInteger)keys.count) {
+            // v0.1.150：分屏默认关（其余开关默认开）
+            BOOL def = ![keys[row] isEqualToString:@"splitLayout"];
+            sw.on = SLSettingBool(keys[row], def);
+        }
         return cell;
     }
 
@@ -520,12 +526,14 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
 }
 
 - (void)switchChanged:(UISwitch *)sw {
-    NSArray<NSString *> *keys = @[ @"autoDock", @"stowSwipe", @"tapToggle", @"videoLandscape" ];
+    NSArray<NSString *> *keys = @[ @"autoDock", @"stowSwipe", @"tapToggle", @"videoLandscape", @"splitLayout" ];
     NSInteger row = sw.tag - 200;
     if (row < 0 || row >= (NSInteger)keys.count) return;
     if ([keys[row] isEqualToString:@"videoLandscape"]) SLSetVideoLandscapeEnabled(sw.isOn);
     else SLSetSettingBool(keys[row], sw.isOn);
     SLLog(@"[settings] %@ ⇒ %@", keys[row], sw.isOn ? @"开" : @"关");
+    // v0.1.150：双窗上下分屏开关立刻生效（两窗开着 ⇒ 马上上下对半；关掉 ⇒ 还原原几何）
+    if ([keys[row] isEqualToString:@"splitLayout"]) [SLWindow sl_refreshSplitLayout:YES];
 }
 
 - (void)cornerSwitchChanged:(UISwitch *)sw {

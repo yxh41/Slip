@@ -12,6 +12,7 @@ typedef NS_ENUM(NSInteger, SLControlKind) {
     SLControlKindStow = 4,         ///< 右侧收纳细条（点按恢复 / 上滑交还全屏）
     // v0.1.149：撤掉 SLControlKindExitLandscape（原来 = 5 的「退出横屏」按钮；退出全屏交给 App 自己的按钮）
     SLControlKindRotateCanvas = 6, ///< v0.1.136：横屏浮窗的「画面转 90°」手动兜底按钮
+    SLControlKindSplitSeam = 7,    ///< v0.1.150：双窗上下分屏的接缝把手（上下拖改比例 / 点按回 0.5）
 };
 
 @interface SLWindow : UIWindow <SLSceneHostDelegate, UIGestureRecognizerDelegate>
@@ -59,6 +60,15 @@ typedef NS_ENUM(NSInteger, SLControlKind) {
 + (void)refreshCardCornerRadius;
 /// v0.1.93：设置页改「浮窗阴影」后立即刷新已打开窗口
 + (void)refreshCardShadow;
+/// v0.1.150：双窗上下分屏（V1）—— 两窗都开着且设置 splitLayout=1 时把两窗排成上下两卡 + 中间缝把手；
+/// 关窗 / 关分屏 / 进横屏宽条 / 键盘全屏 时自动退出并还原两窗原几何。
++ (void)sl_refreshSplitLayout:(BOOL)animated;
+/// v0.1.150：接缝拖动实时比例（屏幕坐标 y）
++ (void)sl_splitDragToY:(CGFloat)y;
+/// v0.1.150：接缝松手存盘
++ (void)sl_splitDragEnded;
+/// v0.1.150：接缝点按 ⇒ 比例回 0.50
++ (void)sl_splitResetRatio;
 /// v0.1.60：系统原生上滑悬停时的右上角占位提示框（纯视觉、全穿透，不截系统手势）
 + (void)showTopRightDockHint:(BOOL)show hot:(BOOL)hot;
 /// v0.1.60：手指是否进入右上角占位提示框投放区（外扩 24pt）
