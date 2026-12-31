@@ -5,7 +5,7 @@
 extern "C" {
 #endif
 
-#define SL_VERSION "0.1.121"
+#define SL_VERSION "0.1.122"
 
 /// 外部唤起通知名（可在越狱终端 `notifyutil -p com.yxh41.slip.open` 触发）
 #define SL_OPEN_NOTIFICATION "com.yxh41.slip.open"
@@ -19,6 +19,22 @@ void SLLog(NSString *fmt, ...);
 /// 常驻 UIImpactFeedbackGenerator：底角达标接管用 Medium impact、扇形滑选 App 用 Light impact；松手打开不震。
 void SLSlCornerFeedback(void);
 void SLSlSelectionFeedback(void);
+
+/// v0.1.122：真屏幕横屏（系统显示方向 3/4）适配（对齐 FloatSplit DisplayRotationMode）
+/// 返回 0=竖屏；3/4=真横屏（FBInterfaceOrientationService，取不到时退回前台 scene.interfaceOrientation）。
+NSInteger SLDisplayRotationMode(void);
+/// SpringBoard 场景竖屏尺寸（iPhone 竖屏 390×844）。
+CGSize SLDisplayPortraitSize(void);
+/// 逻辑屏尺寸：竖屏 = 竖屏尺寸；真横屏 = 转置（844×390，宽>高）。
+CGSize SLDisplayLogicalSize(void);
+/// 竖屏窗口坐标 → 逻辑屏坐标（真横屏旋转映射，同 FloatSplit PortraitPointToLogical）。
+CGPoint SLDisplayLogicalPointFromWindowPoint(CGPoint p);
+/// 给全屏 rootView 套上逻辑画布几何：bounds=逻辑尺寸、center=窗口中心、按方向旋转 ±90°（幂等）。
+void SLApplyDisplayLogicalOrientation(UIView *rootView, CGSize windowSize);
+/// v0.1.122：逻辑画布控制器工厂。UIKit 重排根视图后会在 viewDidLayoutSubviews 里自动校正旋转；
+/// 竖屏下等同普通 UIViewController / UINavigationController。
+UIViewController *SLCreateStageViewController(void);
+UINavigationController *SLCreateStageNavigationController(UIViewController *root);
 
 /// 本次要托管的目标 App。读 ~/Library/Preferences/com.yxh41.slip.target 纯文本，
 /// 未配置时默认 Safari。写目标时只写这一行 bundleID，不带引号与换行也行。

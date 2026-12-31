@@ -238,7 +238,8 @@ static void SLSlEndDockTapSuppression(void);
 @implementation SLDockSystemGestureDelegate
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch {
     if (g != sSlDockSystemGesture) return NO;
-    CGPoint p = [touch locationInView:nil];
+    // v0.1.122：真横屏时系统手势点在竖屏窗口坐标里，先转逻辑屏坐标再判浮窗控制区
+    CGPoint p = SLDisplayLogicalPointFromWindowPoint([touch locationInView:nil]);
     BOOL dock = [SLWindow hasDockedTapAtPoint:p];
     BOOL ctrl = [SLWindow hasSlipControlAtPoint:p];
     // v0.1.88：底角手势触发区也认领这根手指（抢流）。悬挂卡命中时让位给吞串路径，
@@ -249,7 +250,7 @@ static void SLSlEndDockTapSuppression(void);
 }
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
     if (g != sSlDockSystemGesture) return NO;
-    CGPoint p = [g locationInView:nil];
+    CGPoint p = SLDisplayLogicalPointFromWindowPoint([g locationInView:nil]);
     BOOL dock = [SLWindow hasDockedTapAtPoint:p];
     BOOL ctrl = [SLWindow hasSlipControlAtPoint:p];
     BOOL radial = !dock && [SLWindow hasRadialCornerAtPoint:p];
@@ -258,7 +259,7 @@ static void SLSlEndDockTapSuppression(void);
 }
 - (void)handleDockGesture:(UILongPressGestureRecognizer *)g {
     if (g != sSlDockSystemGesture) return;
-    CGPoint p = [g locationInView:nil];
+    CGPoint p = SLDisplayLogicalPointFromWindowPoint([g locationInView:nil]);
     if (g.state == UIGestureRecognizerStateBegan) {
         if ([SLWindow hasDockedTapAtPoint:p] && ![SLWindow hasSlipControlAtPoint:p]) {
             sSlDockGestureDriving = YES;
@@ -282,7 +283,7 @@ static void SLSlEndDockTapSuppression(void);
             SLSlArcReset();
             sSlArcDown = p;
             BOOL left = NO;
-            SLRadialHitCorner(p, [UIScreen mainScreen].bounds.size, &left);
+            SLRadialHitCorner(p, SLDisplayLogicalSize(), &left);
             sSlArcLeft = left;
             sSlArcTracking = YES;
             sSlArcFanActive = NO;
@@ -348,7 +349,6 @@ static void SLSlEndDockTapSuppression(void);
                 // 接管后取消送往视图/前台 App 的触摸（判定期间保持 NO 不挡输入）
                 g.cancelsTouchesInView = YES;
                 [[SLFanMenu shared] showLeftCorner:sSlArcLeft atPoint:p];
-                SLSlCornerFeedback();   // v0.1.117：底角手势达标触发震动（系统通道）
                 if (sSlArcClaimLogCount < 16) {
                     sSlArcClaimLogCount++;
                     SLLog(@"[radial] 系统通道 角手势开始 角=%@ 起点=(%.0f,%.0f) inward=%.0f upward=%.0f",
@@ -465,7 +465,7 @@ static void SLSlRegisterHomeSwipeSystemGesture(void);
     if (event.type == UIEventTypeTouches) {
         for (UITouch *t in event.allTouches) {
             if (t.phase != UITouchPhaseBegan) continue;
-            CGPoint p = [t locationInView:nil];
+            CGPoint p = SLDisplayLogicalPointFromWindowPoint([t locationInView:nil]);
             if (![SLWindow hasDockedTapAtPoint:p]) continue;
             sSlDockClaimedTouch = nil;
             sSlDockClaimedStart = p;
@@ -577,6 +577,8 @@ static BOOL SLHomeDockOverlayWindowVisible(void) {
 
 /// 守门：没开着小窗 + 未锁屏 + 无选择器/设置页 + 前台是普通 App（不是 SpringBoard / 桌面）。
 static BOOL SLHomeDockEligible(void) {
+    // v0.1.122：真横屏下系统主屏手势方向/坐标均不同，上滑停驻先停用（竖屏保持原样）
+    if (SLDisplayRotationMode() != 0) return NO;
     if ([SLWindow hasOpenWindow]) return NO;
     if (SLHomeDockLocked()) return NO;
     if (SLHomeDockOverlayWindowVisible()) return NO;

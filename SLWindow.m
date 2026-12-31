@@ -856,11 +856,13 @@ static void SLEnsureTopRightHintWindow(void) {
     w.windowLevel = UIWindowLevelAlert + 91.0;
     w.backgroundColor = [UIColor clearColor];
     w.userInteractionEnabled = NO;
-    UIViewController *vc = [[UIViewController alloc] initWithNibName:nil bundle:nil];
+    UIViewController *vc = SLCreateStageViewController();   // v0.1.122：逻辑画布控制器（真横屏自动旋转校正）
     vc.view.backgroundColor = [UIColor clearColor];
     vc.view.userInteractionEnabled = NO;
     w.rootViewController = vc;
-    SLDockHintView *hint = [[SLDockHintView alloc] initWithFrame:SLTopRightHintFrameForBounds(b)];
+    // v0.1.122：真横屏时提示窗按逻辑画布旋转，提示框贴逻辑屏右上角
+    SLApplyDisplayLogicalOrientation(vc.view, b.size);
+    SLDockHintView *hint = [[SLDockHintView alloc] initWithFrame:SLTopRightHintFrameForBounds(vc.view.bounds)];
     [vc.view addSubview:hint];
     w.hidden = YES;
     sSLTopRightHintWindow = w;
@@ -1416,7 +1418,7 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     for (NSInteger slot = 0; slot < SLMaxWindows; slot++) {
         SLWindow *w = [self windowForSlot:slot];
         if (!w->_open || w->_closing || w.hidden) continue;
-        CGPoint p = [w convertPoint:point fromView:nil];
+        CGPoint p = point;   // v0.1.122：调用方已转逻辑屏坐标
         SLControlKind kind = SLControlKindNone;
         if (w->_state == SLWindowStateStowed) {
             if (CGRectContainsPoint([w stowBarHitFrame], p)) kind = SLControlKindStow;
@@ -1489,7 +1491,7 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     [w sl_suspendLocalControls];
     if (kind == SLControlKindCornerRight || kind == SLControlKindCornerLeft) {
         // v0.1.90 圆弧默认隐藏、碰到才显示；App 前台 sendEvent 可能收不到 ⇒ 全局通道按下即亮出
-        CGPoint lp = [w convertPoint:point toView:w.rootViewController.view];
+        CGPoint lp = point;
         [w sl_revealGripsAtPoint:lp];
     }
     if (sSLGlobalCtlLogCount < 12) {
@@ -1506,8 +1508,8 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     if (sSLGlobalCtlKind == SLControlKindExitLandscape) return;
     SLGlobalCtlSamplePoint(point);
     CGFloat dist = hypot(point.x - sSLGlobalCtlDown.x, point.y - sSLGlobalCtlDown.y);
-    CGPoint viewP = [w convertPoint:point toView:w.rootViewController.view];
-    CGPoint downView = [w convertPoint:sSLGlobalCtlDown toView:w.rootViewController.view];
+    CGPoint viewP = point;
+    CGPoint downView = sSLGlobalCtlDown;
     CGPoint t = CGPointMake(viewP.x - downView.x, viewP.y - downView.y);
     BOOL isCorner = (sSLGlobalCtlKind == SLControlKindCornerRight || sSLGlobalCtlKind == SLControlKindCornerLeft);
     if (!sSLGlobalCtlDriving) {
@@ -1543,8 +1545,8 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     sSLGlobalCtlEnded = YES;
     BOOL alive = (w->_open && !w->_closing);
     if (alive) {
-        CGPoint viewP = [w convertPoint:point toView:w.rootViewController.view];
-        CGPoint downView = [w convertPoint:sSLGlobalCtlDown toView:w.rootViewController.view];
+        CGPoint viewP = point;
+        CGPoint downView = sSLGlobalCtlDown;
         CGPoint t = CGPointMake(viewP.x - downView.x, viewP.y - downView.y);
         BOOL isCorner = (kind == SLControlKindCornerRight || kind == SLControlKindCornerLeft);
         if (driving) {
@@ -1583,7 +1585,7 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     for (NSInteger slot = 0; slot < SLMaxWindows; slot++) {
         SLWindow *w = [self windowForSlot:slot];
         if (!w->_open || w->_closing || w.hidden) continue;
-        CGPoint p = [w convertPoint:point fromView:nil];
+        CGPoint p = point;   // v0.1.122：调用方已转逻辑屏坐标
         if (w->_state == SLWindowStateStowed) {
             // v0.1.92：收纳细条不属于浮卡态（cornerGripsVisible=NO），先判细条再判圆弧可见性
             if (CGRectContainsPoint([w stowBarHitFrame], p)) return YES;
@@ -1616,7 +1618,7 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
 + (BOOL)hasRadialCornerAtPoint:(CGPoint)point {
     if (!SLRadialEnabled()) return NO;
     if (SLCornerGesturePaused(NULL, NULL)) return NO;
-    return SLRadialHitCorner(point, [UIScreen mainScreen].bounds.size, NULL);
+    return SLRadialHitCorner(point, SLDisplayLogicalSize(), NULL);
 }
 
 /// v0.1.55：是否已有打开的 Slip 窗口（后台上滑停驻手势的门闩：有小窗时让系统主屏手势照常走）。
@@ -1942,6 +1944,68 @@ static NSTimer *sSLDedupeTimer = nil;
     }
 }
 
+/// v0.1.122：真屏幕横屏（系统显示方向 3/4）逻辑画布适配。
+/// rootViewController.view 在真横屏时变成 844×390 逻辑屏并旋转 ±90° 铺满竖屏窗口，
+/// Slip 的卡片/挂靠/细条/命中全部用「逻辑屏坐标」计算（[self slScreenSize] / [self slScreenBounds]）。
+- (void)sl_applyDisplayOrientation {
+    UIView *root = self.rootViewController.view;
+    if (!root) return;
+    CGSize win = self.bounds.size;
+    if (win.width < 100.0 || win.height < 100.0) win = SLDisplayPortraitSize();
+    SLApplyDisplayLogicalOrientation(root, win);
+}
+
+- (CGSize)slScreenSize {
+    UIView *root = self.rootViewController.view;
+    CGSize s = root ? root.bounds.size : CGSizeZero;
+    if (s.width < 100.0 || s.height < 100.0) s = SLDisplayLogicalSize();
+    return s;
+}
+
+- (CGRect)slScreenBounds {
+    return (CGRect){ CGPointZero, [self slScreenSize] };
+}
+
+/// 方向切换后重新套用逻辑画布并重排卡片（挂靠 → 重新落位；浮卡 → 夹回逻辑屏并重新适配缩放）。
+- (void)sl_displayOrientationDidChange {
+    [self sl_applyDisplayOrientation];
+    CGSize s = [self slScreenSize];
+    if (SLWindowStateIsDocked(_state)) {
+        [self applyCardVisualFrame:[self dockFrame:_state]];
+    } else if (_state == SLWindowStateFloat && !_videoLandscape && !_keyboardFullscreen) {
+        CGRect vis = [self visualCardFrame];
+        CGPoint c = CGPointMake(CGRectGetMidX(vis), CGRectGetMidY(vis));
+        c.x = MAX(0.0, MIN(s.width, c.x));
+        c.y = MAX(0.0, MIN(s.height, c.y));
+        [self applyCardVisualFrame:[self floatFrameAtCenter:c]];
+    } else {
+        [self syncChromeFrame];
+    }
+    SLLog(@"[window] 真横屏重排 逻辑屏=%.0fx%.0f 状态=%ld 卡=%@ 槽=%ld",
+          s.width, s.height, (long)_state, NSStringFromCGRect([self visualCardFrame]), (long)_slot);
+}
+
++ (void)sl_startDisplayOrientationWatch {
+    static BOOL sStarted = NO;
+    if (sStarted) return;
+    sStarted = YES;
+    static NSInteger sLastMode = 0;
+    sLastMode = SLDisplayRotationMode();
+    NSTimer *timer = [NSTimer scheduledTimerWithTimeInterval:0.30 repeats:YES block:^(NSTimer *t) {
+        NSInteger m = SLDisplayRotationMode();
+        if (m == sLastMode) return;
+        NSInteger old = sLastMode;
+        sLastMode = m;
+        CGSize ls = SLDisplayLogicalSize();
+        SLLog(@"[window] 真横屏切换 mode=%ld⇒%ld 逻辑屏=%.0fx%.0f", (long)old, (long)m, ls.width, ls.height);
+        for (NSInteger slot = 0; slot < SLMaxWindows; slot++) {
+            SLWindow *w = [SLWindow windowForSlot:slot];
+            if (w && w->_open && !w->_closing) [w sl_displayOrientationDidChange];
+        }
+    }];
+    (void)timer;
+}
+
 - (instancetype)initWithSlot:(NSInteger)slot {
     UIWindowScene *scene = nil;
     for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
@@ -1966,15 +2030,17 @@ static NSTimer *sSLDedupeTimer = nil;
         self.hidden = YES;
         self.userInteractionEnabled = YES;
 
-        UIViewController *vc = [[UIViewController alloc] initWithNibName:nil bundle:nil];
+        UIViewController *vc = SLCreateStageViewController();   // v0.1.122：逻辑画布控制器（真横屏自动旋转校正）
         vc.view.backgroundColor = [UIColor clearColor];
         vc.view.userInteractionEnabled = YES;
         self.rootViewController = vc;
+        [self sl_applyDisplayOrientation];   // v0.1.122：真横屏时 rootView = 844×390 逻辑画布
+        [SLWindow sl_startDisplayOrientationWatch];
 
         CGSize canvas = SLSceneCanvasSize();
         CGSize floatSize = SLCardFloatSize();
         _card = [[SLCardView alloc] initWithFrame:(CGRect){ CGPointZero, floatSize } canvasSize:canvas];
-        _card.center = CGPointMake(self.bounds.size.width / 2.0, self.bounds.size.height / 2.0);
+        _card.center = CGPointMake([self slScreenSize].width / 2.0, [self slScreenSize].height / 2.0);
         [vc.view addSubview:_card];
 
         // v0.1.21：极简可见拉条（纯视觉、不参与命中），几何由 syncChromeFrame 贴到卡片顶内侧。
@@ -2084,7 +2150,7 @@ static NSTimer *sSLDedupeTimer = nil;
 /// 上方也放不下（卡片顶贴刘海/状态栏）时仍保底放下方（handleHostFrame 会夹回屏内）。
 - (BOOL)handleGoesBelowForCardFrame:(CGRect)cf {
     CGFloat top = CGRectGetMinY(cf);
-    CGFloat bottom = self.bounds.size.height - CGRectGetMaxY(cf);
+    CGFloat bottom = [self slScreenSize].height - CGRectGetMaxY(cf);
     CGFloat need = SLHandleHeight + SLHandleGap;
     // 当前在下方 ⇒ 底缝 <36pt 才翻上；当前在上方 ⇒ 底缝 >=52pt 才回到下方
     CGFloat margin = _handleAtBottom ? SLHandleFlipBottomMargin : (SLHandleFlipBottomMargin + 16.0);
@@ -2097,7 +2163,7 @@ static NSTimer *sSLDedupeTimer = nil;
     CGFloat y = below ? (CGRectGetMaxY(cf) + SLHandleGap)
                       : (CGRectGetMinY(cf) - SLHandleGap - SLHandleHeight);
     // v0.1.32：翻到底部后若卡片太大顶出屏幕，夹回屏内保证把手始终可抓
-    CGFloat maxY = self.bounds.size.height - SLHandleHeight;
+    CGFloat maxY = [self slScreenSize].height - SLHandleHeight;
     if (maxY > 0.0) y = MAX(0.0, MIN(maxY, y));
     return CGRectMake(round(CGRectGetMidX(cf) - SLHandleWidth / 2.0), round(y),
                       SLHandleWidth, SLHandleHeight);
@@ -2272,7 +2338,7 @@ static NSTimer *sSLDedupeTimer = nil;
 
 /// D1：右侧收纳细条，贴边居中（8x96）；v0.1.36（P0-2）槽 1 下移 120pt，两窗同时收纳时两条完全分开。
 - (CGRect)stowBarFrame {
-    CGSize s = self.bounds.size;
+    CGSize s = [self slScreenSize];
     CGFloat y = round((s.height - SLStowBarHeight) / 2.0) + (_slot == 1 ? SLStowBarSlotOffset : 0.0);
     return CGRectMake(round(s.width - SLStowBarWidth - 2.0), y, SLStowBarWidth, SLStowBarHeight);
 }
@@ -2293,11 +2359,11 @@ static NSTimer *sSLDedupeTimer = nil;
     return CGRectGetMinX(cf) <= SLCornerGripEdgeDist;
 }
 - (BOOL)nearRightScreenEdgeForCardFrame:(CGRect)cf {
-    return (self.bounds.size.width - CGRectGetMaxX(cf)) <= SLCornerGripEdgeDist;
+    return ([self slScreenSize].width - CGRectGetMaxX(cf)) <= SLCornerGripEdgeDist;
 }
 /// v0.1.39：卡片快贴到底部（<=44pt）时两枚圆弧都不显示（底角弧会挤到 Home 条/屏边）。
 - (BOOL)nearBottomScreenEdgeForCardFrame:(CGRect)cf {
-    return (self.bounds.size.height - CGRectGetMaxY(cf)) <= SLCornerGripEdgeDist;
+    return ([self slScreenSize].height - CGRectGetMaxY(cf)) <= SLCornerGripEdgeDist;
 }
 - (BOOL)cornerGripRightVisibleForCardFrame:(CGRect)cf {
     if (![self cornerGripsVisible]) return NO;
@@ -2392,7 +2458,7 @@ static NSTimer *sSLDedupeTimer = nil;
             // 不再当成一次真正的翻面打「把手位置 上=-174」噪声日志
             if (_open && !_closing && !self.hidden) {
                 CGFloat top = CGRectGetMinY(cf);
-                CGFloat bottom = self.bounds.size.height - CGRectGetMaxY(cf);
+                CGFloat bottom = [self slScreenSize].height - CGRectGetMaxY(cf);
                 SLLog(@"[window] 把手位置 ⇒ %@ 槽=%ld 上=%.0f 下=%.0f",
                       below ? @"卡片下方（默认）" : @"卡片上方（靠底自动翻转）",
                       (long)_slot, top, bottom);
@@ -2535,7 +2601,7 @@ static NSTimer *sSLDedupeTimer = nil;
 /// v0.1.44：悬挂态点按认领区——卡片本体 + 四周 10pt 手指容差；底边最多到 屏高-34（不压 Home 条）。
 - (CGRect)dockedTapFrameForCardFrame:(CGRect)card {
     CGFloat padTop = card.origin.y - SLDockedTapPad;
-    CGFloat maxBottom = MAX(CGRectGetMaxY(card), self.bounds.size.height - 34.0);
+    CGFloat maxBottom = MAX(CGRectGetMaxY(card), [self slScreenSize].height - 34.0);
     CGFloat bottom = MIN(CGRectGetMaxY(card) + SLDockedTapPad, maxBottom);
     return CGRectMake(card.origin.x - SLDockedTapPad, padTop,
                       card.size.width + SLDockedTapPad * 2.0, bottom - padTop);
@@ -2680,7 +2746,14 @@ static NSTimer *sSLDedupeTimer = nil;
 - (CGSize)scaledFloatSize {
     CGSize base = _card.bounds.size;
     CGFloat s = [self effectiveCardScale];
-    return CGSizeMake(round(base.width * s), round(base.height * s));
+    CGSize sz = CGSizeMake(round(base.width * s), round(base.height * s));
+    // v0.1.122：真横屏逻辑屏（844×390）下浮卡高度会超出屏幕 ⇒ 按逻辑屏等比收进来
+    CGSize scr = [self slScreenSize];
+    if (scr.width > 10.0 && scr.height > 10.0 && sz.width > 0.0 && sz.height > 0.0) {
+        CGFloat fit = MIN((scr.width - 16.0) / sz.width, (scr.height - 16.0) / sz.height);
+        if (fit < 1.0) sz = CGSizeMake(round(sz.width * fit), round(sz.height * fit));
+    }
+    return sz;
 }
 
 /// v0.1.36（P0-1）：槽 1 的开局/回浮卡位置相对居中向右下错开，避免与槽 0 完全叠死。
@@ -2695,13 +2768,13 @@ static NSTimer *sSLDedupeTimer = nil;
     CGFloat x = CGRectGetMaxX(cf) - w;
     CGFloat y = CGRectGetMinY(cf) - h - 6.0;
     if (y < 4.0) y = CGRectGetMaxY(cf) + 6.0;
-    x = MAX(4.0, MIN(self.bounds.size.width - w - 4.0, x));
-    y = MAX(4.0, MIN(self.bounds.size.height - h - 4.0, y));
+    x = MAX(4.0, MIN([self slScreenSize].width - w - 4.0, x));
+    y = MAX(4.0, MIN([self slScreenSize].height - h - 4.0, y));
     return CGRectMake(round(x), round(y), w, h);
 }
 
 - (CGRect)floatFrame {
-    CGSize s = self.bounds.size;
+    CGSize s = [self slScreenSize];
     CGSize f = [self scaledFloatSize];
     CGPoint off = [self slotSpawnOffset];
     CGFloat x = round((s.width - f.width) / 2.0 + off.x);
@@ -2715,7 +2788,7 @@ static NSTimer *sSLDedupeTimer = nil;
 
 /// v0.1.23：以当前中心摆放浮卡尺寸并夹回屏内，松手不再强制弹回屏幕正中。
 - (CGRect)floatFrameAtCenter:(CGPoint)center {
-    CGSize s = self.bounds.size;
+    CGSize s = [self slScreenSize];
     CGSize f = [self scaledFloatSize];
     CGFloat x = MAX(f.width / 2.0, MIN(s.width - f.width / 2.0, center.x));
     CGFloat y = MAX(f.height / 2.0, MIN(s.height - f.height / 2.0, center.y));
@@ -2723,7 +2796,7 @@ static NSTimer *sSLDedupeTimer = nil;
 }
 
 - (CGRect)dockFrame:(SLWindowState)side {
-    CGSize s = self.bounds.size;
+    CGSize s = [self slScreenSize];
     CGSize canvas = SLSceneCanvasSize();
     // v0.1.38：挂靠（悬挂在角落）固定最小尺寸，不随 cardScale / 拉伸变化。
     // v0.1.40：再缩小到 SLDockedScale=0.46 ⇒ 72×156（悬挂态只看不操作，点一下回浮卡）
@@ -3150,11 +3223,11 @@ static NSTimer *sSLDedupeTimer = nil;
             if (style == SLCloseStyleExpand && !keep) {
                 // 把手下滑展开用纯黑垫底（真实全屏尚未起来，卡片等比放大铺满全屏后由真实 App 顶替）
                 if (!_morphBackdrop) {
-                    _morphBackdrop = [[UIView alloc] initWithFrame:self.bounds];
+                    _morphBackdrop = [[UIView alloc] initWithFrame:[self slScreenBounds]];
                     _morphBackdrop.backgroundColor = [UIColor blackColor];
                     _morphBackdrop.userInteractionEnabled = NO;
                 }
-                _morphBackdrop.frame = self.bounds;
+                _morphBackdrop.frame = [self slScreenBounds];
                 _morphBackdrop.hidden = NO;
                 _morphBackdrop.alpha = (_swipeMorphMode == 2) ? _swipeMorphProgress : 0.0;
                 [self.rootViewController.view insertSubview:_morphBackdrop belowSubview:ghost];
@@ -3266,12 +3339,12 @@ static NSTimer *sSLDedupeTimer = nil;
                                        UIViewAnimationOptionAllowUserInteraction
                             animations:^{
                 if (ghost) {
-                    ghost.frame = self.bounds;
+                    ghost.frame = [self slScreenBounds];
                     ghost.layer.cornerRadius = 0.0;
                     ghost.alpha = 0.0;
                 } else {
-                    _card.center = CGPointMake(CGRectGetMidX(self.bounds), CGRectGetMidY(self.bounds));
-                    CGFloat fullScale = self.bounds.size.width / MAX(1.0, _card.bounds.size.width);
+                    _card.center = CGPointMake(CGRectGetMidX([self slScreenBounds]), CGRectGetMidY([self slScreenBounds]));
+                    CGFloat fullScale = [self slScreenSize].width / MAX(1.0, _card.bounds.size.width);
                     _card.transform = CGAffineTransformMakeScale(fullScale, fullScale);
                     _card.layer.cornerRadius = 0.0;
                     _card.alpha = 0.0;
@@ -3302,7 +3375,7 @@ static NSTimer *sSLDedupeTimer = nil;
                                options:UIViewAnimationOptionBeginFromCurrentState |
                                        UIViewAnimationOptionAllowUserInteraction
                             animations:^{
-                ghost.frame = self.bounds;
+                ghost.frame = [self slScreenBounds];
                 ghost.layer.cornerRadius = 0.0;
                 if (self->_morphBackdrop) self->_morphBackdrop.alpha = 1.0;
             } completion:^(BOOL finished) {
@@ -3319,8 +3392,8 @@ static NSTimer *sSLDedupeTimer = nil;
                                options:UIViewAnimationOptionBeginFromCurrentState |
                                        UIViewAnimationOptionAllowUserInteraction
                             animations:^{
-                _card.center = CGPointMake(CGRectGetMidX(self.bounds), CGRectGetMidY(self.bounds));
-                CGFloat fullScale = self.bounds.size.width / MAX(1.0, _card.bounds.size.width);
+                _card.center = CGPointMake(CGRectGetMidX([self slScreenBounds]), CGRectGetMidY([self slScreenBounds]));
+                CGFloat fullScale = [self slScreenSize].width / MAX(1.0, _card.bounds.size.width);
                 _card.transform = CGAffineTransformMakeScale(fullScale, fullScale);
                 _card.layer.cornerRadius = 0.0;
                 if (self->_morphBackdrop) self->_morphBackdrop.alpha = 1.0;
@@ -3535,12 +3608,12 @@ static NSTimer *sSLDedupeTimer = nil;
     _swipeMorphBaseRadius = _card.layer.cornerRadius;
     if (_swipeMorphMode == 2) {
         if (!_morphBackdrop) {
-            _morphBackdrop = [[UIView alloc] initWithFrame:self.bounds];
+            _morphBackdrop = [[UIView alloc] initWithFrame:[self slScreenBounds]];
             _morphBackdrop.backgroundColor = [UIColor blackColor];
             _morphBackdrop.userInteractionEnabled = NO;
             [self.rootViewController.view insertSubview:_morphBackdrop belowSubview:_card];
         }
-        _morphBackdrop.frame = self.bounds;
+        _morphBackdrop.frame = [self slScreenBounds];
         _morphBackdrop.hidden = NO;
         _morphBackdrop.alpha = 0.0;
     }
@@ -3553,7 +3626,7 @@ static NSTimer *sSLDedupeTimer = nil;
 - (void)sl_swipeMorphUpdate:(CGPoint)t {
     if (_swipeMorphMode == 0) return;
     CGFloat dist = (_swipeMorphMode == 1) ? SLSwipeMorphUpDistance
-                  : MAX(180.0, self.bounds.size.height - CGRectGetMaxY(_swipeMorphBaseFrame));
+                  : MAX(180.0, [self slScreenSize].height - CGRectGetMaxY(_swipeMorphBaseFrame));
     // v0.1.74：按快滑方向算有符号进度——反向移动会回退，不再累计绝对值导致误完成
     CGFloat signedDelta = (t.y - _swipeTriggerY) * _swipeMorphDir;
     CGFloat driftX = fabs(t.x - _swipeMorphTriggerX);
@@ -3595,7 +3668,7 @@ static NSTimer *sSLDedupeTimer = nil;
         _cornerGripL.alpha = 0.0;
     } else {
         // 下滑：卡片四边等比插值到整屏，圆角线性归零，黑垫同步淡入（OPPO 小窗展开同款）
-        CGRect scr = self.bounds;
+        CGRect scr = [self slScreenBounds];
         CGFloat w = bf.size.width + (scr.size.width - bf.size.width) * p;
         CGFloat h = bf.size.height + (scr.size.height - bf.size.height) * p;
         CGFloat x = bf.origin.x + (scr.origin.x - bf.origin.x) * p;
@@ -3812,7 +3885,7 @@ static NSTimer *sSLDedupeTimer = nil;
 - (CGFloat)maxCardScaleForState:(SLWindowState)state {
     CGFloat baseW = SLWindowStateIsDocked(state)
                     ? SLDockedWidth() : _card.bounds.size.width;
-    CGFloat maxByScreen = (self.bounds.size.width - 8.0) / MAX(1.0, baseW);
+    CGFloat maxByScreen = ([self slScreenSize].width - 8.0) / MAX(1.0, baseW);
     return MIN(SLCardScaleMax, maxByScreen);
 }
 
@@ -3835,8 +3908,8 @@ static NSTimer *sSLDedupeTimer = nil;
     _scalePreview = cardScale;
     CGSize v = [self visualSizeForCardScale:cardScale state:_state];
     CGRect s = _resizeStartFrame;
-    CGFloat sw = self.bounds.size.width;
-    CGFloat sh = self.bounds.size.height;
+    CGFloat sw = [self slScreenSize].width;
+    CGFloat sh = [self slScreenSize].height;
     CGRect f;
     if (_resizeRightCorner) {
         f = CGRectMake(s.origin.x, s.origin.y, v.width, v.height);
@@ -4145,8 +4218,8 @@ static NSTimer *sSLDedupeTimer = nil;
         CGPoint c = _dragStartCenter;
         c.x += t.x; c.y += t.y;
         // 不允许拖出屏幕（按当前可视尺寸夹取）
-        c.x = MAX(_dragVisualSize.width / 2.0, MIN(self.bounds.size.width - _dragVisualSize.width / 2.0, c.x));
-        c.y = MAX(_dragVisualSize.height / 2.0, MIN(self.bounds.size.height - _dragVisualSize.height / 2.0, c.y));
+        c.x = MAX(_dragVisualSize.width / 2.0, MIN([self slScreenSize].width - _dragVisualSize.width / 2.0, c.x));
+        c.y = MAX(_dragVisualSize.height / 2.0, MIN([self slScreenSize].height - _dragVisualSize.height / 2.0, c.y));
         _card.center = c;
         // v0.1.55：上滑停驻小窗 —— 拖动中卡片进入右上角悬挂提示投放区 ⇒ 提示高亮「松手悬挂」
         if (_dockHintActive) {
@@ -4175,8 +4248,8 @@ static NSTimer *sSLDedupeTimer = nil;
     // v0.1.114：横屏宽条松手 ⇒ 停在当前中心（不吸附/不收纳/不快滑切形态）
     if (_videoLandscape) {
         CGPoint c = _card.center;
-        c.x = MAX(_dragVisualSize.width / 2.0, MIN(self.bounds.size.width - _dragVisualSize.width / 2.0, c.x));
-        c.y = MAX(_dragVisualSize.height / 2.0, MIN(self.bounds.size.height - _dragVisualSize.height / 2.0, c.y));
+        c.x = MAX(_dragVisualSize.width / 2.0, MIN([self slScreenSize].width - _dragVisualSize.width / 2.0, c.x));
+        c.y = MAX(_dragVisualSize.height / 2.0, MIN([self slScreenSize].height - _dragVisualSize.height / 2.0, c.y));
         _card.center = c;
         [self syncChromeFrame];
         SLLog(@"[window] 横屏宽条拖动松手 停在=(%.0f,%.0f) 宽=%.0f 槽=%ld",
@@ -4224,8 +4297,8 @@ static NSTimer *sSLDedupeTimer = nil;
         }
     }
     CGRect cur = [self visualCardFrame];
-    CGFloat sw = self.bounds.size.width;
-    CGFloat sh = self.bounds.size.height;
+    CGFloat sw = [self slScreenSize].width;
+    CGFloat sh = [self slScreenSize].height;
     // v0.1.23：放宽吸附缝（左右<=80、底<=100；居中浮卡底缝=118 不会误吸），
     // 非靠角松手不再弹回屏幕正中，而是以当前中心保持浮卡尺寸自由停留。
     CGFloat gapLeft = CGRectGetMinX(cur);
@@ -4283,7 +4356,7 @@ static NSTimer *sSLDedupeTimer = nil;
 /// v0.1.101：键盘结束帧是否仍与屏幕相交（隐藏时系统给出的结束帧在屏外 / 高度 0）。
 - (BOOL)sl_keyboardEndFrameVisible:(CGRect)frame {
     if (CGRectIsNull(frame) || CGRectIsEmpty(frame)) return NO;
-    CGRect bounds = self.bounds;
+    CGRect bounds = [self slScreenBounds];
     CGRect inter = CGRectIntersection(bounds, frame);
     if (CGRectIsNull(inter) || CGRectIsEmpty(inter)) return NO;
     return CGRectGetHeight(inter) > 1.0 && CGRectGetWidth(inter) > 1.0;
@@ -4358,7 +4431,7 @@ static NSTimer *sSLDedupeTimer = nil;
     [clipLayer removeAllAnimations];
 
     // 2) 目标几何与圆角
-    CGRect target = expand ? self.bounds : [self floatFrame];
+    CGRect target = expand ? [self slScreenBounds] : [self floatFrame];
     CGFloat targetRadius = expand ? 0.0 : SLCardCornerRadius();
     CGPoint targetCenter = CGPointMake(CGRectGetMidX(target), CGRectGetMidY(target));
     CGFloat scale = (cardBounds.size.width > 0.0) ? target.size.width / cardBounds.size.width : 1.0;
@@ -4519,7 +4592,7 @@ static NSTimer *sSLDedupeTimer = nil;
     CGRect target;
     if (expand) {
         CGSize cs = SLVideoLandscapeCardSize();
-        CGSize sz = self.bounds.size;
+        CGSize sz = [self slScreenSize];
         target = CGRectMake(round((sz.width - cs.width) / 2.0), round((sz.height - cs.height) / 2.0),
                             cs.width, cs.height);
     } else {
@@ -4789,7 +4862,6 @@ static NSTimer *sSLDedupeTimer = nil;
         case UIGestureRecognizerStateBegan: {
             _fanActive = YES;
             [[SLFanMenu shared] showLeftCorner:g.leftCorner atPoint:p];
-            SLSlCornerFeedback();   // v0.1.117：底角手势达标触发震动
             SLLog(@"[radial] 角手势开始 角=%@ 起点=(%.0f,%.0f)",
                   g.leftCorner ? @"左下" : @"右下", g.downPoint.x, g.downPoint.y);
             break;

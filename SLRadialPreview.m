@@ -160,7 +160,8 @@
     CGRect b = self.bounds;
     if (b.size.width < 20.0 || b.size.height < 20.0) return;
 
-    CGSize screen = [UIScreen mainScreen].bounds.size;
+    // v0.1.122：全屏叠加层已旋转到逻辑画布，用自身 bounds（逻辑屏 844×390）；设置页内预览仍用竖屏屏尺寸
+    CGSize screen = self.fullScreen ? self.bounds.size : [UIScreen mainScreen].bounds.size;
     if (screen.width < 1.0 || screen.height < 1.0) return;
     CGContextRef ctx = UIGraphicsGetCurrentContext();
     if (!ctx) return;

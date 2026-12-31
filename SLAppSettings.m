@@ -716,8 +716,10 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
     _window.backgroundColor = [UIColor systemBackgroundColor];
 
     _controller = [[SLAppSettingsController alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:_controller];
+    UINavigationController *nav = SLCreateStageNavigationController(_controller);   // v0.1.122：逻辑画布导航控制器
     _window.rootViewController = nav;
+    // v0.1.122：真横屏时全屏页面按逻辑画布（844×390）旋转铺满
+    SLApplyDisplayLogicalOrientation(nav.view, scene ? scene.coordinateSpace.bounds.size : SLDisplayPortraitSize());
 
     UIWindow *prev = _window.isKeyWindow ? nil : (scene.keyWindow ?: [UIApplication sharedApplication].keyWindow);
     _previousKeyWindow = (prev && prev != _window) ? prev : nil;

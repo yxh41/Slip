@@ -46,11 +46,12 @@
     // 不接收任何触摸：触摸事件直接落到下面的设置页
     _window.userInteractionEnabled = NO;
 
-    UIViewController *vc = [[UIViewController alloc] init];
+    UIViewController *vc = SLCreateStageViewController();   // v0.1.122：逻辑画布控制器
     vc.view.backgroundColor = [UIColor clearColor];
     vc.view.userInteractionEnabled = NO;
-    vc.view.frame = _window.bounds;
     _window.rootViewController = vc;
+    // v0.1.122：真横屏时把根视图换成逻辑画布（844×390）并旋转铺满竖屏窗口
+    SLApplyDisplayLogicalOrientation(vc.view, _window.bounds.size);
 
     SLRadialRangePreviewView *pv = [[SLRadialRangePreviewView alloc] initWithFrame:vc.view.bounds];
     pv.fullScreen = YES;         // 1:1 真实尺寸

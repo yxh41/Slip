@@ -940,3 +940,158 @@ void SLSlSelectionFeedback(void) {
     }
 }
 
+
+#pragma mark - v0.1.122 真横屏逻辑画布
+
+/// 真横屏探测（FBInterfaceOrientationService.interfaceOrientation），30ms 缓存。
+NSInteger SLDisplayRotationMode(void) {
+    static CFAbsoluteTime sCachedAt = 0.0;
+    static NSInteger sCachedMode = 0;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (sCachedAt != 0.0 && now - sCachedAt < 0.03) return sCachedMode;
+    NSInteger mode = 0;
+    @try {
+        Class cls = NSClassFromString(@"FBInterfaceOrientationService");
+        id svc = nil;
+        if (cls && [cls respondsToSelector:@selector(sharedInstance)]) {
+            svc = ((id (*)(id, SEL))objc_msgSend)(cls, @selector(sharedInstance));
+        }
+        SEL sel = NSSelectorFromString(@"interfaceOrientation");
+        if (svc && [svc respondsToSelector:sel]) {
+            long o = ((long (*)(id, SEL))objc_msgSend)(svc, sel);
+            if (o == 3 || o == 4) mode = o;
+        }
+    } @catch (NSException *e) {
+        mode = 0;
+    }
+    if (mode == 0) {
+        // 兜底：前台 UIWindowScene 的界面方向
+        @try {
+            for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+                if (![sc isKindOfClass:[UIWindowScene class]]) continue;
+                UIInterfaceOrientation o = ((UIWindowScene *)sc).interfaceOrientation;
+                if (UIInterfaceOrientationIsLandscape(o)) {
+                    mode = (o == UIInterfaceOrientationLandscapeLeft) ? 3 : 4;
+                    break;
+                }
+            }
+        } @catch (NSException *e2) {}
+    }
+    // 若本进程场景本身已经按横屏尺寸布局（例如桌面允许旋转的机型），窗口坐标系已是横屏，
+    // 不需要也不应该再旋转画布 ⇒ 退回 0（此时 SLDisplayLogicalSize 直接返回当前宽屏尺寸）。
+    if (mode != 0) {
+        @try {
+            for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+                if (![sc isKindOfClass:[UIWindowScene class]]) continue;
+                CGSize cs = ((UIWindowScene *)sc).coordinateSpace.bounds.size;
+                if (cs.width > cs.height + 1.0 && cs.height > 10.0) { mode = 0; break; }
+            }
+        } @catch (NSException *e3) {}
+    }
+    sCachedAt = now;
+    sCachedMode = mode;
+    return mode;
+}
+
+CGSize SLDisplayPortraitSize(void) {
+    CGSize sz = CGSizeZero;
+    @try {
+        UIWindowScene *fallback = nil;
+        for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+            if (![sc isKindOfClass:[UIWindowScene class]]) continue;
+            UIWindowScene *ws = (UIWindowScene *)sc;
+            if (!fallback) fallback = ws;
+            if (ws.activationState == UISceneActivationStateForegroundActive) { fallback = ws; break; }
+        }
+        if (fallback) sz = fallback.coordinateSpace.bounds.size;
+    } @catch (NSException *e) {}
+    if (sz.width < 10.0 || sz.height < 10.0) {
+        CGRect sb = [UIScreen mainScreen].bounds;
+        sz = sb.size;
+    }
+    // 恒返回「竖屏（高>宽）」尺寸，不随系统旋转变化
+    return CGSizeMake(MIN(sz.width, sz.height), MAX(sz.width, sz.height));
+}
+
+CGSize SLDisplayLogicalSize(void) {
+    CGSize p = SLDisplayPortraitSize();
+    if (SLDisplayRotationMode() != 0) return CGSizeMake(p.height, p.width);
+    // 真横屏但场景本身已按横屏布局时：逻辑屏 = 当前场景宽屏尺寸
+    @try {
+        for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+            if (![sc isKindOfClass:[UIWindowScene class]]) continue;
+            CGSize cs = ((UIWindowScene *)sc).coordinateSpace.bounds.size;
+            if (cs.width > cs.height + 1.0 && cs.height > 10.0) return cs;
+        }
+    } @catch (NSException *e) {}
+    return p;
+}
+
+CGPoint SLDisplayLogicalPointFromWindowPoint(CGPoint p) {
+    NSInteger mode = SLDisplayRotationMode();
+    if (mode == 0) return p;
+    CGSize w = SLDisplayPortraitSize();
+    if (mode == 3) return CGPointMake(p.y, w.width - p.x);
+    if (mode == 4) return CGPointMake(w.height - p.y, p.x);
+    return p;
+}
+
+void SLApplyDisplayLogicalOrientation(UIView *rootView, CGSize windowSize) {
+    if (!rootView) return;
+    if (windowSize.width < 1.0 || windowSize.height < 1.0) return;
+    NSInteger mode = SLDisplayRotationMode();
+    CGSize want = (mode == 0) ? windowSize : CGSizeMake(windowSize.height, windowSize.width);
+    CGAffineTransform wantT = CGAffineTransformIdentity;
+    if (mode == 3) wantT = CGAffineTransformMakeRotation((CGFloat)M_PI_2);
+    else if (mode == 4) wantT = CGAffineTransformMakeRotation((CGFloat)-M_PI_2);
+    // 幂等：几何/旋转已正确就什么都不做（可安全地从 layout 回调里反复调用，不会形成布局死循环）
+    if (fabs(rootView.bounds.size.width - want.width) < 0.5 &&
+        fabs(rootView.bounds.size.height - want.height) < 0.5 &&
+        fabs(rootView.center.x - windowSize.width / 2.0) < 0.5 &&
+        fabs(rootView.center.y - windowSize.height / 2.0) < 0.5 &&
+        fabs(rootView.transform.a - wantT.a) < 0.0001 &&
+        fabs(rootView.transform.b - wantT.b) < 0.0001 &&
+        fabs(rootView.transform.c - wantT.c) < 0.0001 &&
+        fabs(rootView.transform.d - wantT.d) < 0.0001) {
+        return;
+    }
+    // 先撤 transform 再设 bounds/center，避免 UIKit 在非单位变换下处理 frame/bounds 的歧义
+    rootView.transform = CGAffineTransformIdentity;
+    rootView.bounds = (CGRect){ CGPointZero, want };
+    rootView.center = CGPointMake(windowSize.width / 2.0, windowSize.height / 2.0);
+    rootView.transform = wantT;
+}
+
+/// v0.1.122：逻辑画布控制器。UIKit 每次按「竖屏窗口尺寸」重排根视图后（首次显示、窗口尺寸变化等），
+/// 在 viewDidLayoutSubviews 里把根视图重新校正为逻辑画布（真横屏 = 转置尺寸 + ±90°），
+/// 竖屏时等同普通 UIViewController。
+@interface SLStageViewController : UIViewController
+@end
+@implementation SLStageViewController
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    UIView *win = self.view.window;
+    CGSize ws = win ? win.bounds.size : SLDisplayPortraitSize();
+    SLApplyDisplayLogicalOrientation(self.view, ws);
+}
+@end
+
+/// 同上，供导航控制器（应用选择器 / 设置页）作为窗口根控制器使用。
+@interface SLStageNavigationController : UINavigationController
+@end
+@implementation SLStageNavigationController
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    UIView *win = self.view.window;
+    CGSize ws = win ? win.bounds.size : SLDisplayPortraitSize();
+    SLApplyDisplayLogicalOrientation(self.view, ws);
+}
+@end
+
+UIViewController *SLCreateStageViewController(void) {
+    return [[SLStageViewController alloc] initWithNibName:nil bundle:nil];
+}
+
+UINavigationController *SLCreateStageNavigationController(UIViewController *root) {
+    return [[SLStageNavigationController alloc] initWithRootViewController:root];
+}

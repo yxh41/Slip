@@ -449,6 +449,7 @@ typedef struct {
 
 @implementation SLFanMenu {
     UIWindow *_window;
+    UIView *_stage;          // v0.1.122：逻辑画布容器（真横屏时整体旋转 ±90°）
     UIView *_dimView;
     UIVisualEffectView *_blurView;
     SLFanMenuView *_view;
@@ -559,32 +560,39 @@ typedef struct {
 
 - (void)ensureWindow:(BOOL)left size:(CGSize)size {
     UIWindowScene *scene = [self activeScene];
+    CGRect winFrame = scene ? scene.coordinateSpace.bounds : (CGRect){ CGPointZero, SLDisplayPortraitSize() };
     if (scene) _window = [[UIWindow alloc] initWithWindowScene:scene];
-    else _window = [[UIWindow alloc] initWithFrame:(CGRect){ CGPointZero, size }];
-    _window.frame = (CGRect){ CGPointZero, size };
+    else _window = [[UIWindow alloc] initWithFrame:winFrame];
+    _window.frame = winFrame;
     _window.windowLevel = UIWindowLevelStatusBar + 3.0;
     _window.backgroundColor = [UIColor clearColor];
     _window.userInteractionEnabled = NO;
+    // v0.1.122：所有菜单图层放进逻辑画布容器（bounds = 逻辑屏尺寸），真横屏时整体旋转 ±90°
+    _stage = [[UIView alloc] initWithFrame:(CGRect){ CGPointZero, size }];
+    _stage.backgroundColor = [UIColor clearColor];
+    _stage.userInteractionEnabled = NO;
+    [_window addSubview:_stage];
+    SLApplyDisplayLogicalOrientation(_stage, _window.bounds.size);
 
     NSInteger level = SLRadialBackdropLevel();
     if (level != 0) {
         if (level < 0) {
-            _dimView = [[UIView alloc] initWithFrame:_window.bounds];
+            _dimView = [[UIView alloc] initWithFrame:_stage.bounds];
             _dimView.backgroundColor = [UIColor blackColor];
             _dimView.userInteractionEnabled = NO;
-            [_window addSubview:_dimView];
+            [_stage addSubview:_dimView];
         } else {
             _blurView = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleDark]];
-            _blurView.frame = _window.bounds;
+            _blurView.frame = _stage.bounds;
             _blurView.userInteractionEnabled = NO;
-            [_window addSubview:_blurView];
-            _dimView = [[UIView alloc] initWithFrame:_window.bounds];
+            [_stage addSubview:_blurView];
+            _dimView = [[UIView alloc] initWithFrame:_stage.bounds];
             _dimView.backgroundColor = [UIColor blackColor];
             _dimView.userInteractionEnabled = NO;
-            [_window addSubview:_dimView];
+            [_stage addSubview:_dimView];
         }
     }
-    _view = [[SLFanMenuView alloc] initWithFrame:_window.bounds];
+    _view = [[SLFanMenuView alloc] initWithFrame:_stage.bounds];
     _view.backgroundColor = [UIColor clearColor];
     _view.userInteractionEnabled = NO;
     _view.items = _items;
@@ -593,7 +601,7 @@ typedef struct {
     _view.iconScale = 0.9;                 // Free: 起步 0.9 倍，末端回弹到 1
     _view.rings = _rings;
     _view.fingerActive = NO;
-    [_window addSubview:_view];
+    [_stage addSubview:_view];
     _window.hidden = NO;
 }
 
@@ -628,9 +636,8 @@ typedef struct {
     _generation++;
     _left = left;
     _items = [self buildItems:left];
-    CGSize size = [UIScreen mainScreen].bounds.size;
-    UIWindowScene *scene = [self activeScene];
-    if (scene) size = scene.coordinateSpace.bounds.size;
+    // v0.1.122：真横屏时按逻辑屏（844×390）做菜单几何，窗口内容器整体旋转
+    CGSize size = SLDisplayLogicalSize();
     _layout = SLRadialMakeLayout(size, left, (NSInteger)_items.count);
     _showing = YES;
     _retracting = NO;

@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.121）
+# 轻窗 Slip（PoC · v0.1.122）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -87,6 +87,15 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 `mszhangopopop/gracesplit`（收纳条形态）。
 
 ## 逐版记录
+
+- **v0.1.122**：真屏幕横屏（系统显示方向 3/4）适配 + 去掉底角手势达标触发震动
+  - **背景**：iPhone 桌面 SpringBoard 场景恒竖屏，真机竖握转横握时 Slip 窗口仍是 390×844 竖屏画布，浮窗/挂靠/细条/底角都停在「竖屏位置」，与用户横握时的实际屏幕对不上；参考 FloatSplit `DisplayRotationMode` / `LogicalScreenSize` 方案。
+  - **逻辑画布**：`SLConfig` 新增 `SLDisplayRotationMode`（`FBInterfaceOrientationService.sharedInstance.interfaceOrientation` 30ms 缓存，兜底前景 scene `interfaceOrientation`）、`SLDisplayPortraitSize`、`SLDisplayLogicalSize`（真横屏转置为 844×390）、`SLDisplayLogicalPointFromWindowPoint`（竖屏窗口坐标 → 逻辑屏坐标，对齐 FloatSplit `PortraitPointToLogical`）、`SLApplyDisplayLogicalOrientation`（**幂等**：bounds=逻辑尺寸、center=窗口中心、transform=±90°；已正确就直接返回）。真横屏时把窗口根视图整体旋转成逻辑画布，Slip 所有几何（`_card`/挂靠四角/收纳细条/把手/底角命中/动画）自动落在逻辑屏坐标系；竖屏 mode=0 时 transform=Identity、bounds 不变，行为与之前完全一致。
+  - **自动校正**：新增 `SLCreateStageViewController` / `SLCreateStageNavigationController`（`viewDidLayoutSubviews` 里复查并重套逻辑画布），用于主窗、右上停驻提示窗、应用选择器、设置页、真实角落范围叠加层——UIKit 每次按竖屏窗口尺寸重排根视图后都能自动纠正，不会出现「第一帧转了、上屏又被摆正」。
+  - **窗口内几何**：`SLWindow` 内 48 处 `self.bounds` 改为 `[self slScreenSize]` / `[self slScreenBounds]`（返回逻辑屏尺寸，兜底 `SLDisplayLogicalSize()`）；`scaledFloatSize` 增加逻辑屏夹取（横屏宽度上限收到 92% 同源思路）；`hasRadialCornerAtPoint:` 用 `SLDisplayLogicalSize()`；`+sl_startDisplayOrientationWatch` 每 0.30s 轮询方向，变化时记日志并重排各打开窗口（挂靠 → 按新逻辑屏 `dockFrame:` 落位；浮卡 → 夹回逻辑屏内重新适配缩放；其它 → `syncChromeFrame`）。
+  - **系统通道坐标**：`Tweak.xm` 的 `SLDockSystemGestureDelegate` 三处回调、`UIApplication -sendEvent:` 悬挂卡判定、底角判定统一改用 `SLDisplayLogicalPointFromWindowPoint` / `SLDisplayLogicalSize()`；全局控制通道 `SLWindow +sl_controlWindowForPoint:` / `hasSlipControlAtPoint:` / began/moved/ended 改为直接接收逻辑屏坐标（视图手势仍由 UIKit 自动转到已旋转的根视图）。真横屏下 `SLHomeDockEligible()` 直接返回 NO（系统上滑停驻的手势方向/坐标契约不同，先停用，竖屏不变）。
+  - **去掉一处震动**：删除 `SLWindow handleArcGesture:` 与 `Tweak.xm handleDockGesture:` 里的 `SLSlCornerFeedback()` 调用（底角手势达标接管不再震）；`[arc] 滑选震动`（扇形滑选 App/更多 Light impact）保留不动。
+  - **验收**：竖握（真竖屏）一切与 v0.1.121 相同；横握（系统真横屏）时浮窗、四角挂靠、收纳细条、把手拖动、底角扇形菜单起始位置都正确跟随物理屏幕、旋转角度正确、不崩溃；滑选 App/更多仍有轻震，底角达标触发已无震动。抖音 B/C 仍暂停排查，本版不动场景托管/横竖视频切换代码。
 
 - **v0.1.121**：修复「滑选 App / 更多仍无震动」——根因是推送漏文件，不是 API 问题
   - **实证**：v0.1.120 日志里 `[radial] 滑选` 出现 40+ 次，但 `[arc] 滑选震动` / `[arc] 滑选震动异常` 均 0 次。解包 deb 的 `Slip.dylib` 解析 Mach-O 符号与 BL 指令：`_SLSlSelectionFeedback` 存在但 **没有任何 BL 指向它**；对比 GitHub main 与本地 HEAD 的 28 个源文件哈希，**只有 `SLFanMenu.m` 不一致**——v0.1.118 的推送脚本 `FILES` 列表漏了 `SLFanMenu.m`，`updateWithPoint:` 里的 `SLSlSelectionFeedback()` 调用从未上过远端（本地 commit 有，但 CI 构建用的是远端 tree）。
