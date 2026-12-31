@@ -171,6 +171,15 @@ static UIInterfaceOrientation SLHostedClientOrientation(FBScene *scene) {
                 sole = hits[i];
             }
         }
+        // v0.1.134：诊断 —— 「唯一 mask」兜底会把浮窗判成横屏，但场景自己报的 effective 可能还是竖屏
+        if (SLOrientationIsConcrete(sole)) {
+            static NSUInteger sMaskFallbackLog = 0;
+            if (sMaskFallbackLog < 8) {
+                sMaskFallbackLog++;
+                SLLog(@"[host] 方向判定走「唯一 mask」兜底 ⇒ %ld（effective=%ld preferred=%ld mask=%lu）",
+                      (long)sole, (long)effective, (long)preferred, (unsigned long)mask);
+            }
+        }
         return sole;
     }
     return UIInterfaceOrientationUnknown;
@@ -478,6 +487,8 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     // v0.1.117：横屏态 settings 定向校正节流与日志限次
     CFAbsoluteTime _lastReconcileTime;
     NSUInteger _reconcileLogCount;
+    // v0.1.134：连续漂移计数（原来用「累计 24 次」做安全闸，长视频里额度会被用光）
+    NSUInteger _reconcileStreak;
 }
 
 - (instancetype)init {
@@ -513,6 +524,7 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     _canvasSwitchSeq = 0;
     _lastReconcileTime = 0;
     _reconcileLogCount = 0;
+    _reconcileStreak = 0;
     [self invalidatePresenter];
     SLLog(@"[host] open bundle=%@ gen=%lu", bundleId, (unsigned long)gen);
 
@@ -971,8 +983,15 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
 - (void)reconcileHostedSettingsForScene:(id)scene {
     if (!scene || scene != _scene) return;
     if (_state != SLHostStateLive || !_hostedLandscape || !SLOrientationIsConcrete(_hostedOrientation)) return;
-    // 安全闸：单会话最多 24 次，防止与系统设置持续互相覆盖（v0.1.108~113 的风险点）
-    if (_reconcileLogCount >= 24) return;
+    // v0.1.134：安全闸从「累计 24 次」改成「连续漂移 60 次」——原来额度在长视频播放期间就用光了，
+    // 之后 settings 再被覆回竖屏就再没人拉回（表现为：浮窗横着、App 内容竖着）。无漂移即清零。
+    if (_reconcileStreak >= 60) {
+        if (_reconcileStreak == 60) {
+            _reconcileStreak = 61;
+            SLLog(@"[host] 定向校正 连续漂移 达上限 ⇒ 停手（防打乒乓） gen=%lu", (unsigned long)_generation);
+        }
+        return;
+    }
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     if (now - _lastReconcileTime < 0.20) return;
 
@@ -1008,7 +1027,10 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
                   (long)curI, (long)curD, (int)curF, (int)curB, curR, (long)wantIface,
                   (int)need, (unsigned long)_generation);
         }
-        if (!need) return;
+        if (!need) {
+            _reconcileStreak = 0;   // v0.1.134：这次没漂移 ⇒ 连续计数清零，长视频里额度不会耗光
+            return;
+        }
 
         id mutable = [settings mutableCopy];
         if (!mutable) return;
@@ -1024,6 +1046,7 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
         if (hasR && [mutable respondsToSelector:sR]) ((void (*)(id, SEL, unsigned long long))objc_msgSend)(mutable, sR, 0);
 
         _lastReconcileTime = now;
+        _reconcileStreak++;
         sSLReconcileBypass = YES;
         @try {
             if ([scene respondsToSelector:@selector(updateSettings:withTransitionContext:completion:)]) {
@@ -1050,6 +1073,20 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
     if (gen != _generation || _orientationPollSeq != gen ||
         _state == SLHostStateIdle || _state == SLHostStateReleasing || !_scene) return;
     [self observeHostedOrientationForGeneration:gen];
+    // v0.1.134：横屏态主动自检 —— 原来只靠 %hook updateSettings 被动触发校正，
+    // 钩子没覆盖到（或额度用光）时 settings 会永久停在竖屏，浮窗横着、App 内容竖着。
+    if (_state == SLHostStateLive && _hostedLandscape && SLOrientationIsConcrete(_hostedOrientation)) {
+        UIInterfaceOrientation eff = SLHostedClientOrientation(_scene);
+        if (SLOrientationIsConcrete(eff) && !UIInterfaceOrientationIsLandscape(eff)) {
+            static NSUInteger sSelfCheckLog = 0;
+            if (sSelfCheckLog < 8) {
+                sSelfCheckLog++;
+                SLLog(@"[host] 横屏态自检 期望横=%ld 场景实报=%ld（App 内容可能仍竖屏）⇒ 重钉 settings gen=%lu",
+                      (long)_hostedOrientation, (long)eff, (unsigned long)gen);
+            }
+        }
+        [self reconcileHostedSettingsForScene:_scene];
+    }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         [self pollHostedOrientationForGeneration:gen];

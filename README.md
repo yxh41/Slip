@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.133）
+# 轻窗 Slip（PoC · v0.1.134）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -87,6 +87,14 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 `mszhangopopop/gracesplit`（收纳条形态）。
 
 ## 逐版记录
+
+- **v0.1.134**：修「横屏视频：浮窗已经转横屏，App 内容还是竖着全屏」—— 不是没识别到，是「钉不住」
+  - **现象**：竖屏浮窗里抖音点全屏播放 ⇒ Slip 卡片已经变成 844×390 宽条，里面的视频画面仍按竖屏布局（竖着全屏），偶发。
+  - **先排除**：检测链是通的 —— 浮窗能转就说明 `sceneHost:didObserveHostedOrientation:` → `sl_setVideoLandscape:` 已经执行（clientSettings 钩子 + 0.25s 轮询双通道），不是「命令没被识别」。
+  - **根因**：横屏时我们写的 `interfaceOrientation` 会被 SpringBoard 侧方向解析覆回竖屏（设备真实方向始终竖屏），靠 `%hook FBScene updateSettings` 触发的 `reconcileHostedSettingsForScene` 钉回去；但它的安全闸是**累计 24 次**（`_reconcileLogCount >= 24` 直接 return、只在 `openBundleId` 时清零）⇒ 抖音播放期间 `updateSettings` 很频繁，额度用光后任何一次覆写都没人拉回，`_videoLandscape` 仍停在 YES，就成了「浮窗横、内容竖」，而且不会再自愈。
+  - **修复**：① 安全闸改成**连续**漂移计数 `_reconcileStreak`：这次检查没漂移就清零，连续漂移 60 次才停手（防打乒乓的本意保留，长视频不再耗尽额度）；② 0.25s 方向轮询里**主动**做横屏态校正（不再只等 updateSettings 钩子被动触发）；③ 加两条诊断日志：`[host] 横屏态自检 期望横=%ld 场景实报=%ld（App 内容可能仍竖屏）⇒ 重钉 settings` 与 `[host] 方向判定走「唯一 mask」兜底 ⇒ %ld（effective=%ld preferred=%ld mask=%lu）`——下次复现能一眼分清是「钉不住」还是「被 mask 兜底误判成横屏」。
+  - 日志 `[host] 定向校正 连续漂移 达上限 ⇒ 停手（防打乒乓） gen=%lu`。
+  - **验收**：竖屏浮窗里抖音全屏播放 ⇒ 卡片与视频画面同时变横；连续进出全屏 10 次以上都正常；横屏播放 2 分钟以上（期间切集/滑动）不再出现「浮窗横、视频竖」。
 
 - **v0.1.133**：设置页 UI 整理 —— 全表加图标（SF Symbols 圆角方块 + 真实 App 图标），行高/字号统一
   - **动机**：设置主页 6 个分组、底角手势 8 项、再加 7 个子页全是「纯文字两行」——**一个图标都没有**，找项只能逐行读字；副标题是 11pt 小灰字、主标题又是系统默认 17pt，层级不清；行高 52/54/56/60/68/84 六种各不相同；收藏星号还是 `★/☆` 文本字符，跟 iOS 16 的符号体系不搭。
