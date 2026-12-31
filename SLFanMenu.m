@@ -915,6 +915,7 @@ typedef struct {
     [self applySelectionRingsToIndex:idx];
     if (idx >= 0) {
         BOOL isMore = [self selectedIsMore];
+        SLSlSelectionFeedback();   // v0.1.118：滑选 App 时轻震（PullOver-X selectionChanged）
         SLLog(@"[radial] 滑选 %@ (%@) 槽=%ld", isMore ? @"更多" : (_items[idx][@"name"] ?: @"?"),
               [self selectedBundleId] ?: @"更多", (long)idx);
     } else {

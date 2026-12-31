@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.120）
+# 轻窗 Slip（PoC · v0.1.121）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -87,6 +87,12 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 `mszhangopopop/gracesplit`（收纳条形态）。
 
 ## 逐版记录
+
+- **v0.1.121**：修复「滑选 App / 更多仍无震动」——根因是推送漏文件，不是 API 问题
+  - **实证**：v0.1.120 日志里 `[radial] 滑选` 出现 40+ 次，但 `[arc] 滑选震动` / `[arc] 滑选震动异常` 均 0 次。解包 deb 的 `Slip.dylib` 解析 Mach-O 符号与 BL 指令：`_SLSlSelectionFeedback` 存在但 **没有任何 BL 指向它**；对比 GitHub main 与本地 HEAD 的 28 个源文件哈希，**只有 `SLFanMenu.m` 不一致**——v0.1.118 的推送脚本 `FILES` 列表漏了 `SLFanMenu.m`，`updateWithPoint:` 里的 `SLSlSelectionFeedback()` 调用从未上过远端（本地 commit 有，但 CI 构建用的是远端 tree）。
+  - **修复**：本次推送包含 `SLFanMenu.m`（与本地一致，差异就是那一行调用），其余沿用 v0.1.120 的 `UIImpactFeedbackGenerator(Light)` 实现；推送前逐文件哈希核对远端 main 与本地 HEAD 全部一致。
+  - **验收**：扇形滑选 App / 更多时 Light 轻震；滑出扇区不震、松手打开不震。
+  - 教训：推送脚本 `FILES` 必须与本地 `git diff` 对齐，推完做远端-本地全文件哈希比对。
 
 - **v0.1.120**：修复「扇形滑选 App / 更多没震动」
   - **根因（v0.1.119 日志直接证实）**：`[radial] 滑选` 打了 80 次，说明 `SLFanMenu updateWithPoint:` 里确实调了 `SLSlSelectionFeedback()`；但 `[arc] 滑选震动` **0 次**——日志写在调用之后，说明 `UISelectionFeedbackGenerator` 的 `selectionChanged`/`prepare` 在 SpringBoard 进程内抛了 NSException 被 `@catch` 静默吞掉（底角触发用的 `UIImpactFeedbackGenerator` Medium 正常出日志并可用）。
