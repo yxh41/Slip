@@ -173,27 +173,9 @@ void SLRadialPreviewGeometry(BOOL left, NSInteger count, CGSize screen,
 #pragma mark - 图标
 
 /// v0.1.85：真实 App 图标（私有 API + 两参数重载兜底），结果按 bundleID 缓存。
+/// v0.1.130：实现提到 SLConfig（SLAppIconForBundleId），这里只做转发，弹窗网格共用同一份缓存。
 static UIImage *SLFanIconForBundleId(NSString *bid) {
-    if (bid.length == 0) return nil;
-    static NSMutableDictionary<NSString *, UIImage *> *sCache;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ sCache = [NSMutableDictionary dictionary]; });
-    UIImage *cached = sCache[bid];
-    if (cached) return cached;
-    UIImage *img = nil;
-    SEL sel = NSSelectorFromString(@"_applicationIconImageForBundleIdentifier:format:scale:");
-    if ([UIImage respondsToSelector:sel]) {
-        img = ((id (*)(id, SEL, id, int, CGFloat))objc_msgSend)([UIImage class], sel, bid, 3, 0.0);
-    }
-    if (![img isKindOfClass:[UIImage class]]) {
-        SEL sel2 = NSSelectorFromString(@"_applicationIconImageForBundleIdentifier:format:");
-        if ([UIImage respondsToSelector:sel2]) {
-            img = ((id (*)(id, SEL, id, int))objc_msgSend)([UIImage class], sel2, bid, 3);
-        }
-    }
-    if (![img isKindOfClass:[UIImage class]]) img = nil;
-    if (img) sCache[bid] = img;
-    return img;
+    return SLAppIconForBundleId(bid);
 }
 
 #pragma mark - 绘制视图：一帧形变与落位（Free: RadialRingDeformation / RadialItemPlacement）

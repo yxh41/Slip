@@ -205,6 +205,60 @@ NSString *SLAppNameForBundleId(NSString *bundleId) {
     return name;
 }
 
+/// v0.1.130：最近打开（最多 8 条，最新的在前）；弹窗「最近」分段用。
+void SLRememberRecentApp(NSString *bundleId) {
+    if (!SLValidBundleId(bundleId)) return;
+    NSMutableArray *list = [SLRecentApps() mutableCopy];
+    [list removeObject:bundleId];
+    [list insertObject:bundleId atIndex:0];
+    while (list.count > 8) [list removeLastObject];
+    NSError *err = nil;
+    [[list componentsJoinedByString:@"\n"] writeToFile:SLPrefsFile("com.yxh41.slip.recent")
+                                          atomically:YES encoding:NSUTF8StringEncoding error:&err];
+    if (err) SLLog(@"[config] 最近列表写入失败: %@", err.localizedDescription);
+}
+
+NSArray<NSString *> *SLRecentApps(void) {
+    NSString *raw = [NSString stringWithContentsOfFile:SLPrefsFile("com.yxh41.slip.recent")
+                                             encoding:NSUTF8StringEncoding error:nil];
+    if (raw.length == 0) return @[];
+    NSMutableArray *out = [NSMutableArray array];
+    NSMutableSet *seen = [NSMutableSet set];
+    for (NSString *line in [raw componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+        NSString *bid = [line stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        if (SLValidBundleId(bid) && ![seen containsObject:bid]) {
+            [seen addObject:bid];
+            [out addObject:bid];
+        }
+    }
+    return out;
+}
+
+/// v0.1.130：真实 App 图标（原在 SLFanMenu.m 的静态函数，提到公共层给弹窗网格复用）。
+/// 私有 API 两参数重载兜底，按 bundleID 缓存；取不到返回 nil（调用方画占位方块）。
+UIImage *SLAppIconForBundleId(NSString *bundleId) {
+    if (bundleId.length == 0) return nil;
+    static NSMutableDictionary<NSString *, UIImage *> *sIconCache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ sIconCache = [NSMutableDictionary dictionary]; });
+    UIImage *cached = sIconCache[bundleId];
+    if (cached) return cached;
+    UIImage *img = nil;
+    SEL sel = NSSelectorFromString(@"_applicationIconImageForBundleIdentifier:format:scale:");
+    if ([UIImage respondsToSelector:sel]) {
+        img = ((id (*)(id, SEL, id, int, CGFloat))objc_msgSend)([UIImage class], sel, bundleId, 3, 0.0);
+    }
+    if (![img isKindOfClass:[UIImage class]]) {
+        SEL sel2 = NSSelectorFromString(@"_applicationIconImageForBundleIdentifier:format:");
+        if ([UIImage respondsToSelector:sel2]) {
+            img = ((id (*)(id, SEL, id, int))objc_msgSend)([UIImage class], sel2, bundleId, 3);
+        }
+    }
+    if (![img isKindOfClass:[UIImage class]]) img = nil;
+    if (img) sIconCache[bundleId] = img;
+    return img;
+}
+
 /// v0.1.84：全部应用（含系统 App），收藏添加页用；扇形菜单只用上面的单点查询，不扫全表。
 NSArray<NSDictionary *> *SLAllApps(void) {
     Class cls = NSClassFromString(@"LSApplicationWorkspace");

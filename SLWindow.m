@@ -3198,6 +3198,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     _bundleId = [bundleId copy];
     SLHostedAddBundleId(_bundleId);
     SLRememberTarget(_bundleId);
+    SLRememberRecentApp(_bundleId);   // v0.1.130：最近打开（弹窗「最近」分段 + 开窗默认段）
     _openStamp = [NSDate timeIntervalSinceReferenceDate];
     _open = YES;
     _closing = NO;

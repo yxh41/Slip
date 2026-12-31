@@ -5,7 +5,7 @@
 extern "C" {
 #endif
 
-#define SL_VERSION "0.1.129"
+#define SL_VERSION "0.1.130"
 
 /// 外部唤起通知名（可在越狱终端 `notifyutil -p com.yxh41.slip.open` 触发）
 #define SL_OPEN_NOTIFICATION "com.yxh41.slip.open"
@@ -66,6 +66,11 @@ BOOL SLToggleFavorite(NSString *bundleId);
 NSArray<NSDictionary *> *SLInstalledApps(void);
 /// v0.1.84：按 bundleID 取显示名（含系统 App，不走 User 过滤）；取不到返回 nil
 NSString *SLAppNameForBundleId(NSString *bundleId);
+/// v0.1.130：真实 App 图标（私有 API + 按 bundleID 缓存，扇形菜单与弹窗网格共用）；取不到返回 nil
+UIImage *SLAppIconForBundleId(NSString *bundleId);
+/// v0.1.130：最近打开（最多 8 条，最新在前；纯文本 com.yxh41.slip.recent），弹窗「最近」分段用
+void SLRememberRecentApp(NSString *bundleId);
+NSArray<NSString *> *SLRecentApps(void);
 /// v0.1.84：全部应用（含系统 App，按名称排序），收藏添加页用
 NSArray<NSDictionary *> *SLAllApps(void);
 

@@ -2,191 +2,544 @@
 #import "SLConfig.h"
 #import "SLWindow.h"
 #import "SLAppSettings.h"
+#import <QuartzCore/QuartzCore.h>
 
-#pragma mark - 列表页
+#pragma mark - 网格单元（v0.1.130）
 
-@interface SLAppPickerController : UITableViewController <UISearchBarDelegate>
-@property (nonatomic, strong) NSArray<NSDictionary *> *allApps;
-@property (nonatomic, strong) NSArray<NSDictionary *> *shownApps;
-@property (nonatomic, strong) NSArray<NSString *> *favorites;
-@property (nonatomic, strong) UISearchBar *searchBar;
-- (void)reloadData;
+/// 启动台式图标格：56pt 圆角 App 图标 + 下方 11pt 名称；已收藏的右上角带可点 ★ 徽标。
+/// 取不到图标时退回「首字占位块」，不画空白格。
+@interface SLAppGridCell : UICollectionViewCell
+@property (nonatomic, strong) UIImageView *iconView;
+@property (nonatomic, strong) UILabel *glyphLabel;
+@property (nonatomic, strong) UILabel *nameLabel;
+@property (nonatomic, strong) UIButton *starButton;
+@property (nonatomic, assign) CGFloat iconSide;
+@property (nonatomic, copy) void (^onStarTap)(void);
+- (void)configureName:(NSString *)name icon:(UIImage *)icon favorite:(BOOL)favorite;
 @end
 
-@implementation SLAppPickerController
+@implementation SLAppGridCell
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+    self.backgroundColor = [UIColor clearColor];
+    self.contentView.clipsToBounds = NO;
+
+    _iconView = [[UIImageView alloc] initWithFrame:CGRectZero];
+    _iconView.contentMode = UIViewContentModeScaleAspectFit;
+    _iconView.layer.cornerCurve = kCACornerCurveContinuous;
+    _iconView.layer.masksToBounds = YES;
+    [self.contentView addSubview:_iconView];
+
+    _glyphLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _glyphLabel.textAlignment = NSTextAlignmentCenter;
+    _glyphLabel.textColor = [UIColor labelColor];
+    _glyphLabel.hidden = YES;
+    [self.contentView addSubview:_glyphLabel];
+
+    _nameLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _nameLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightRegular];
+    _nameLabel.textAlignment = NSTextAlignmentCenter;
+    _nameLabel.textColor = [UIColor labelColor];
+    _nameLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    [self.contentView addSubview:_nameLabel];
+
+    _starButton = [UIButton buttonWithType:UIButtonTypeCustom];
+    _starButton.titleLabel.font = [UIFont systemFontOfSize:12.0];
+    [_starButton setTitle:@"★" forState:UIControlStateNormal];
+    [_starButton setTitleColor:[UIColor systemYellowColor] forState:UIControlStateNormal];
+    _starButton.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.46];
+    _starButton.layer.cornerRadius = 10.0;
+    _starButton.layer.cornerCurve = kCACornerCurveContinuous;
+    _starButton.hidden = YES;
+    [_starButton addTarget:self action:@selector(starTapped) forControlEvents:UIControlEventTouchUpInside];
+    [self.contentView addSubview:_starButton];
+    return self;
+}
+
+- (void)starTapped {
+    if (self.onStarTap) self.onStarTap();
+}
+
+- (void)configureName:(NSString *)name icon:(UIImage *)icon favorite:(BOOL)favorite {
+    self.nameLabel.text = name;
+    if (icon) {
+        self.iconView.image = icon;
+        self.iconView.backgroundColor = [UIColor clearColor];
+        self.glyphLabel.hidden = YES;
+    } else {
+        self.iconView.image = nil;
+        self.iconView.backgroundColor = [UIColor tertiarySystemFillColor];
+        self.glyphLabel.hidden = NO;
+        self.glyphLabel.text = (name.length > 0) ? [name substringToIndex:1] : @"?";
+    }
+    self.starButton.hidden = !favorite;
+    [self setNeedsLayout];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.contentView.bounds.size.width;
+    CGFloat side = (self.iconSide > 0.0) ? self.iconSide : MIN(MAX(w - 8.0, 32.0), 58.0);
+    CGRect iconFrame = CGRectMake(round((w - side) / 2.0), 2.0, side, side);
+    self.iconView.frame = iconFrame;
+    self.iconView.layer.cornerRadius = round(side * 0.225);
+    self.glyphLabel.frame = iconFrame;
+    self.glyphLabel.layer.cornerRadius = round(side * 0.225);
+    self.glyphLabel.layer.masksToBounds = YES;
+    self.glyphLabel.layer.cornerCurve = kCACornerCurveContinuous;
+    self.glyphLabel.font = [UIFont systemFontOfSize:round(side * 0.40) weight:UIFontWeightMedium];
+    self.nameLabel.frame = CGRectMake(0.0, CGRectGetMaxY(iconFrame) + 4.0, w, 14.0);
+    self.starButton.frame = CGRectMake(CGRectGetMaxX(iconFrame) - 15.0, -2.0, 20.0, 20.0);
+}
+
+- (void)setHighlighted:(BOOL)highlighted {
+    [super setHighlighted:highlighted];
+    [UIView animateWithDuration:0.10 delay:0.0
+                        options:(UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction)
+                     animations:^{
+        self.contentView.transform = highlighted ? CGAffineTransformMakeScale(0.90, 0.90) : CGAffineTransformIdentity;
+    } completion:nil];
+}
+
+@end
+
+#pragma mark - 网格内容控制器（v0.1.130）
+
+/// 弹窗内容：标题行 + 胶囊搜索 + 分段（收藏 / 最近 / 全部）+ 4 列（真横屏按宽度自动 6~7 列）图标网格。
+/// 全手写 frame 布局（不用 autolayout：SpringBoard 里更稳），几何全部走逻辑画布坐标。
+@interface SLAppGridController : UIViewController <UICollectionViewDataSource, UICollectionViewDelegate, UITextFieldDelegate>
+@property (nonatomic, strong) NSArray<NSDictionary *> *allApps;
+@property (nonatomic, strong) NSArray<NSString *> *favorites;
+@property (nonatomic, strong) NSArray<NSString *> *recent;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *nameCache;
+@property (nonatomic, strong) NSArray<NSDictionary *> *items;
+@property (nonatomic, assign) NSInteger segment;          // 0 收藏 / 1 最近 / 2 全部
+@property (nonatomic, copy) NSString *keyword;
+@property (nonatomic, strong) UILabel *titleLabel;
+@property (nonatomic, strong) UIButton *closeButton;
+@property (nonatomic, strong) UIButton *settingsButton;
+@property (nonatomic, strong) UIView *searchBox;
+@property (nonatomic, strong) UIImageView *searchIcon;
+@property (nonatomic, strong) UITextField *searchField;
+@property (nonatomic, strong) UISegmentedControl *segmented;
+@property (nonatomic, strong) UICollectionView *grid;
+@property (nonatomic, strong) UILabel *emptyLabel;
+@property (nonatomic, strong) UILabel *hintLabel;
+@property (nonatomic, assign) NSInteger columns;
+@property (nonatomic, assign) CGFloat iconSide;
+@property (nonatomic, copy) void (^onClose)(void);
+@property (nonatomic, copy) void (^onSettings)(void);
+@property (nonatomic, copy) void (^onOpenApp)(NSString *bid, NSString *name, CGPoint centerInGrid, CGFloat iconSide);
+@end
+
+@implementation SLAppGridController
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"选择应用";
-    self.tableView.rowHeight = 56.0;
-    self.tableView.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+    self.view.backgroundColor = [UIColor clearColor];
+    self.view.clipsToBounds = YES;
 
-    self.searchBar = [[UISearchBar alloc] initWithFrame:CGRectMake(0, 0, self.view.bounds.size.width, 44.0)];
-    self.searchBar.placeholder = @"搜索应用名或 Bundle ID";
-    self.searchBar.autocorrectionType = UITextAutocorrectionTypeNo;
-    self.searchBar.autocapitalizationType = UITextAutocapitalizationTypeNone;
-    self.searchBar.delegate = self;
-    self.tableView.tableHeaderView = self.searchBar;
+    _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _titleLabel.text = @"打开到轻窗";
+    _titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
+    _titleLabel.textColor = [UIColor labelColor];
+    [self.view addSubview:_titleLabel];
 
-    // v0.1.30 D2：右上角加「设置」入口（应用选择器 → 设置页）
-    UIBarButtonItem *cancel = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemCancel
-                                                                            target:self action:@selector(cancelTapped)];
-    UIBarButtonItem *settings = [[UIBarButtonItem alloc] initWithTitle:@"设置"
-                                                                 style:UIBarButtonItemStylePlain
-                                                                target:self action:@selector(settingsTapped)];
-    self.navigationItem.rightBarButtonItems = @[ settings, cancel ];
-    [self reloadData];
+    _closeButton = [UIButton buttonWithType:UIButtonTypeCustom];
+    [_closeButton setTitle:@"✕" forState:UIControlStateNormal];
+    [_closeButton setTitleColor:[UIColor secondaryLabelColor] forState:UIControlStateNormal];
+    _closeButton.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightMedium];
+    _closeButton.backgroundColor = [UIColor tertiarySystemFillColor];
+    _closeButton.layer.cornerRadius = 14.0;
+    _closeButton.layer.cornerCurve = kCACornerCurveContinuous;
+    [_closeButton addTarget:self action:@selector(closeTapped) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:_closeButton];
+
+    _settingsButton = [UIButton buttonWithType:UIButtonTypeCustom];
+    [_settingsButton setTitle:@"设置" forState:UIControlStateNormal];
+    [_settingsButton setTitleColor:[UIColor secondaryLabelColor] forState:UIControlStateNormal];
+    _settingsButton.titleLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightRegular];
+    _settingsButton.backgroundColor = [UIColor tertiarySystemFillColor];
+    _settingsButton.layer.cornerRadius = 14.0;
+    _settingsButton.layer.cornerCurve = kCACornerCurveContinuous;
+    [_settingsButton addTarget:self action:@selector(settingsTapped) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:_settingsButton];
+
+    _searchBox = [[UIView alloc] initWithFrame:CGRectZero];
+    _searchBox.backgroundColor = [UIColor secondarySystemFillColor];
+    _searchBox.layer.cornerRadius = 17.0;
+    _searchBox.layer.cornerCurve = kCACornerCurveContinuous;
+    [self.view addSubview:_searchBox];
+
+    _searchIcon = [[UIImageView alloc] initWithFrame:CGRectZero];
+    UIImage *mag = nil;
+    if ([UIImage respondsToSelector:@selector(systemImageNamed:)]) {
+        mag = [UIImage systemImageNamed:@"magnifyingglass"];
+    }
+    _searchIcon.image = mag;
+    _searchIcon.tintColor = [UIColor tertiaryLabelColor];
+    _searchIcon.contentMode = UIViewContentModeScaleAspectFit;
+    [_searchBox addSubview:_searchIcon];
+
+    _searchField = [[UITextField alloc] initWithFrame:CGRectZero];
+    _searchField.borderStyle = UITextBorderStyleNone;
+    _searchField.backgroundColor = [UIColor clearColor];
+    _searchField.font = [UIFont systemFontOfSize:13.0];
+    _searchField.textColor = [UIColor labelColor];
+    _searchField.attributedPlaceholder =
+        [[NSAttributedString alloc] initWithString:@"搜索 App"
+                                        attributes:@{ NSForegroundColorAttributeName: [UIColor tertiaryLabelColor] }];
+    _searchField.autocorrectionType = UITextAutocorrectionTypeNo;
+    _searchField.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    _searchField.spellCheckingType = UITextSpellCheckingTypeNo;
+    _searchField.returnKeyType = UIReturnKeySearch;
+    _searchField.clearButtonMode = UITextFieldViewModeWhileEditing;
+    _searchField.delegate = self;
+    [_searchField addTarget:self action:@selector(searchChanged) forControlEvents:UIControlEventEditingChanged];
+    [_searchBox addSubview:_searchField];
+
+    _segmented = [[UISegmentedControl alloc] initWithItems:@[ @"收藏", @"最近", @"全部" ]];
+    _segmented.selectedSegmentIndex = 2;
+    _segmented.apportionsSegmentWidthsByContent = NO;
+    if (@available(iOS 13.0, *)) {
+        _segmented.selectedSegmentTintColor = [UIColor labelColor];
+        [_segmented setTitleTextAttributes:@{ NSForegroundColorAttributeName: [UIColor secondaryLabelColor],
+                                              NSFontAttributeName: [UIFont systemFontOfSize:12.0] }
+                                  forState:UIControlStateNormal];
+        [_segmented setTitleTextAttributes:@{ NSForegroundColorAttributeName: [UIColor systemBackgroundColor],
+                                              NSFontAttributeName: [UIFont systemFontOfSize:12.0 weight:UIFontWeightMedium] }
+                                  forState:UIControlStateSelected];
+    }
+    [_segmented addTarget:self action:@selector(segmentChanged) forControlEvents:UIControlEventValueChanged];
+    [self.view addSubview:_segmented];
+
+    UICollectionViewFlowLayout *fl = [[UICollectionViewFlowLayout alloc] init];
+    fl.minimumInteritemSpacing = 6.0;
+    fl.minimumLineSpacing = 8.0;
+    fl.sectionInset = UIEdgeInsetsMake(4.0, 2.0, 12.0, 2.0);
+    fl.scrollDirection = UICollectionViewScrollDirectionVertical;
+    _grid = [[UICollectionView alloc] initWithFrame:CGRectZero collectionViewLayout:fl];
+    _grid.backgroundColor = [UIColor clearColor];
+    _grid.alwaysBounceVertical = YES;
+    _grid.showsVerticalScrollIndicator = YES;
+    _grid.indicatorStyle = UIScrollViewIndicatorStyleDefault;
+    _grid.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+    _grid.dataSource = self;
+    _grid.delegate = self;
+    [_grid registerClass:[SLAppGridCell class] forCellWithReuseIdentifier:@"SLAppGridCell"];
+    [self.view addSubview:_grid];
+
+    UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(gridLongPress:)];
+    lp.minimumPressDuration = 0.35;
+    [_grid addGestureRecognizer:lp];
+
+    _emptyLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _emptyLabel.numberOfLines = 0;
+    _emptyLabel.textAlignment = NSTextAlignmentCenter;
+    _emptyLabel.font = [UIFont systemFontOfSize:12.5];
+    _emptyLabel.textColor = [UIColor secondaryLabelColor];
+    _emptyLabel.hidden = YES;
+    [self.view addSubview:_emptyLabel];
+
+    _hintLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _hintLabel.text = @"长按图标收藏，点右上角 ★ 取消";
+    _hintLabel.textAlignment = NSTextAlignmentCenter;
+    _hintLabel.font = [UIFont systemFontOfSize:11.0];
+    _hintLabel.textColor = [UIColor tertiaryLabelColor];
+    [self.view addSubview:_hintLabel];
+
+    [self refreshLists];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    [self layoutContent];
+}
+
+- (void)refreshLists {
+    self.allApps = SLInstalledApps();
+    self.favorites = SLFavorites();
+    self.recent = SLRecentApps();
+    NSMutableDictionary *cache = [NSMutableDictionary dictionary];
+    for (NSDictionary *app in self.allApps) {
+        NSString *bid = app[@"bid"];
+        NSString *name = app[@"name"];
+        if (bid.length > 0 && name.length > 0) cache[bid] = name;
+    }
+    self.nameCache = cache;
+    [self rebuildItems];
+}
+
+- (NSDictionary *)appDictForBid:(NSString *)bid {
+    if (bid.length == 0) return @{ @"bid": @"", @"name": @"" };
+    NSString *name = self.nameCache[bid];
+    if (name.length == 0) {
+        name = SLAppNameForBundleId(bid) ?: bid;
+        self.nameCache[bid] = name;
+    }
+    return @{ @"bid": bid, @"name": name };
+}
+
+- (void)rebuildItems {
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
+    NSString *kw = self.keyword;
+    if (kw.length > 0) {
+        // 搜索恒定扫「全部应用」，不局限当前分段
+        for (NSDictionary *app in self.allApps) {
+            NSString *name = app[@"name"] ?: @"";
+            NSString *bid = app[@"bid"] ?: @"";
+            if ([name localizedCaseInsensitiveContainsString:kw] ||
+                [bid localizedCaseInsensitiveContainsString:kw]) {
+                [out addObject:app];
+            }
+        }
+    } else if (self.segment == 0) {
+        for (NSString *bid in self.favorites) [out addObject:[self appDictForBid:bid]];
+    } else if (self.segment == 1) {
+        for (NSString *bid in self.recent) [out addObject:[self appDictForBid:bid]];
+    } else {
+        [out addObjectsFromArray:self.allApps];
+    }
+    self.items = out;
+}
+
+- (NSString *)segmentName {
+    switch (self.segment) {
+        case 0: return @"收藏";
+        case 1: return @"最近";
+        default: return @"全部";
+    }
+}
+
+- (void)reloadGrid {
+    [self rebuildItems];
+    [self.grid reloadData];
+    [self updateEmptyState];
+    [self layoutContent];
+    SLLog(@"[picker] 网格 段=%ld 列=%ld 图标=%.0f 条目=%lu",
+          (long)self.segment, (long)self.columns, self.iconSide, (unsigned long)self.items.count);
+}
+
+- (void)updateEmptyState {
+    BOOL empty = (self.items.count == 0);
+    self.grid.hidden = NO;
+    self.emptyLabel.hidden = !empty;
+    if (!empty) return;
+    if (self.keyword.length > 0) {
+        self.emptyLabel.text = [NSString stringWithFormat:@"没有找到“%@”\n换个关键词试试", self.keyword];
+    } else if (self.segment == 0) {
+        self.emptyLabel.text = @"还没有收藏的 App\n在「全部」里长按图标即可收藏";
+    } else if (self.segment == 1) {
+        self.emptyLabel.text = @"还没有打开记录\n打开过的 App 会排在这里";
+    } else {
+        self.emptyLabel.text = @"没有可用的 App";
+    }
+}
+
+- (void)layoutContent {
+    CGRect b = self.view.bounds;
+    CGFloat w = b.size.width;
+    CGFloat h = b.size.height;
+    if (w < 1.0 || h < 1.0) return;
+    CGFloat pad = 14.0;
+
+    self.titleLabel.frame = CGRectMake(pad, 12.0, w - pad * 2.0 - 70.0, 28.0);
+    CGFloat closeSide = 28.0;
+    CGFloat setW = 44.0;
+    self.closeButton.frame = CGRectMake(w - pad - closeSide, 12.0, closeSide, closeSide);
+    self.settingsButton.frame = CGRectMake(CGRectGetMinX(self.closeButton.frame) - 6.0 - setW, 12.0, setW, closeSide);
+
+    CGFloat y = 12.0 + 28.0 + 10.0;
+    self.searchBox.frame = CGRectMake(pad, y, w - pad * 2.0, 34.0);
+    self.searchIcon.frame = CGRectMake(11.0, 9.0, 16.0, 16.0);
+    self.searchField.frame = CGRectMake(32.0, 0.0, self.searchBox.bounds.size.width - 42.0, 34.0);
+
+    y += 34.0 + 8.0;
+    self.segmented.frame = CGRectMake(pad, y, w - pad * 2.0, 30.0);
+
+    y += 30.0 + 6.0;
+    CGFloat hintH = 16.0;
+    CGFloat gridTop = y;
+    CGFloat gridBottom = h - 8.0 - hintH;
+    CGFloat gridH = MAX(gridBottom - gridTop, 40.0);
+    self.grid.frame = CGRectMake(pad - 2.0, gridTop, w - (pad - 2.0) * 2.0, gridH);
+    self.hintLabel.frame = CGRectMake(pad, h - 8.0 - hintH, w - pad * 2.0, hintH);
+    self.emptyLabel.frame = CGRectMake(pad, gridTop + MAX((gridH - 48.0) / 2.0, 0.0), w - pad * 2.0, 48.0);
+
+    // 网格度量：按可用宽度决定列数（竖屏 4 列，真横屏 6~7 列），图标 58pt 上限
+    CGFloat innerW = w - (pad - 2.0) * 2.0 - 4.0;
+    CGFloat spacing = 6.0;
+    NSInteger cols = (NSInteger)floor((innerW + spacing) / (76.0 + spacing));
+    cols = MAX(4, MIN(7, cols));
+    CGFloat itemW = floor((innerW - (cols - 1) * spacing) / cols);
+    CGFloat side = MIN(58.0, itemW - 8.0);
+    if (side < 30.0) side = 30.0;
+    CGFloat itemH = side + 4.0 + 14.0 + 6.0;
+    if (cols != self.columns || fabs(side - self.iconSide) > 0.5) {
+        self.columns = cols;
+        self.iconSide = side;
+        UICollectionViewFlowLayout *fl = (UICollectionViewFlowLayout *)self.grid.collectionViewLayout;
+        if ([fl isKindOfClass:[UICollectionViewFlowLayout class]]) {
+            fl.itemSize = CGSizeMake(itemW, itemH);
+            fl.minimumInteritemSpacing = spacing;
+            fl.minimumLineSpacing = 8.0;
+            [fl invalidateLayout];
+            [self.grid reloadData];
+        }
+    }
+}
+
+#pragma mark 动作
+
+- (void)closeTapped {
+    if (self.onClose) self.onClose();
 }
 
 - (void)settingsTapped {
     SLLog(@"[picker] 设置入口");
-    [[SLAppPicker shared] hide];
-    [[SLAppSettings shared] show];
+    if (self.onSettings) self.onSettings();
 }
 
-- (void)reloadData {
-    self.allApps = SLInstalledApps();
+- (void)segmentChanged {
+    self.segment = self.segmented.selectedSegmentIndex;
+    SLSlSelectionFeedback();
+    [self reloadGrid];
+    SLLog(@"[picker] 段切换 ⇒ %@ 条目=%lu", [self segmentName], (unsigned long)self.items.count);
+}
+
+- (void)searchChanged {
+    NSString *kw = [self.searchField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].lowercaseString;
+    self.keyword = kw ?: @"";
+    if (kw.length > 0 && self.segment != 2) {
+        self.segment = 2;
+        self.segmented.selectedSegmentIndex = 2;
+    }
+    [self reloadGrid];
+    if (kw.length > 0) SLLog(@"[picker] 搜索 “%@” 命中=%lu", kw, (unsigned long)self.items.count);
+}
+
+- (BOOL)textFieldShouldReturn:(UITextField *)textField {
+    [textField resignFirstResponder];
+    return YES;
+}
+
+- (void)toggleFavoriteForBid:(NSString *)bid {
+    if (bid.length == 0) return;
+    BOOL added = SLToggleFavorite(bid);
+    SLSlSelectionFeedback();
     self.favorites = SLFavorites();
-    [self filterApps];
+    SLLog(@"[picker] 收藏切换 %@ ⇒ %@", bid, added ? @"已收藏" : @"已取消");
+    [self reloadGrid];
 }
 
-- (void)filterApps {
-    NSString *q = [self.searchBar.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].lowercaseString;
-    if (q.length == 0) {
-        self.shownApps = self.allApps;
-    } else {
-        NSMutableArray *hit = [NSMutableArray array];
-        for (NSDictionary *app in self.allApps) {
-            if ([app[@"name"] localizedCaseInsensitiveContainsString:q] ||
-                [app[@"bid"] localizedCaseInsensitiveContainsString:q]) {
-                [hit addObject:app];
-            }
-        }
-        self.shownApps = hit;
-    }
-    [self.tableView reloadData];
+- (void)gridLongPress:(UILongPressGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateBegan) return;
+    CGPoint p = [g locationInView:self.grid];
+    NSIndexPath *ip = [self.grid indexPathForItemAtPoint:p];
+    if (!ip || ip.item >= (NSInteger)self.items.count) return;
+    NSString *bid = self.items[ip.item][@"bid"];
+    SLLog(@"[picker] 长按收藏 %@", bid);
+    [self toggleFavoriteForBid:bid];
 }
 
-- (void)searchBar:(UISearchBar *)searchBar textDidChange:(NSString *)searchText {
-    [self filterApps];
+#pragma mark UICollectionView
+
+- (NSInteger)collectionView:(UICollectionView *)cv numberOfItemsInSection:(NSInteger)section {
+    return (NSInteger)self.items.count;
 }
 
-- (void)searchBarSearchButtonClicked:(UISearchBar *)searchBar {
-    [searchBar resignFirstResponder];
-}
-
-- (void)cancelTapped {
-    [[SLAppPicker shared] hide];
-}
-
-- (NSInteger)favoriteSection {
-    return self.favorites.count > 0 ? 0 : -1;
-}
-
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return self.favorites.count > 0 ? 2 : 1;
-}
-
-- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return (section == [self favoriteSection]) ? @"收藏" : @"全部应用";
-}
-
-- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section == [self favoriteSection]) return self.favorites.count;
-    return self.shownApps.count;
-}
-
-- (NSDictionary *)appForIndexPath:(NSIndexPath *)indexPath {
-    if (indexPath.section == [self favoriteSection]) {
-        NSString *bid = self.favorites[indexPath.row];
-        for (NSDictionary *app in self.allApps) {
-            if ([app[@"bid"] isEqualToString:bid]) return app;
-        }
-        return @{ @"bid": bid, @"name": bid };
-    }
-    if (indexPath.row >= self.shownApps.count) return nil;
-    return self.shownApps[indexPath.row];
-}
-
-- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    static NSString *cellId = @"SLAppPickerCell";
-    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cellId];
-    if (!cell) {
-        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cellId];
-        UIButton *star = [UIButton buttonWithType:UIButtonTypeCustom];
-        star.frame = CGRectMake(0, 0, 44.0, 44.0);
-        star.titleLabel.font = [UIFont systemFontOfSize:20.0];
-        [star addTarget:self action:@selector(toggleFavorite:) forControlEvents:UIControlEventTouchUpInside];
-        cell.accessoryView = star;
-    }
-    NSDictionary *app = [self appForIndexPath:indexPath];
+- (UICollectionViewCell *)collectionView:(UICollectionView *)cv cellForItemAtIndexPath:(NSIndexPath *)indexPath {
+    SLAppGridCell *cell = [cv dequeueReusableCellWithReuseIdentifier:@"SLAppGridCell" forIndexPath:indexPath];
+    NSDictionary *app = (indexPath.item < (NSInteger)self.items.count) ? self.items[indexPath.item] : nil;
     NSString *bid = app[@"bid"] ?: @"";
-    cell.textLabel.text = app[@"name"] ?: bid;
-    cell.detailTextLabel.text = bid;
-    cell.detailTextLabel.font = [UIFont systemFontOfSize:11.0];
-    cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
-    UIButton *star = (UIButton *)cell.accessoryView;
-    BOOL isFav = [self.favorites containsObject:bid];
-    [star setTitle:(isFav ? @"★" : @"☆") forState:UIControlStateNormal];
-    [star setTitleColor:(isFav ? [UIColor systemBlueColor] : [UIColor tertiaryLabelColor]) forState:UIControlStateNormal];
-    star.tag = indexPath.section * 1000 + indexPath.row;
+    NSString *name = app[@"name"] ?: bid;
+    cell.iconSide = self.iconSide;
+    [cell configureName:name icon:SLAppIconForBundleId(bid) favorite:[self.favorites containsObject:bid]];
+    __weak SLAppGridController *ws = self;
+    cell.onStarTap = ^{ [ws toggleFavoriteForBid:bid]; };
     return cell;
 }
 
-- (void)toggleFavorite:(UIButton *)sender {
-    NSInteger section = sender.tag / 1000;
-    NSInteger row = sender.tag % 1000;
-    NSDictionary *app = [self appForIndexPath:[NSIndexPath indexPathForRow:row inSection:section]];
-    if (!app) return;
-    SLToggleFavorite(app[@"bid"]);
-    self.favorites = SLFavorites();
-    [self.tableView reloadData];
-}
-
-- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    [tableView deselectRowAtIndexPath:indexPath animated:NO];
-    NSDictionary *app = [self appForIndexPath:indexPath];
-    if (!app) return;
-    NSString *bid = app[@"bid"];
-    SLLog(@"[picker] 弹窗选中 %@ (%@)", app[@"name"], bid);
-    // v0.1.127：记下选中行在逻辑画布上的中心，开窗时从这一行弹出
-    UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
-    UIView *rootView = self.view.window.rootViewController.view;
-    CGPoint origin = CGPointZero;
-    BOOL hasOrigin = NO;
-    if (cell && rootView) {
-        origin = [tableView convertPoint:cell.center toView:rootView];
-        hasOrigin = YES;
+- (void)collectionView:(UICollectionView *)cv didSelectItemAtIndexPath:(NSIndexPath *)indexPath {
+    [cv deselectItemAtIndexPath:indexPath animated:NO];
+    if (indexPath.item >= (NSInteger)self.items.count) return;
+    NSDictionary *app = self.items[indexPath.item];
+    NSString *bid = app[@"bid"] ?: @"";
+    NSString *name = app[@"name"] ?: bid;
+    if (bid.length == 0) return;
+    SLAppGridCell *cell = (SLAppGridCell *)[cv cellForItemAtIndexPath:indexPath];
+    CGPoint center = CGPointZero;
+    CGFloat side = self.iconSide;
+    if ([cell isKindOfClass:[SLAppGridCell class]]) {
+        center = [cell.iconView convertPoint:CGPointMake(CGRectGetMidX(cell.iconView.bounds),
+                                                        CGRectGetMidY(cell.iconView.bounds))
+                                       toView:self.view];
+        side = cell.iconView.bounds.size.width;
     }
-    SLRememberTarget(bid);
-    [[SLAppPicker shared] hide];
-    if (hasOrigin) [SLWindow setNextOpenOrigin:origin diameter:0.0 hasOrigin:YES];
-    // v0.1.125：从底角手势「更多」弹窗选中 ⇒ 按手势触发打开（真横屏贴左、不自动吸附）
-    [SLWindow openOrFocusBundleId:bid fromCornerGesture:YES];
+    if (self.onOpenApp) self.onOpenApp(bid, name, center, side);
 }
 
 @end
 
-#pragma mark - 弹窗容器（v0.1.125）
+#pragma mark - 弹窗容器（v0.1.125 / v0.1.130）
 
 /// 居中弹窗容器：根视图套逻辑画布（真横屏 844×390 自动旋转），
-/// 点弹窗外遮罩关闭；弹窗本身是圆角卡片，内含应用列表导航控制器。
+/// 毛玻璃遮罩 + 毛玻璃圆角面板；点遮罩 / ✕ / 下滑关闭；弹键盘时面板上移避让。
 @interface SLAppPickerPopupController : UIViewController <UIGestureRecognizerDelegate>
-@property (nonatomic, strong) UINavigationController *nav;
 @property (nonatomic, strong) UIView *panel;
+@property (nonatomic, strong) UIView *panelMaterial;   // 面板材质（毛玻璃视图或纯色兜底）
+@property (nonatomic, strong) UIView *content;         // 网格内容视图（跟着面板 bounds 走）
+@property (nonatomic, weak) UICollectionView *grid;    // 下滑关闭判定用（滚到顶才接管）
 @property (nonatomic, copy) void (^onBackdropTap)(void);
 - (void)layoutPopup;
 @end
 
-@implementation SLAppPickerPopupController
+@implementation SLAppPickerPopupController {
+    CGFloat _dragOffset;
+    CGFloat _kbShift;
+    CGPoint _baseCenter;
+}
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.view.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.45];
+    self.view.clipsToBounds = YES;
+
+    // 遮罩：毛玻璃 + 轻微压暗（不是死黑）
+    if (NSClassFromString(@"UIVisualEffectView")) {
+        UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial]];
+        blur.frame = self.view.bounds;
+        blur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        blur.userInteractionEnabled = NO;
+        [self.view addSubview:blur];
+    }
+    UIView *dim = [[UIView alloc] initWithFrame:self.view.bounds];
+    dim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.22];
+    dim.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    dim.userInteractionEnabled = NO;
+    [self.view addSubview:dim];
+
     UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(backdropTapped:)];
     tap.delegate = self;
     [self.view addGestureRecognizer:tap];
+
+    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(panelPanned:)];
+    pan.delegate = self;
+    [self.view addGestureRecognizer:pan];
+
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(keyboardChanged:)
+                                                 name:UIKeyboardWillChangeFrameNotification object:nil];
+
     [self layoutPopup];
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+- (BOOL)isLandscapeCanvas {
+    return self.view.bounds.size.width > self.view.bounds.size.height;
 }
 
 - (void)viewDidLayoutSubviews {
@@ -198,30 +551,91 @@
 }
 
 - (void)layoutPopup {
-    if (!self.nav || !self.panel) return;
+    if (!self.panel) return;
     CGSize cs = self.view.bounds.size;
     if (cs.width < 1.0 || cs.height < 1.0) return;
-    CGFloat w = MIN(cs.width - 36.0, 420.0);
-    CGFloat h = MIN(cs.height - 72.0, 580.0);
-    w = MAX(w, 220.0);
-    h = MAX(h, 200.0);
-    CGRect r = CGRectMake(round((cs.width - w) / 2.0), round((cs.height - h) / 2.0), round(w), round(h));
-    // 用 bounds+center 定位（弹出入场动画期间 panel 上有缩放 transform，直接设 frame 会错位）
+    BOOL landscape = cs.width > cs.height;
+    CGFloat w, h;
+    if (landscape) {
+        w = MIN(cs.width - 32.0, 660.0);
+        h = MIN(cs.height - 28.0, 366.0);
+    } else {
+        w = MIN(cs.width - 28.0, 372.0);
+        h = MIN(cs.height - 110.0, 620.0);
+    }
+    w = MAX(w, 240.0);
+    h = MAX(h, 220.0);
     CGSize bs = CGSizeMake(round(w), round(h));
-    CGPoint ctr = CGPointMake(CGRectGetMidX(r), CGRectGetMidY(r));
-    if (!CGSizeEqualToSize(self.panel.bounds.size, bs)) {
-        self.panel.bounds = (CGRect){ CGPointZero, bs };
+    if (!CGSizeEqualToSize(self.panel.bounds.size, bs)) self.panel.bounds = (CGRect){ CGPointZero, bs };
+    if (self.panelMaterial && !CGRectEqualToRect(self.panelMaterial.frame, self.panel.bounds)) {
+        self.panelMaterial.frame = self.panel.bounds;
     }
+    if (self.content && !CGRectEqualToRect(self.content.frame, self.panel.bounds)) {
+        self.content.frame = self.panel.bounds;
+    }
+    _baseCenter = CGPointMake(round(cs.width / 2.0), round(cs.height / 2.0) - _kbShift);
+    CGPoint ctr = CGPointMake(_baseCenter.x, _baseCenter.y + _dragOffset);
     if (!CGPointEqualToPoint(self.panel.center, ctr)) self.panel.center = ctr;
-    if (!CGRectEqualToRect(self.nav.view.frame, self.panel.bounds)) {
-        self.nav.view.frame = self.panel.bounds;
-    }
+}
+
+- (void)keyboardChanged:(NSNotification *)n {
+    CGRect kf = [n.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+    CGRect kb = [self.view.window convertRect:kf fromWindow:nil];
+    kb = [self.view convertRect:kb fromView:nil];
+    CGFloat overlap = CGRectGetMaxY(self.panel.frame) + 12.0 - CGRectGetMinY(kb);
+    if (overlap < 0.0 || CGRectGetMinY(kb) >= self.view.bounds.size.height - 1.0) overlap = 0.0;
+    CGFloat shift = MIN(overlap, MAX(self.view.bounds.size.height - self.panel.bounds.size.height - 24.0, 0.0));
+    if (fabs(shift - _kbShift) < 0.5) return;
+    _kbShift = shift;
+    [UIView animateWithDuration:0.22 delay:0.0 options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState)
+                     animations:^{ [self layoutPopup]; } completion:nil];
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch {
-    if (!self.panel) return YES;
-    CGPoint p = [touch locationInView:self.view];
-    return !CGRectContainsPoint(self.panel.frame, p);
+    if (g.view == self.view && [g isKindOfClass:[UITapGestureRecognizer class]]) {
+        if (!self.panel) return YES;
+        CGPoint p = [touch locationInView:self.view];
+        return !CGRectContainsPoint(self.panel.frame, p);
+    }
+    return YES;
+}
+
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
+    if ([g isKindOfClass:[UIPanGestureRecognizer class]]) {
+        UIPanGestureRecognizer *pan = (UIPanGestureRecognizer *)g;
+        CGPoint v = [pan velocityInView:self.view];
+        if (fabs(v.y) < fabs(v.x) || v.y <= 0.0) return NO;      // 只认向下滑
+        UICollectionView *grid = self.grid;
+        if (grid && grid.contentOffset.y > 0.5) return NO;       // 列表还在中间 ⇒ 让给滚动
+        return YES;
+    }
+    return YES;
+}
+
+- (void)panelPanned:(UIPanGestureRecognizer *)g {
+    if (!self.panel) return;
+    if (g.state == UIGestureRecognizerStateChanged) {
+        CGFloat ty = [g translationInView:self.view].y;
+        _dragOffset = MAX(0.0, ty) * 0.62;
+        self.panel.center = CGPointMake(_baseCenter.x, _baseCenter.y + _dragOffset);
+        self.view.alpha = MAX(0.45, 1.0 - _dragOffset / 380.0);
+    } else if (g.state == UIGestureRecognizerStateEnded || g.state == UIGestureRecognizerStateCancelled) {
+        CGFloat ty = [g translationInView:self.view].y;
+        CGFloat vy = [g velocityInView:self.view].y;
+        BOOL dismiss = (ty > 64.0 || vy > 780.0) && g.state == UIGestureRecognizerStateEnded;
+        if (dismiss) {
+            SLLog(@"[picker] 下滑关闭 位移=%.0f 速度=%.0f", ty, vy);
+            if (self.onBackdropTap) self.onBackdropTap();
+            return;
+        }
+        _dragOffset = 0.0;
+        [UIView animateWithDuration:0.28 delay:0.0
+                            options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState)
+                         animations:^{
+            self.panel.center = self->_baseCenter;
+            self.view.alpha = 1.0;
+        } completion:nil];
+    }
 }
 
 - (void)backdropTapped:(UITapGestureRecognizer *)g {
@@ -235,10 +649,11 @@
 
 @implementation SLAppPicker {
     UIWindow *_window;
-    SLAppPickerController *_controller;
-    UINavigationController *_nav;
+    SLAppGridController *_gridVC;
     SLAppPickerPopupController *_popup;
     UIWindow *_previousKeyWindow;
+    BOOL _closing;
+    NSUInteger _teardownSeq;
 }
 
 + (instancetype)shared {
@@ -254,6 +669,7 @@
 
 - (void)show {
     if (_window && !_window.hidden) return;
+    if (_closing) [self teardown];
     UIWindowScene *scene = nil;
     for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
         if (![s isKindOfClass:[UIWindowScene class]]) continue;
@@ -267,30 +683,77 @@
     _window.windowLevel = UIWindowLevelStatusBar + 2.0;
     _window.backgroundColor = [UIColor clearColor];
 
-    _controller = [[SLAppPickerController alloc] initWithStyle:UITableViewStylePlain];
-    _nav = [[UINavigationController alloc] initWithRootViewController:_controller];
-    _nav.view.backgroundColor = [UIColor systemBackgroundColor];
-    _nav.view.layer.cornerRadius = 20.0;
-    _nav.view.layer.cornerCurve = kCACornerCurveContinuous;
-    _nav.view.layer.masksToBounds = YES;
+    SLAppGridController *grid = [[SLAppGridController alloc] initWithNibName:nil bundle:nil];
+    _gridVC = grid;
+    (void)grid.view;   // 先把网格视图加载出来（popup 要拿它的 collectionView 判下滑关闭）
 
     SLAppPickerPopupController *popup = [[SLAppPickerPopupController alloc] initWithNibName:nil bundle:nil];
-    popup.nav = _nav;
+    popup.grid = grid.grid;
     UIView *panel = [[UIView alloc] initWithFrame:CGRectZero];
     panel.backgroundColor = [UIColor clearColor];
+    panel.layer.cornerRadius = 26.0;
+    panel.layer.cornerCurve = kCACornerCurveContinuous;
+    panel.layer.masksToBounds = YES;
     panel.layer.shadowColor = [UIColor blackColor].CGColor;
     panel.layer.shadowOpacity = 0.30;
-    panel.layer.shadowRadius = 24.0;
-    panel.layer.shadowOffset = CGSizeMake(0.0, 10.0);
+    panel.layer.shadowRadius = 26.0;
+    panel.layer.shadowOffset = CGSizeMake(0.0, 12.0);
     panel.layer.masksToBounds = NO;
+
+    UIView *material = nil;
+    if (NSClassFromString(@"UIVisualEffectView")) {
+        UIVisualEffectView *mv = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterial]];
+        mv.layer.cornerRadius = 26.0;
+        mv.layer.cornerCurve = kCACornerCurveContinuous;
+        mv.layer.masksToBounds = YES;
+        mv.layer.borderWidth = 0.5;
+        mv.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
+        material = mv;
+        [panel addSubview:mv];
+    } else {
+        UIView *solid = [[UIView alloc] initWithFrame:CGRectZero];
+        solid.backgroundColor = [UIColor secondarySystemBackgroundColor];
+        solid.layer.cornerRadius = 26.0;
+        solid.layer.masksToBounds = YES;
+        material = solid;
+        [panel addSubview:solid];
+    }
     popup.panel = panel;
-    UIView *root = popup.view;   // 触发 loadView/viewDidLoad（挂遮罩点按手势）
+    popup.panelMaterial = material;
+    // 面板圆角裁剪到 material 上，阴影留在 panel 外层（外阴影不被裁）
+    UIView *root = popup.view;   // 触发 loadView/viewDidLoad（挂遮罩与手势）
     [root addSubview:panel];
-    [panel addSubview:_nav.view];
+    UIView *content = grid.view;
+    content.backgroundColor = [UIColor clearColor];
+    content.frame = panel.bounds;
+    [panel addSubview:content];
+    popup.content = content;
+
     __weak SLAppPicker *weakSelf = self;
     popup.onBackdropTap = ^{
         SLAppPicker *strongSelf = weakSelf;
         if (strongSelf) [strongSelf hide];
+    };
+    grid.onClose = ^{
+        SLAppPicker *strongSelf = weakSelf;
+        if (strongSelf) [strongSelf hide];
+    };
+    grid.onSettings = ^{
+        SLAppPicker *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        [strongSelf hide];
+        [[SLAppSettings shared] show];
+    };
+    grid.onOpenApp = ^(NSString *bid, NSString *name, CGPoint centerInGrid, CGFloat side) {
+        SLAppPicker *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        CGPoint inRoot = [grid.view convertPoint:centerInGrid toView:root];
+        SLLog(@"[picker] 弹窗选中 %@ (%@) 图标=%.0f 圆心=(%.0f,%.0f)", name, bid, side, inRoot.x, inRoot.y);
+        SLRememberTarget(bid);
+        [strongSelf hide];
+        [SLWindow setNextOpenOrigin:inRoot diameter:side hasOrigin:YES];
+        // v0.1.125：从底角手势「更多」弹窗选中 ⇒ 按手势触发打开（真横屏贴左、不自动吸附）
+        [SLWindow openOrFocusBundleId:bid fromCornerGesture:YES];
     };
     _popup = popup;
     _window.rootViewController = popup;
@@ -301,34 +764,62 @@
     [root setNeedsLayout];
     [root layoutIfNeeded];
     [popup layoutPopup];
+    [content setNeedsLayout];
+    [content layoutIfNeeded];
+    [grid reloadGrid];
 
     panel.alpha = 0.0;
-    panel.transform = CGAffineTransformMakeScale(0.92, 0.92);
-    [UIView animateWithDuration:0.20 delay:0.0 options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction)
+    panel.transform = CGAffineTransformMakeScale(0.94, 0.94);
+    root.alpha = 0.0;
+    [UIView animateWithDuration:0.26 delay:0.0
+                        options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction)
                      animations:^{
         panel.alpha = 1.0;
         panel.transform = CGAffineTransformIdentity;
+        root.alpha = 1.0;
     } completion:nil];
 
     CGSize cs = root.bounds.size;
     SLLog(@"[picker] 弹窗选择 显示 apps=%lu 收藏=%lu 逻辑屏=%.0fx%.0f 弹窗=%@",
-          (unsigned long)_controller.allApps.count, (unsigned long)_controller.favorites.count,
+          (unsigned long)grid.allApps.count, (unsigned long)grid.favorites.count,
           cs.width, cs.height, NSStringFromCGRect(panel.frame));
 }
 
 - (void)hide {
-    if (!_window) return;
-    [_controller.searchBar resignFirstResponder];
+    if (!_window || _closing) return;
+    _closing = YES;
+    NSUInteger seq = ++_teardownSeq;
+    [_gridVC.searchField resignFirstResponder];
     [_popup.view endEditing:YES];
+    SLAppPickerPopupController *popup = _popup;
+    UIView *panel = popup.panel;
+    UIView *root = popup.view;
+    [UIView animateWithDuration:0.16 delay:0.0
+                        options:(UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionBeginFromCurrentState)
+                     animations:^{
+        panel.alpha = 0.0;
+        panel.transform = CGAffineTransformMakeScale(0.96, 0.96);
+        root.alpha = 0.0;
+    } completion:^(BOOL finished) {
+        if (seq == self->_teardownSeq) [self teardown];
+    }];
+}
+
+- (void)teardown {
+    _closing = NO;
+    _teardownSeq++;
+    if (!_window) return;
     UIWindow *prev = _previousKeyWindow;
     _previousKeyWindow = nil;
     _popup.onBackdropTap = nil;
+    _gridVC.onClose = nil;
+    _gridVC.onSettings = nil;
+    _gridVC.onOpenApp = nil;
     _window.hidden = YES;
     _window.rootViewController = nil;
     _window = nil;
     _popup = nil;
-    _nav = nil;
-    _controller = nil;
+    _gridVC = nil;
     if (prev) [prev makeKeyWindow];
     SLLog(@"[picker] 弹窗关闭");
 }
