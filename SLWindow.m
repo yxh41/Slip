@@ -1101,7 +1101,6 @@ static NSString *SLControlKindName(SLControlKind kind) {
         case SLControlKindCornerRight: return @"右下圆弧";
         case SLControlKindCornerLeft: return @"左下圆弧";
         case SLControlKindStow: return @"收纳细条";
-        case SLControlKindExitLandscape: return @"退出横屏";
         case SLControlKindRotateCanvas: return @"画面转90°";
         default: return @"无";
     }
@@ -1160,109 +1159,8 @@ static BOOL SLSimulateHomeButtonHID(UIApplication *sb) {
     }
 }
 
-#pragma mark - v0.1.148 HID 触摸注入（替用户点 App 自己的「退出全屏」控件）
-
-/// 结论（对照日志）：App 自带的退出全屏永远正常，Slip 强行写竖屏契约要么被锁横屏的 App 无视（B 站
-/// mask 恒 8），要么把在播视频的播放器转坏（抖音黑屏）。唯一被验证过的正常路径是**让 App 自己退出**。
-/// 所以退出按钮改成：用 HID 数字转换器事件往浮窗里的 App 注入一次点击（喷点：左上角返回/退出全屏），
-/// App 自己退全屏后，后面一切照旧走 `方向变化 ⇒ 1` 那条路；注入失败或 1.0s 内没反应就兜底走旧的强转。
-/// 真实签名（IOHIDEvent.h / KIF / radj gist 一致，v0.1.148 核对过）：
-///   IOHIDEventCreateDigitizerEvent(alloc, ts, type, index, identity, eventMask, buttonMask,
-///                                  x, y, z, tipPressure, barrelPressure, range, touch, options)
-///   IOHIDEventCreateDigitizerFingerEvent(WithQuality)(alloc, ts, index, identity, eventMask,
-///                                  x, y, z, tipPressure, twist[, minor, major, quality, density, irregularity],
-///                                  range, touch, options)
-///   IOHIDEventAppendEvent(parent, child) —— 2 个参数
-///   IOHIDEventSetIntegerValue(event, field, value) —— 设 DigitizerIsDisplayIntegrated，否则被当外接触控板
-typedef void *(*SLHIDDigitizerEventFn)(CFAllocatorRef, uint64_t, uint32_t, uint32_t, uint32_t,
-                                       uint32_t, uint32_t, double, double, double, double, double,
-                                       Boolean, Boolean, uint32_t);
-typedef void *(*SLHIDFingerEventFn)(CFAllocatorRef, uint64_t, uint32_t, uint32_t, uint32_t,
-                                    double, double, double, double, double,
-                                    Boolean, Boolean, uint32_t);
-typedef void *(*SLHIDFingerQualityFn)(CFAllocatorRef, uint64_t, uint32_t, uint32_t, uint32_t,
-                                      double, double, double, double, double, double, double,
-                                      double, double, double, Boolean, Boolean, uint32_t);
-typedef void (*SLHIDAppendEventFn)(void *, void *);
-typedef void (*SLHIDSetIntFn)(void *, uint32_t, int);
-typedef void *(*SLHIDSystemClientCreateFn)(CFAllocatorRef);
-typedef void (*SLHIDSystemClientDispatchFn)(void *, void *);
-
-static SLHIDDigitizerEventFn sSLHIDDigitizerCreate = NULL;
-static SLHIDFingerEventFn sSLHIDFingerCreate = NULL;
-static SLHIDFingerQualityFn sSLHIDFingerQuality = NULL;
-static SLHIDSetIntFn sSLHIDSetInt = NULL;
-static SLHIDAppendEventFn sSLHIDAppend = NULL;
-static SLHIDSystemClientCreateFn sSLHIDClientCreate = NULL;
-static SLHIDSystemClientDispatchFn sSLHIDClientDispatch = NULL;
-static void *sSLHIDClient = NULL;
-
-static BOOL SLSendHIDTouchAtPoint(CGPoint ptInPoints, BOOL down) {
-    if (!sSLHIDDigitizerCreate) {
-        void *h = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_NOW);
-        if (!h) h = dlopen("/System/Library/PrivateFrameworks/IOKit.framework/IOKit", RTLD_NOW);
-        if (!h) { SLLog(@"[window] HID 注入 dlopen IOKit 失败"); return NO; }
-        sSLHIDDigitizerCreate = (SLHIDDigitizerEventFn)dlsym(h, "IOHIDEventCreateDigitizerEvent");
-        sSLHIDFingerQuality = (SLHIDFingerQualityFn)dlsym(h, "IOHIDEventCreateDigitizerFingerEventWithQuality");
-        sSLHIDFingerCreate = (SLHIDFingerEventFn)dlsym(h, "IOHIDEventCreateDigitizerFingerEvent");
-        sSLHIDSetInt = (SLHIDSetIntFn)dlsym(h, "IOHIDEventSetIntegerValue");
-        sSLHIDAppend = (SLHIDAppendEventFn)dlsym(h, "IOHIDEventAppendEvent");
-        sSLHIDClientCreate = (SLHIDSystemClientCreateFn)dlsym(h, "IOHIDEventSystemClientCreate");
-        sSLHIDClientDispatch = (SLHIDSystemClientDispatchFn)dlsym(h, "IOHIDEventSystemClientDispatchEvent");
-        if (!sSLHIDDigitizerCreate || !sSLHIDClientCreate || !sSLHIDClientDispatch) {
-            SLLog(@"[window] HID 注入符号缺失 digitizer=%p client=%p dispatch=%p",
-                  sSLHIDDigitizerCreate, sSLHIDClientCreate, sSLHIDClientDispatch);
-            return NO;
-        }
-        SLLog(@"[window] HID 注入符号 finger=%@ append=%p setInt=%p",
-              (sSLHIDFingerQuality || sSLHIDFingerCreate) ? @"有" : @"无", sSLHIDAppend, sSLHIDSetInt);
-    }
-    @try {
-        CGFloat scale = [UIScreen mainScreen].nativeScale;
-        if (scale < 1.0) scale = 1.0;
-        double x = (double)(ptInPoints.x * scale);
-        double y = (double)(ptInPoints.y * scale);
-        uint64_t ts = mach_absolute_time();
-        const uint32_t kFieldIsDisplayIntegrated = (11u << 16) + 25u;   // kIOHIDEventTypeDigitizer 的 IsDisplayIntegrated 字段
-        Boolean touch = down ? (Boolean)1 : (Boolean)0;
-        uint32_t mask = 0x1 | 0x2;   // Range | Touch（手指的按下/抬手都报）
-        // 手掌（容器）事件：跟 KIF 一致，坐标 0，真正落点写在子手指事件上
-        void *hand = sSLHIDDigitizerCreate(kCFAllocatorDefault, ts, 3 /* Hand */, 0, 0,
-                                           0x2 /* Touch */, 0, 0.0, 0.0, 0.0, 0.0, 0.0,
-                                           (Boolean)0, (Boolean)1, 0);
-        if (!hand) { SLLog(@"[window] HID 注入 手掌事件创建失败"); return NO; }
-        if (sSLHIDSetInt) sSLHIDSetInt(hand, kFieldIsDisplayIntegrated, 1);
-        void *finger = NULL;
-        if (sSLHIDFingerQuality) {
-            finger = sSLHIDFingerQuality(kCFAllocatorDefault, ts, 1, 2, mask, x, y, 0.0, 0.0, 0.0,
-                                         5.0, 5.0, 1.0, 1.0, 1.0, touch, touch, 0);
-        } else if (sSLHIDFingerCreate) {
-            finger = sSLHIDFingerCreate(kCFAllocatorDefault, ts, 1, 2, mask, x, y, 0.0, 0.0, 0.0,
-                                        touch, touch, 0);
-        }
-        if (finger && sSLHIDAppend) {
-            if (sSLHIDSetInt) sSLHIDSetInt(finger, kFieldIsDisplayIntegrated, 1);
-            sSLHIDAppend(hand, finger);
-        }
-        if (finger) CFRelease((CFTypeRef)finger);
-        if (!sSLHIDClient) sSLHIDClient = sSLHIDClientCreate(kCFAllocatorDefault);
-        if (!sSLHIDClient) { CFRelease((CFTypeRef)hand); SLLog(@"[window] HID 注入 client 创建失败"); return NO; }
-        sSLHIDClientDispatch(sSLHIDClient, hand);
-        CFRelease((CFTypeRef)hand);
-        return YES;
-    } @catch (NSException *e) {
-        SLLog(@"[window] HID 触摸注入异常: %@", e.reason);
-        return NO;
-    }
-}
-
-/// v0.1.148：各 App 横屏全屏里「退出全屏」控件在 App 坐标系（844x390 横屏画布）里的点。默认左上角返回箭头。
-static CGPoint SLAppExitFullscreenPoint(NSString *bundleId) {
-    (void)bundleId;
-    return CGPointMake(40.0, 40.0);
-}
-
-/// v0.1.97：所有退桌面入口都失败时，一次性打印真机 SpringBoard 上与 home/menu/deactivate 相关的方法名，/// 下一次按真实 selector 精确接入，避免继续盲试。
+/// v0.1.97：所有退桌面入口都失败时，一次性打印真机 SpringBoard 上与 home/menu/deactivate 相关的方法名，
+/// 下一次按真实 selector 精确接入，避免继续盲试。
 static BOOL sSLHomeProbeLogged = NO;
 static void SLProbeHomeSelectorsOnce(void) {
     if (sSLHomeProbeLogged) return;
@@ -1495,18 +1393,14 @@ static NSString *SLDismissFullscreenForSmallWindow(NSString *bundleId) {
     BOOL _videoLandscape;
     UIInterfaceOrientation _videoLandscapeOrientation;
     NSUInteger _videoLandscapeSeq;
-    UIButton *_exitLandscapeButton;
     UIButton *_rotateCanvasButton;   // v0.1.136：手动「画面转 90°」兜底（App 没跟着转时自己按）
     // v0.1.139：旋转按钮被两条路各调一次（全局控制通道 + UIButton target-action）⇒ 一次点击跳两档；
     // 在方法里加冷却，只认第一次，第二条路直接丢弃（日志可证）。
     CFAbsoluteTime _lastRotateTapTime;
     NSUInteger _rotateTapLogCount;
-    // v0.1145：退出横屏按钮同样被两条路各调一次（日志 `手动退出横屏浮窗` 4ms 内来两条、
-    // `只手写竖屏契约` 也两条 ⇒ 同一帧写两次 settings）；加同款 0.30s 冷却，只认第一条。
-    CFAbsoluteTime _lastExitTapTime;
-    NSUInteger _exitTapLogCount;
-    // v0.1.148：注入「点 App 自己的退出全屏控件」的序列号（每次点击 +1，旧的两下/兜底定时器作废）
-    NSUInteger _exitInjectSeq;
+    // v0.1.149：撤掉「退出横屏」按钮（以及它背后的竖屏强转 / HID 注入点击两条路）。
+    // 原因：实测无论写竖屏契约还是注入点击 App 自己的控件，抖音/哔哩哔哩都退不干净；退出全屏一律交给
+    // App 自己的按钮（唯一被验证正常的路径），Slip 不再提供这个按钮。
     // v0.1.103 连续几何弹簧：切画布前抓旧视觉几何，过渡期隐藏操作件，弹簧收尾后恢复
     BOOL _videoChromeHidden;
     CGPoint _videoFromCenter;
@@ -1662,11 +1556,10 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
         } else if (w->_videoChromeHidden) {
             continue;   // v0.1.103：横竖过渡全程让位给宿主视频，不认领把手/退出按钮
         } else if (w->_videoLandscape && !w->_keyboardFullscreen) {
-            // v0.1.102：横屏宽条收起圆弧/悬挂；v0.1.114：保留「退出横屏」按钮 + 顶部把手（可拖动）
+            // v0.1.102：横屏宽条收起圆弧/悬挂；v0.1.114：保留顶部把手（可拖动）
             // v0.1.136：再加一个「画面转 90°」手动兜底按钮
-            if (CGRectContainsPoint([w exitLandscapeHitFrame], p)) {
-                kind = SLControlKindExitLandscape;
-            } else if (CGRectContainsPoint([w rotateCanvasHitFrame], p)) {
+            // v0.1.149：撤掉「退出横屏」按钮（退出全屏交给 App 自己的按钮）
+            if (CGRectContainsPoint([w rotateCanvasHitFrame], p)) {
                 kind = SLControlKindRotateCanvas;
             } else if (CGRectContainsPoint([w topHandleHitFrameForCardFrame:[w visualCardFrame]], p)) {
                 kind = SLControlKindGrabber;
@@ -1745,7 +1638,6 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     SLWindow *w = sSLGlobalCtlWindow;
     if (!w || sSLGlobalCtlEnded) return;
     if (!w->_open || w->_closing) return;
-    if (sSLGlobalCtlKind == SLControlKindExitLandscape) return;
     if (sSLGlobalCtlKind == SLControlKindRotateCanvas) return;
     SLGlobalCtlSamplePoint(point);
     CGFloat dist = hypot(point.x - sSLGlobalCtlDown.x, point.y - sSLGlobalCtlDown.y);
@@ -1801,9 +1693,8 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
         } else if (!cancelled) {
             // 没越过拖动阈值 ⇒ 视为点按（把手单击切形态/双击关闭；收纳细条单击恢复）
             CFTimeInterval dur = CACurrentMediaTime() - sSLGlobalCtlDownTime;
-            if (kind == SLControlKindExitLandscape) {
-                [w sl_exitVideoLandscapeTapped];
-            } else if (kind == SLControlKindRotateCanvas) {
+            // v0.1.149：撤掉「退出横屏」按钮（退出全屏用 App 自己的按钮）
+            if (kind == SLControlKindRotateCanvas) {
                 [w sl_rotateCanvasTapped];
             } else if (hypot(t.x, t.y) < 12.0 && dur < 0.60 &&
                        (kind == SLControlKindGrabber || kind == SLControlKindStow)) {
@@ -1836,8 +1727,8 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
         }
         if (w->_videoChromeHidden) continue;   // v0.1.103：横竖过渡全程让位给宿主视频
         if (w->_videoLandscape && !w->_keyboardFullscreen) {
-            // v0.1.114：横屏宽条——退出按钮 + 顶部把手命中框（全屏 App 前台时系统手势通道认领拖动）
-            if (CGRectContainsPoint([w exitLandscapeHitFrame], p)) return YES;
+            // v0.1.114：横屏宽条——顶部把手命中框（全屏 App 前台时系统手势通道认领拖动）
+            // v0.1.149：撤掉「退出横屏」按钮
             if (CGRectContainsPoint([w rotateCanvasHitFrame], p)) return YES;   // v0.1.136
             if (CGRectContainsPoint([w topHandleHitFrameForCardFrame:[w visualCardFrame]], p)) return YES;
             continue;
@@ -2314,20 +2205,9 @@ static NSTimer *sSLDedupeTimer = nil;
         // v0.1.21：极简可见拉条（纯视觉、不参与命中），几何由 syncChromeFrame 贴到卡片顶内侧。
         _chrome = [[SLGrabberView alloc] initWithFrame:CGRectZero];
         [vc.view addSubview:_chrome];
-        // v0.1.102：横屏浮窗的手动兜底「退出横屏」按钮（平时隐藏，只认按钮命中区）
-        _exitLandscapeButton = [UIButton buttonWithType:UIButtonTypeCustom];
-        [_exitLandscapeButton setTitle:@"退出横屏" forState:UIControlStateNormal];
-        _exitLandscapeButton.titleLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
-        [_exitLandscapeButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        _exitLandscapeButton.backgroundColor = [UIColor colorWithWhite:0.10 alpha:0.72];
-        _exitLandscapeButton.layer.cornerRadius = 11.0;
-        _exitLandscapeButton.layer.borderWidth = 0.5;
-        _exitLandscapeButton.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.25].CGColor;
-        _exitLandscapeButton.hidden = YES;
-        [_exitLandscapeButton addTarget:self action:@selector(sl_exitVideoLandscapeTapped)
-                       forControlEvents:UIControlEventTouchUpInside];
-        [vc.view addSubview:_exitLandscapeButton];
-        // v0.1.136：手动「画面转 90°」兜底按钮（横屏时显示在退出按钮左边；App 自己没跟着转时按）
+        // v0.1.149：撤掉 v0.1.102 的「退出横屏」按钮 —— 退出全屏交给 App 自己的按钮
+        // （v0.1.143 写竖屏契约、v0.1.148 注入点击都没能让抖音/哔哩哔哩干净退出全屏）
+        // v0.1.136：手动「画面转 90°」兜底按钮（横屏时显示在卡片右上外侧；App 自己没跟着转时按）
         _rotateCanvasButton = [UIButton buttonWithType:UIButtonTypeCustom];
         [_rotateCanvasButton setTitle:@"画面转90°" forState:UIControlStateNormal];
         _rotateCanvasButton.titleLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
@@ -2690,7 +2570,7 @@ static NSTimer *sSLDedupeTimer = nil;
 }
 
 - (void)syncChromeFrame {
-    // v0.1.102/0.1.103：横屏宽条与横竖过渡全程收起把手/圆弧/悬挂，只留「退出横屏」按钮
+    // v0.1.102/0.1.103：横屏宽条与横竖过渡全程收起把手/圆弧/悬挂（v0.1.149 起只剩「画面转 90°」按钮）
     if (_videoLandscape || _videoChromeHidden) {
         _chrome.frame = CGRectZero;
         _chrome.hidden = YES;
@@ -2711,16 +2591,13 @@ static NSTimer *sSLDedupeTimer = nil;
         _card.sceneContainer.userInteractionEnabled = YES;
         _mountedSceneStack.userInteractionEnabled = YES;
         _mountedKeyboardStack.userInteractionEnabled = YES;
-        _exitLandscapeButton.hidden = !_videoLandscape;
-        if (_videoLandscape) _exitLandscapeButton.frame = [self exitLandscapeHitFrame];
+        // v0.1.149：横屏宽条只剩「画面转 90°」按钮（退出横屏按钮已撤）
         // v0.1.136：横屏态同时显示「画面转 90°」手动兜底按钮
         _rotateCanvasButton.hidden = !_videoLandscape;
         if (_videoLandscape) _rotateCanvasButton.frame = [self rotateCanvasHitFrame];
         return;
     }
-    _exitLandscapeButton.hidden = YES;
-    _rotateCanvasButton.hidden = YES;
-    // v0.1.99：键盘铺满全屏期间隐藏所有操作件，放开宿主与键盘层交互以便正常输入
+    _rotateCanvasButton.hidden = YES;    // v0.1.99：键盘铺满全屏期间隐藏所有操作件，放开宿主与键盘层交互以便正常输入
     if (_keyboardFullscreen) {
         _chrome.frame = CGRectZero;
         _chrome.hidden = YES;
@@ -3004,8 +2881,7 @@ static NSTimer *sSLDedupeTimer = nil;
     // v0.1.124：键盘输入放大期间把手隐藏，命中区不再认领（否则放大卡片右侧/上方会出现死角挡住输入）
     BOOL inTop = !landscapeOnly && !dockedNow && !_keyboardFullscreen &&
                  CGRectContainsPoint([self topHandleHitFrameForCardFrame:card], local);
-    BOOL inExit = _videoLandscape && !_keyboardFullscreen &&
-                  CGRectContainsPoint([self exitLandscapeHitFrame], local);
+    // v0.1.149：撤掉「退出横屏」按钮（inExit），横屏宽条只剩「画面转 90°」按钮
     BOOL inRotate = _videoLandscape && !_keyboardFullscreen &&
                     CGRectContainsPoint([self rotateCanvasHitFrame], local);   // v0.1.136
     BOOL inStow = !landscapeOnly && stowed && CGRectContainsPoint([self stowBarHitFrame], local);
@@ -3019,14 +2895,13 @@ static NSTimer *sSLDedupeTimer = nil;
     }
     // v0.1.36（P0-3）：触摸落在本窗认领区（卡片/把手/角落/细条）⇒ 下一轮 runloop 把本窗置活跃并抬层级，
     // 不在此处直接改 windowLevel，避免事件派发中被系统重排。
-    BOOL claimed = stowed ? inStow : (inCard || inTop || inCorner || inExit || inRotate);
+    BOOL claimed = stowed ? inStow : (inCard || inTop || inCorner || inRotate);
     if (claimed && sSLActiveSlot != _slot) {
         __weak SLWindow *weakSelf = self;
         dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf activateWindowSlot]; });
     }
     if (stowed) return inStow ? self.rootViewController.view : nil;
-    if (!inCard && !inTop && !inCorner && !inExit && !inRotate) return nil;
-    if (inExit) return superHit ?: _exitLandscapeButton;
+    if (!inCard && !inTop && !inCorner && !inRotate) return nil;
     if (inRotate) return superHit ?: _rotateCanvasButton;   // v0.1.136
     if (inCorner) return self.rootViewController.view;
     if (inTop) {
@@ -3089,25 +2964,17 @@ static NSTimer *sSLDedupeTimer = nil;
     return _slot == 1 ? CGPointMake(SLDualSpawnOffsetX, SLDualSpawnOffsetY) : CGPointZero;
 }
 
-/// v0.1.102：横屏宽条右上外侧的「退出横屏」小按钮命中区（屏幕/窗口坐标）
-- (CGRect)exitLandscapeHitFrame {
+/// v0.1.136：横屏宽条「画面转 90°」手动兜底按钮命中区（卡片右上外侧）
+/// v0.1.149：原来贴在「退出横屏」按钮左边，那个按钮撤了 ⇒ 现在自己占那块位置（卡片右上/右下外侧）
+- (CGRect)rotateCanvasHitFrame {
     CGRect cf = [self visualCardFrame];
-    CGFloat w = 68.0, h = 24.0;
+    CGFloat w = 86.0, h = 24.0;
     CGFloat x = CGRectGetMaxX(cf) - w;
     CGFloat y = CGRectGetMinY(cf) - h - 6.0;
     if (y < 4.0) y = CGRectGetMaxY(cf) + 6.0;
     x = MAX(4.0, MIN([self slScreenSize].width - w - 4.0, x));
     y = MAX(4.0, MIN([self slScreenSize].height - h - 4.0, y));
     return CGRectMake(round(x), round(y), w, h);
-}
-
-/// v0.1.136：横屏宽条「画面转 90°」手动兜底按钮命中区（贴在「退出横屏」左边）
-- (CGRect)rotateCanvasHitFrame {
-    CGRect e = [self exitLandscapeHitFrame];
-    CGFloat w = 86.0, h = 24.0;
-    CGFloat x = CGRectGetMinX(e) - w - 8.0;
-    if (x < 4.0) x = 4.0;
-    return CGRectMake(round(x), e.origin.y, w, h);
 }
 
 /// v0.1.124：真横屏逻辑屏左侧需避开的刘海/灵动岛宽度（thickness）。
@@ -3377,7 +3244,6 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     _videoChromeHidden = NO;
     _videoLandscapeOrientation = UIInterfaceOrientationPortrait;
     _videoLandscapeSeq++;
-    _exitLandscapeButton.hidden = YES;
     _rotateCanvasButton.hidden = YES;
     [UIView performWithoutAnimation:^{
         [_card sl_setCanvasSize:SLSceneCanvasSize()];
@@ -3737,7 +3603,6 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
             [_card setNeedsLayout];
             [_card layoutIfNeeded];
         }];
-        _exitLandscapeButton.hidden = YES;
         _rotateCanvasButton.hidden = YES;
     }
     // v0.1.90：关窗后复位成「没碰到圆弧 ⇒ 不显示」
@@ -5269,100 +5134,6 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
           landscape ? @"是" : @"否", (long)orientation,
           landscape ? @"浮窗转横屏" : @"浮窗回竖屏", (long)_slot);
     [self sl_setVideoLandscape:landscape orientation:orientation];
-}
-
-/// 手动兜底「退出横屏」按钮
-- (void)sl_exitVideoLandscapeTapped {
-    if (!_videoLandscape) return;
-    // v0.1.145：两条调用路（全局控制通道 + UIButton target-action）各来一次，v0.1.144 日志
-    // `20:51:06.561` / `06.565`、`20:52:00.365` / `00.368` 都是两条 —— 会给 App 连写两次
-    // 竖屏契约（4ms 内两次 updateSettings）。0.30s 冷却，只认第一条。
-    CFAbsoluteTime tapNow = CFAbsoluteTimeGetCurrent();
-    if (_lastExitTapTime > 0 && tapNow - _lastExitTapTime < 0.30) {
-        if (_exitTapLogCount < 8) {
-            _exitTapLogCount++;
-            SLLog(@"[window] 退出横屏按钮重复触发 丢弃（间隔 %.0fms < 300ms） 槽=%ld",
-                  (tapNow - _lastExitTapTime) * 1000.0, (long)_slot);
-        }
-        return;
-    }
-    _lastExitTapTime = tapNow;
-    SLLog(@"[window] 手动退出横屏浮窗 槽=%ld（v0.1.148：改为替用户点 App 自己的退出全屏控件）", (long)_slot);
-    // v0.1.148：先替用户点 App 自己的「退出全屏」控件（唯一被验证正常的路径）。
-    // 注入成功就先等 App 自己退（1.0s 兜底再强转竖屏）；注入不可用直接走旧路径。
-    if ([self sl_injectAppExitFullscreenTaps]) {
-        return;
-    }
-    [self sl_exitPortraitForced];
-}
-
-/// v0.1.148：强制把浮窗切回竖屏的旧路径（App 自己不肯退时兜底；锁横屏的 App 会在会话里回滚横屏）。
-- (void)sl_exitPortraitForced {
-    SLLog(@"[window] 兜底：强转竖屏（写竖屏契约等 App 回竖屏） 槽=%ld", (long)_slot);
-    // v0.1.139：告诉会话「这是用户手动要的竖屏」⇒ 12s 宽限期（App 还会继续报 mask=8，
-    // 那期间只信 App 自报的 effective 竖屏，不信陈旧 mask，避免浮卡被弹回横屏宽条）。
-    // v0.1.140：再加「竖屏锁定」—— 哔哩哔哩退出全屏后 mask 一直停在 8（它还在全屏播放器里），
-    // 12s 一过「唯一 mask」兜底又会把浮窗弹回横屏；锁定要等 App 真的回只竖屏界面才解除。
-    if ([_session respondsToSelector:@selector(noteManualPortraitChoice)]) {
-        [_session noteManualPortraitChoice];
-    } else {
-        SLNoteManualPortraitChoice();
-    }
-    // v0.1.143：用户实测「App 自带的退出全屏没问题，Slip 的退出横屏有问题」——
-    // 差别在顺序：Slip 的按钮是同一帧里既写竖屏契约、又把宿主视图改成 390x844，
-    // 抖音还没跑完自己的退出全屏就被迫按竖屏重排（视频黑、进度条停，B 站更是布局错位）。
-    // 现在改成**只写竖屏契约，让 App 自己回竖屏**，再走和 App 自带退出完全同一条路
-    // （App 报 `方向变化 ⇒ 1` → 窗口回调 → sl_setVideoLandscape:NO）；
-    // 0.45s 内 App 没报竖屏（B 站那种不退全屏的）由会话超时兜底强切。
-    if ([_session respondsToSelector:@selector(requestHostedPortraitExit)]) {
-        [_session requestHostedPortraitExit];
-    } else {
-        [self sl_setVideoLandscape:NO orientation:UIInterfaceOrientationPortrait];
-    }
-}
-
-/// v0.1.148：往浮窗里的 App 注入两下点击 —— 第一下唤出全屏控件（各 App 的控制条都会自动隐藏），
-/// 第二下（0.35s 后，若 App 还没自己退）命中左上角的返回/退出全屏。返回 YES 表示注入已发出。
-- (BOOL)sl_injectAppExitFullscreenTaps {
-    if (!_card || !_open) return NO;
-    CGRect card = _card.frame;
-    if (card.size.width < 8.0 || card.size.height < 8.0) return NO;
-    // App 坐标（844x390 横屏画布）→ 屏幕点：按卡片宽 / 844 缩放
-    CGFloat k = card.size.width / 844.0;
-    CGPoint appPt = SLAppExitFullscreenPoint(_bundleId);
-    CGPoint screenPt = CGPointMake(CGRectGetMinX(card) + appPt.x * k,
-                                   CGRectGetMinY(card) + appPt.y * k);
-    NSUInteger seq = ++_exitInjectSeq;
-    if (!SLSendHIDTouchAtPoint(screenPt, YES)) return NO;
-    SLLog(@"[window] 注入退出全屏点击 第1下 点=(%.0f,%.0f) 卡片=(%.0f,%.0f;%.0fx%.0f) App点=(%.0f,%.0f) 槽=%ld",
-          screenPt.x, screenPt.y, CGRectGetMinX(card), CGRectGetMinY(card),
-          card.size.width, card.size.height, appPt.x, appPt.y, (long)_slot);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        SLSendHIDTouchAtPoint(screenPt, NO);   // 抬手
-    });
-    __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        SLWindow *w = weakSelf;
-        if (!w || seq != w->_exitInjectSeq || !w->_videoLandscape) return;
-        if (!SLSendHIDTouchAtPoint(screenPt, YES)) return;
-        SLLog(@"[window] 注入退出全屏点击 第2下（唤出控件后再点一次） 点=(%.0f,%.0f) 槽=%ld",
-              screenPt.x, screenPt.y, (long)w->_slot);
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            SLSendHIDTouchAtPoint(screenPt, NO);
-        });
-    });
-    // 1.0s 后浮窗还是横的 ⇒ 注入没让 App 退全屏（坐标不对/被忽略）⇒ 兜底走强转竖屏
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        SLWindow *w = weakSelf;
-        if (!w || seq != w->_exitInjectSeq || !w->_videoLandscape) return;
-        SLLog(@"[window] 注入退出全屏点击 1.0s 后 App 仍在全屏 ⇒ 兜底走强转竖屏 槽=%ld", (long)w->_slot);
-        [w sl_exitPortraitForced];
-    });
-    return YES;
 }
 
 /// v0.1.136：手动「画面转 90°」兜底 —— App 没跟着转横屏（浮窗横、内容竖）时，

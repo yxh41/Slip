@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.148）
+# 轻窗 Slip（PoC · v0.1.149）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -87,6 +87,13 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 `mszhangopopop/gracesplit`（收纳条形态）。
 
 ## 逐版记录
+
+- **v0.1.149**：**撤掉「退出横屏」按钮**（连同它背后的竖屏契约强转 / HID 注入点击两条路）
+  - **v0.1.148 日志实证（`23:29:30`~`23:30:22`，4 次全中）**：`HID 注入符号 finger=有 append=… setInt=…` 说明注入环境齐了，两下点击也都发出去了（`注入退出全屏点击 第1下 点=(29,354) 卡片=(12,337;367x170) App点=(40,40)` → 0.35s 后 `第2下`），**App 完全没反应**，每次都是 `1.0s 后 App 仍在全屏 ⇒ 兜底走强转竖屏`。⇒ 无论是写竖屏契约（v0.1.143~147）还是替用户注入点击（v0.1.148），Slip 都没法让抖音/哔哩哔哩干净退出全屏。用户决定：**这个按钮去掉**。
+  - **改法（纯删）**：删掉浮窗的「退出横屏」按钮 —— `_exitLandscapeButton`（建/布局/显隐）、`exitLandscapeHitFrame`、`SLControlKindExitLandscape`（枚举 + 控制名 + 全局通道命中/点按分发）、`sl_exitVideoLandscapeTapped`、`inExit` 命中分支、0.30s 冷却字段（`_lastExitTapTime`/`_exitTapLogCount`）；同时清掉它带出来的死代码：v0.1.148 的 HID 注入（`SLSendHIDTouchAtPoint` / `SLAppExitFullscreenPoint` / `sl_injectAppExitFullscreenTaps` / `_exitInjectSeq`）与 v0.1.143~147 的强转竖屏入口 `sl_exitPortraitForced`。
+  - 「画面转 90°」按钮保留，命中区改成自己占卡片右上（或底缝太窄时右下）外侧那块位置 —— 以前它贴在「退出横屏」左边，现在那个按钮没了。
+  - SLSceneHost 里那套「手动退出 ⇒ 竖屏宽限期 / 竖屏锁定 / 单次竖屏契约 / 退出代次」机制**保留但已无入口**（只在 Slip 自己调 `requestHostedPortraitExit` / `noteManualPortraitChoice` 时才生效，现在没人调）；横屏宽条的退出全屏一律交给 App 自己的按钮。
+  - **验收**：抖音 / 哔哩哔哩全屏 → 浮窗变横屏宽条，**横屏宽条只剩一个「画面转 90°」按钮**（卡片右上外侧），日志里不再出现 `手动退出横屏浮窗` / `注入退出全屏点击`；退出全屏用 App 自己的按钮，退出后浮窗正常回竖卡、视频不断。
 
 - **v0.1.148**：按方案 A —— 退出横屏改成**用 HID 触摸注入替用户点 App 自己的「退出全屏」控件**（唯一被验证正常的路径）
   - **结论依据（v0.1.146 对照日志）**：Slip 的退出路径已和 App 自带退出在日志层面完全同构（竖屏契约只写一次、App 自报 `effective=1 mask=2`、单次画布切换），抖音**仍然黑屏**；哔哩哔哩全屏播放器**锁死横屏**（`mask` 恒 8，对 Slip 写的竖屏契约毫无反应，v0.1.146 的 1.6s 兜底只能回滚成横屏保持宽条）。⇒ 结论：**settings 强转这条路对这两个 App 都不成立**，只有「App 自己执行退出全屏」是正常的。所以按钮不再强转，而是替用户点 App 自己的那个退出全屏控件。

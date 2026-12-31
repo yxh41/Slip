@@ -10,7 +10,7 @@ typedef NS_ENUM(NSInteger, SLControlKind) {
     SLControlKindCornerRight = 2,  ///< 右下角圆弧（拉伸缩放）
     SLControlKindCornerLeft = 3,   ///< 左下角圆弧（拉伸缩放）
     SLControlKindStow = 4,         ///< 右侧收纳细条（点按恢复 / 上滑交还全屏）
-    SLControlKindExitLandscape = 5,///< v0.1.102：横屏浮窗的「退出横屏」按钮
+    // v0.1.149：撤掉 SLControlKindExitLandscape（原来 = 5 的「退出横屏」按钮；退出全屏交给 App 自己的按钮）
     SLControlKindRotateCanvas = 6, ///< v0.1.136：横屏浮窗的「画面转 90°」手动兜底按钮
 };
 
