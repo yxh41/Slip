@@ -797,6 +797,38 @@ static NSString *SLWindowStateName(SLWindowState st) {
     }
 }
 
+/// v0.1.126：上次悬挂位置（四角）持久化字符串互转 + 进程内缓存（未记录默认右下挂靠）
+static NSString *SLDockStateKey(SLWindowState st) {
+    switch (st) {
+        case SLWindowStateDockedLeft: return @"dockedLeft";
+        case SLWindowStateDockedTopRight: return @"dockedTopRight";
+        case SLWindowStateDockedTopLeft: return @"dockedTopLeft";
+        default: return @"dockedRight";
+    }
+}
+static SLWindowState SLDockStateFromKey(NSString *key, SLWindowState fallback) {
+    if ([key isEqualToString:@"dockedRight"]) return SLWindowStateDockedRight;
+    if ([key isEqualToString:@"dockedLeft"]) return SLWindowStateDockedLeft;
+    if ([key isEqualToString:@"dockedTopRight"]) return SLWindowStateDockedTopRight;
+    if ([key isEqualToString:@"dockedTopLeft"]) return SLWindowStateDockedTopLeft;
+    return fallback;
+}
+static SLWindowState sSLLastDockState = (SLWindowState)-1;
+static SLWindowState SLLastDockStateCached(void) {
+    if ((NSInteger)sSLLastDockState < 0) {
+        sSLLastDockState = SLDockStateFromKey(SLLastDockState(), SLWindowStateDockedRight);
+    }
+    return sSLLastDockState;
+}
+/// 任一入口进入悬挂（拖动吸附四角 / 点按把手 / 自动吸附 / 四向滑动）都记住该角
+static void SLRememberLastDockState(SLWindowState st) {
+    if (!SLWindowStateIsDocked(st)) return;
+    if (SLLastDockStateCached() == st) return;
+    sSLLastDockState = st;
+    SLRememberDockState(SLDockStateKey(st));
+    SLLog(@"[window] 记住悬挂位置 ⇒ %@", SLWindowStateName(st));
+}
+
 /// 判定两个矩形是否基本重合（transform 换算有亚像素误差，用容差避免 relayout 反复动画）。
 static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     return fabs(a.origin.x - b.origin.x) < 1.5 && fabs(a.origin.y - b.origin.y) < 1.5 &&
@@ -4058,6 +4090,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     _state = state;
     // v0.1.55：落到挂靠（含拖入右上角悬挂提示松手）即消费掉悬挂提示，之后不再显示
     if (SLWindowStateIsDocked(state)) {
+        SLRememberLastDockState(state);   // v0.1.126：记住上次悬挂位置（含拖动到边缘吸附）
         if (_dockHintActive) SLLog(@"[window] 悬挂提示 已消费（%@） 槽=%ld", @"挂靠落位", (long)_slot);
         _dockHintActive = NO;
         _dockHintHot = NO;
@@ -4421,8 +4454,11 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     _autoDockPending = NO;
     _autoDockSeq++;
     if (_state == SLWindowStateFloat) {
-        [self animateCardToFrame:[self dockFrame:SLWindowStateDockedRight] state:SLWindowStateDockedRight];
-        SLLog(@"[window] 点按胶囊 浮卡 → 右下挂靠 槽=%ld", (long)_slot);
+        // v0.1.126：点按把手触发悬挂 ⇒ 回到上次悬挂位置（默认右下）+ 震动反馈
+        SLWindowState target = SLLastDockStateCached();
+        [self animateCardToFrame:[self dockFrame:target] state:target];
+        SLSlDockTapFeedback();
+        SLLog(@"[window] 点按胶囊 浮卡 → %@（上次悬挂位置） 槽=%ld", SLWindowStateName(target), (long)_slot);
     } else {
         CGRect rf = [self dockRestoreFloatFrame];
         [self animateCardToFrame:rf state:SLWindowStateFloat];

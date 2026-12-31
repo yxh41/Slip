@@ -102,6 +102,21 @@ NSString *SLLastTargetBundleId(void) {
     return SLValidBundleId(bid) ? bid : nil;
 }
 
+/// v0.1.126：上次悬挂位置（纯文本 com.yxh41.slip.lastDock：dockedRight/dockedLeft/dockedTopRight/dockedTopLeft）
+void SLRememberDockState(NSString *stateKey) {
+    if (stateKey.length == 0) return;
+    NSError *err = nil;
+    [stateKey writeToFile:SLPrefsFile("com.yxh41.slip.lastDock")
+               atomically:YES encoding:NSUTF8StringEncoding error:&err];
+    if (err) SLLog(@"[config] 记住悬挂位置失败 %@: %@", stateKey, err.localizedDescription);
+}
+
+NSString *SLLastDockState(void) {
+    NSString *raw = [NSString stringWithContentsOfFile:SLPrefsFile("com.yxh41.slip.lastDock")
+                                              encoding:NSUTF8StringEncoding error:nil];
+    return [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+}
+
 NSArray<NSString *> *SLFavorites(void) {
     NSString *path = SLPrefsFile("com.yxh41.slip.favorites");
     NSError *err = nil;
@@ -900,6 +915,29 @@ static void SLSlEnsureFeedbackGenerators(void) {
         // v0.1.120：UISelectionFeedbackGenerator 在 SpringBoard 进程内 selectionChanged 会抛异常（日志 0 次证实），
         // 改用已验证可用的 UIImpactFeedbackGenerator（Light，手感更轻）。
         sSLSelectionImpact = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+    }
+}
+
+/// v0.1.126：点按把手触发悬挂的触觉反馈 —— 常驻 UIImpactFeedbackGenerator(Medium)
+static UIImpactFeedbackGenerator *sSLDockTapImpact = nil;
+
+void SLSlDockTapFeedback(void) {
+    static NSUInteger sCount = 0;
+    @try {
+        if (!sSLDockTapImpact) {
+            sSLDockTapImpact = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+        }
+        [sSLDockTapImpact impactOccurred];
+        [sSLDockTapImpact prepare];
+        if (sCount < 12) {
+            sCount++;
+            SLLog(@"[dock] 点按悬挂震动");
+        }
+    } @catch (NSException *e) {
+        if (sCount < 3) {
+            sCount++;
+            SLLog(@"[dock] 点按悬挂震动异常: %@", e.reason);
+        }
     }
 }
 

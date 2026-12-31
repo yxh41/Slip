@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.125）
+# 轻窗 Slip（PoC · v0.1.126）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -87,6 +87,12 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 `mszhangopopop/gracesplit`（收纳条形态）。
 
 ## 逐版记录
+
+- **v0.1.126**：点按把手悬挂给震动反馈 + 记住上次悬挂位置（拖动到边缘悬挂不震）
+  - **① 点按把手触发悬挂 ⇒ 震动反馈**：`SLConfig` 新增 `SLSlDockTapFeedback()`（常驻 `UIImpactFeedbackGenerator` Medium），只在 `performSingleTapToggle` 的「浮卡 → 悬挂」分支调用；拖动卡片到角落吸附、自动吸附、四向滑动悬挂都不调用 ⇒ 不震（扇形滑选 Light、上滑停驻 Medium 保持原样）。日志 `[dock] 点按悬挂震动`。
+  - **② 记住上次悬挂位置**：新增偏好文件 `com.yxh41.slip.lastDock`（`SLRememberDockState` / `SLLastDockState`，存 `dockedRight/dockedLeft/dockedTopRight/dockedTopLeft`）。`animateCardToFrame:state:` 任一入口进入悬挂（拖动到边缘/角落吸附四角、点按把手、自动吸附、悬挂四向滑动）都记录该角；`performSingleTapToggle` 点按把手悬挂改为落到上次记录的角（无记录默认右下）。日志 `[window] 记住悬挂位置 ⇒ 右上挂靠`、`[window] 点按胶囊 浮卡 → 右上挂靠（上次悬挂位置） 槽=0`。
+  - **③ 移动到边缘悬挂不震动**：`sl_handleGrabberPanPhase` 的角落吸附分支（`吸附 左上角/右上角/左下角/右下角`）与 `dockHintFrame` 拖入悬挂提示分支均不调用震动反馈。
+  - **验收**：把浮卡拖到右上角松手吸附（无震动）→ 再拖回浮卡 → 点按把手 ⇒ 卡片直接悬挂到右上角并有一次明显震动；重启 SpringBoard/重新开窗后点按把手仍回到上次悬挂角；点按把手悬挂无重复震动、拖动吸附全程无震动；竖屏/真横屏一致。
 
 - **v0.1.125**：点按把手悬挂 / 底角手势浮窗不自动吸附 / 扇形「更多」改弹窗选择
   - **① 点按把手横条（真横屏为侧边竖条）⇒ 悬挂**：`sl_handleGrabberPanPhase` 松手时新增短按判定——位移 < 12pt 且自起手 < 0.35s 的松手按点按处理（先把卡片归位到拖动起点再走 `sl_handleGrabberTapAtPoint:`：浮卡 ⇒ 右下挂靠/悬挂，连续两下仍按双击关闭）。真机点按手指常有 5~10pt 抖动，系统通道一过 5pt 就进拖动，松手只停原地、看着像点按没反应；现在抖动也能稳定触发悬挂。日志 `[window] 把手短按松手 ⇒ 按点按处理 位移=%.1f 时长=%.2fs 槽=%ld`。

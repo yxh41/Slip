@@ -5,7 +5,7 @@
 extern "C" {
 #endif
 
-#define SL_VERSION "0.1.125"
+#define SL_VERSION "0.1.126"
 
 /// 外部唤起通知名（可在越狱终端 `notifyutil -p com.yxh41.slip.open` 触发）
 #define SL_OPEN_NOTIFICATION "com.yxh41.slip.open"
@@ -19,6 +19,8 @@ void SLLog(NSString *fmt, ...);
 /// 常驻 UIImpactFeedbackGenerator(Light)：仅扇形滑选 App/更多时震；松手打开不震。
 /// v0.1.122：底角手势达标触发的 Medium 震动已移除（SLSlCornerFeedback 一并删除）。
 void SLSlSelectionFeedback(void);
+/// v0.1.126：点按把手触发悬挂的触觉反馈（Medium；拖动/移动到边缘悬挂不调用 ⇒ 不震）
+void SLSlDockTapFeedback(void);
 
 /// v0.1.122：真屏幕横屏（系统显示方向 3/4）适配（对齐 FloatSplit DisplayRotationMode）
 /// 返回 0=竖屏；3/4=真横屏（FBInterfaceOrientationService，取不到时退回前台 scene.interfaceOrientation）。
@@ -56,6 +58,9 @@ NSString *SLFrontLayoutSummary(void);
 /// v0.1.24（C 批）：记住最近一次打开的目标；收藏与已安装 App 列表
 void SLRememberTarget(NSString *bundleId);
 NSString *SLLastTargetBundleId(void);
+/// v0.1.126：记住上次悬挂位置（右下/左下/右上/左上），点按把手悬挂时回到上次位置
+void SLRememberDockState(NSString *stateKey);
+NSString *SLLastDockState(void);
 NSArray<NSString *> *SLFavorites(void);
 BOOL SLToggleFavorite(NSString *bundleId);
 NSArray<NSDictionary *> *SLInstalledApps(void);
