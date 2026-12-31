@@ -331,7 +331,7 @@ static void SLApplyHostViewFlags(UIView *v) {
     }
 }
 
-static void SLUpdateSceneSettings(FBScene *scene, BOOL foreground, UIInterfaceOrientation orientation) {
+static void SLUpdateSceneSettingsFramed(FBScene *scene, BOOL foreground, UIInterfaceOrientation orientation, CGRect hostFrame) {
     @try {
         id settings = nil;
         if ([scene respondsToSelector:@selector(mutableSettings)]) settings = [[scene mutableSettings] mutableCopy];
@@ -343,7 +343,8 @@ static void SLUpdateSceneSettings(FBScene *scene, BOOL foreground, UIInterfaceOr
         if (foreground) {
             // v0.1.102：iPhone 上 server frame 始终维持竖屏规范尺寸（PullOver-X enforceHostedServerFrameOnSettings），
             // 横屏由 interfaceOrientation 契约驱动客户端布局，避免重建整屏画布。
-            if ([s respondsToSelector:@selector(setFrame:)]) [s setFrame:SLCanonicalSceneFrame()];
+            // v0.1.151：分屏自适应画布例外 —— 按槽位下发的短屏 frame 让 App 自己重排铺满卡片宽度。
+            if ([s respondsToSelector:@selector(setFrame:)]) [s setFrame:hostFrame];
             if ([s respondsToSelector:@selector(setDeviceOrientationEventsEnabled:)]) [s setDeviceOrientationEventsEnabled:YES];
             UIInterfaceOrientation want = SLOrientationIsConcrete(orientation) ? orientation : UIInterfaceOrientationPortrait;
             SEL ioSel = NSSelectorFromString(@"setInterfaceOrientation:");
@@ -375,11 +376,16 @@ static void SLUpdateSceneSettings(FBScene *scene, BOOL foreground, UIInterfaceOr
         }
         UIInterfaceOrientation logged = SLOrientationIsConcrete(orientation) ? orientation : UIInterfaceOrientationPortrait;
         SLLog(@"[host] settings foreground=%d frame=%@ orientation=%ld device=%ld", (int)foreground,
-              NSStringFromCGRect(SLCanonicalSceneFrame()), (long)logged,
+              NSStringFromCGRect(hostFrame), (long)logged,
               (long)SLDeviceOrientationForInterfaceOrientation(logged));
     } @catch (NSException *e) {
         SLLog(@"[host] updateSettings 异常: %@", e.reason);
     }
+}
+
+/// 规范画布版本（范围/行为与 v0.1.150 完全一致）
+static void SLUpdateSceneSettings(FBScene *scene, BOOL foreground, UIInterfaceOrientation orientation) {
+    SLUpdateSceneSettingsFramed(scene, foreground, orientation, SLCanonicalSceneFrame());
 }
 
 static UIView *SLBuildSceneStack(FBScene *scene, CGSize canvasSize, UIView **keyboardStackOut) {
@@ -600,6 +606,8 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     // v0.1.102：托管场景方向契约与 clientSettings 方向轮询
     BOOL _hostedLandscape;
     UIInterfaceOrientation _hostedOrientation;
+    // v0.1.151：双窗上下分屏的自适应画布（非 0 ⇒ 宿主画布/场景 frame 按它来，App 自己按新视口重排）
+    CGSize _splitCanvasSize;
     UIInterfaceOrientation _lastClientOrientation;
     NSUInteger _orientationPollSeq;
     NSUInteger _canvasSwitchSeq;
@@ -965,15 +973,15 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
             if (_currentSceneStack && _currentSceneStack.subviews.count > 0) {
                 stack = _currentSceneStack;
             } else {
-                stack = [[UIView alloc] initWithFrame:SLHostedCanvasFrame(_hostedLandscape)];
+                stack = [[UIView alloc] initWithFrame:[self slCanvasFrame]];
                 _presenterHostView.frame = stack.bounds;
                 [stack addSubview:_presenterHostView];
             }
-            keyboardStack = SLBuildKeyboardStack(_scene, SLHostedCanvasFrame(_hostedLandscape).size);
+            keyboardStack = SLBuildKeyboardStack(_scene, [self slCanvasSize]);
         } else {
-            stack = SLBuildSceneStack(_scene, SLHostedCanvasFrame(_hostedLandscape).size, &keyboardStack);
+            stack = SLBuildSceneStack(_scene, [self slCanvasSize], &keyboardStack);
             if (!stack && _fallbackHostView) {
-                stack = [[UIView alloc] initWithFrame:SLHostedCanvasFrame(_hostedLandscape)];
+                stack = [[UIView alloc] initWithFrame:[self slCanvasFrame]];
                 [stack addSubview:_fallbackHostView];
             }
         }
@@ -988,7 +996,7 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
     if (!_currentSceneStack) return NO;
     _lastKeyboardSignature = kbSig;
     BOOL hasKb = kbSig.length > 1;
-    UIView *keyboardStack = hasKb ? SLBuildKeyboardStack(_scene, SLHostedCanvasFrame(_hostedLandscape).size) : nil;
+    UIView *keyboardStack = hasKb ? SLBuildKeyboardStack(_scene, [self slCanvasSize]) : nil;
     _currentKeyboardStack = keyboardStack;
     [self publishStack:_currentSceneStack keyboardStack:keyboardStack generation:gen];
     return YES;
@@ -1046,7 +1054,7 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
 - (void)enableFallbackHosting {
     if (_hostingEnabled) return;
     FBSceneHostManager *hm = nil;
-    _fallbackHostView = SLEnableHostingAndGetFallback(_scene, SLHostedCanvasFrame(_hostedLandscape).size, &hm);
+    _fallbackHostView = SLEnableHostingAndGetFallback(_scene, [self slCanvasSize], &hm);
     if (hm) _hostManager = hm;
     _hostingEnabled = YES;
     _layerWaitSeq = 0;
@@ -1075,7 +1083,7 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
         _presenterResolved = YES;
         _hostingEnabled = YES;
         SLApplyHostViewFlags(host);
-        host.frame = (CGRect){ CGPointZero, SLHostedCanvasFrame(_hostedLandscape).size };
+        host.frame = (CGRect){ CGPointZero, [self slCanvasSize] };
         host.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         host.userInteractionEnabled = NO;
         SLLog(@"[host] presenter 宿主就绪 host=%@ manager=%@ presenter=%@",
@@ -1386,7 +1394,7 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
 - (void)applyHostedCanvasRotation {
     UIView *stack = _currentSceneStack;
     if (!stack || stack.subviews.count == 0) return;
-    CGSize canvas = SLHostedCanvasFrame(_hostedLandscape).size;
+    CGSize canvas = [self slCanvasSize];
     if (_canvasRotation == 0 || !_hostedLandscape) {
         for (UIView *sub in stack.subviews) {
             sub.transform = CGAffineTransformIdentity;
@@ -1412,6 +1420,62 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
 
 - (NSInteger)canvasRotation {
     return _canvasRotation;
+}
+
+#pragma mark - v0.1.151 分屏自适应画布
+
+/// 当前会话的宿主画布尺寸：分屏覆盖优先，其余按横竖浮窗的规范画布。
+- (CGSize)slCanvasSize {
+    if (!_hostedLandscape && _splitCanvasSize.width > 1.0 && _splitCanvasSize.height > 1.0) {
+        return _splitCanvasSize;
+    }
+    return SLHostedCanvasFrame(_hostedLandscape).size;
+}
+
+- (CGRect)slCanvasFrame {
+    return (CGRect){ CGPointZero, [self slCanvasSize] };
+}
+
+/// 把宿主栈/画面视图按当前画布尺寸摆一次并重发（只换尺寸，不重建、不重挂 presenter）。
+- (void)relayoutHostStackForCanvas {
+    CGSize c = [self slCanvasSize];
+    UIView *stack = _currentSceneStack;
+    if (!stack) return;
+    stack.transform = CGAffineTransformIdentity;
+    stack.autoresizingMask = UIViewAutoresizingNone;
+    stack.frame = (CGRect){ CGPointZero, c };
+    for (UIView *sub in stack.subviews) {
+        sub.transform = CGAffineTransformIdentity;
+        sub.autoresizingMask = UIViewAutoresizingNone;
+        sub.frame = (CGRect){ CGPointZero, c };
+    }
+    if (_currentKeyboardStack) {
+        _currentKeyboardStack.frame = (CGRect){ CGPointZero, c };
+        for (UIView *sub in _currentKeyboardStack.subviews) {
+            sub.frame = (CGRect){ CGPointZero, c };
+        }
+    }
+    [self publishStack:stack keyboardStack:_currentKeyboardStack generation:_generation];
+}
+
+/// v0.1.151：双窗上下分屏 ⇒ 每窗的画布按槽位等比缩放（宽恒为规范宽度，高按槽位比例收窄），
+/// 场景 frame 一并下发，App 会按这个「短屏」视口自己重排铺满卡片宽度；CGSizeZero ⇒ 回规范画布。
+- (void)setSplitCanvas:(CGSize)size {
+    BOOL has = (size.width > 1.0 && size.height > 1.0);
+    CGSize want = has ? size : CGSizeZero;
+    if (fabs(want.width - _splitCanvasSize.width) < 0.5 && fabs(want.height - _splitCanvasSize.height) < 0.5) return;
+    CGSize old = _splitCanvasSize;
+    CGSize base = SLHostedCanvasFrame(_hostedLandscape).size;
+    _splitCanvasSize = want;
+    SLLog(@"[host] 分屏画布 %.0fx%.0f ⇒ %.0fx%.0f gen=%lu",
+          old.width > 1.0 ? old.width : base.width,
+          old.width > 1.0 ? old.height : base.height,
+          [self slCanvasSize].width, [self slCanvasSize].height, (unsigned long)_generation);
+    if (_state != SLHostStateLive || !_scene) return;
+    if (_hostedLandscape) return;   // 横屏宽条态走自己的画布（844x390），分屏画布不掺和
+    CGRect fr = has ? (CGRect){ CGPointZero, size } : SLCanonicalSceneFrame();
+    SLUpdateSceneSettingsFramed(_scene, YES, _hostedOrientation, fr);
+    [self relayoutHostStackForCanvas];
 }
 
 /// v0.1.137：给远端 scene 一次**真实**的尺寸变化再摆回来（竖↔横互换一下）。
@@ -1505,7 +1569,7 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
     [self applyHostedCanvasRotation];
     // v0.1.137：把这次手动选择记住 —— 该 App 下次自己进全屏时自动套用，不必再手点
     SLRememberCanvasRotation(_activeBundleId, next);
-    CGSize cs = SLHostedCanvasFrame(_hostedLandscape).size;
+    CGSize cs = [self slCanvasSize];
     SLLog(@"[host] 手动画面旋转 ⇒ %@ 画布=%.0fx%.0f 子视图=%lu gen=%lu",
           next == 0 ? @"原样（App 自己转）" : (next > 0 ? @"顺时针 90°" : @"逆时针 90°"),
           cs.width, cs.height, (unsigned long)_currentSceneStack.subviews.count,
@@ -1552,7 +1616,7 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
                    dispatch_get_main_queue(), ^{
         if (settleGen != _generation || _state != SLHostStateLive || !_scene ||
             _hostedLandscape != settleLandscape || !_currentSceneStack) return;
-        CGSize c = SLHostedCanvasFrame(_hostedLandscape).size;
+        CGSize c = [self slCanvasSize];
         _currentSceneStack.frame = (CGRect){ CGPointZero, c };
         for (UIView *sub in _currentSceneStack.subviews) {
             sub.transform = CGAffineTransformIdentity;   // v0.1.137：先清残留旋转再摆位

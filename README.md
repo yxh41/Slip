@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.150）
+# 轻窗 Slip（PoC · v0.1.151）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -87,6 +87,13 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 `mszhangopopop/gracesplit`（收纳条形态）。
 
 ## 逐版记录
+
+- **v0.1.151**：**分屏宽自适应 + 分屏弹键盘修复**（v0.1.150 实测反馈：「55 比例也要适应宽度啊，然后弹键盘会有些问题」）
+  - **问题 ①（不适应宽度）**：v0.1.150 槽位里卡片是按**整屏画布**（390×844）等比 fit 居中的，槽位越矮卡片越窄 —— 日志 `02:12:59.515 [split] 分屏布局 形态=1 比例=0.50 上卡=(106,53;178x386) 下卡=(106,449;178x385)`，两侧各空 106pt。根因：`SLCardView` 要求卡片 bounds 与画布同比例（`layoutCanvas` 非等比缩放画面 + `applyCardVisualFrame:` 等比缩卡片），画布恒 390×844 时卡片高度一到顶，宽度就只能跟着缩。
+  - **改法 ①（场景 frame + 画布一起变「短屏」）**：新增 `SLSplitCanvasForSlot(slot, canonical)` = **宽恒为规范宽度 390，高 = round(390 × 槽高 / 槽宽)**（夹 200 ~ 843）；`SLSceneSession` 新增 `-setSplitCanvas:`（`_splitCanvasSize` 覆盖画布），用新拆出的 `SLUpdateSceneSettingsFramed(scene, fg, orient, frame)` 把**场景 frame 一起下发**成这个短屏尺寸，再 `relayoutHostStackForCanvas` 把宿主栈/画面/keyboard 栈全按新画布重摆；`slCanvasSize` / `slCanvasFrame` 取代原先 11+2 处写死的 `SLHostedCanvasFrame(...)`。卡片 bounds 直接等于画布（1:1、不拉伸），再等比缩到**铺满槽位宽度**（左 8 / 右 8）的槽位矩形，App 按短屏视口自己重排。拖动接缝时换画布节流到 **0.10s 且变化 ≥6pt** 才换（免得一次拖动压几十次重排），没换成的那些帧退回等比 fit 居中、绝不拉伸。
+  - **问题 ②（弹键盘乱）**：分屏里弹键盘 —— 键盘是**画在 App 自己画布里的 keyboard layer**（`_UIKeyboardLayerHostView`），短画布下会被压进卡片里；而走 v0.1.150 的「全屏输入」又会被「退出分屏 ⇒ 还原几何」把另一窗打成右上挂靠卡，日志里 `键盘全屏中 忽略形态切换`、`交互盾按下 ⇒ 恢复浮卡` 反复刷。
+  - **改法 ②（弹键盘 = 本窗退出分屏画布，走原来的全屏输入）**：`sl_animateKeyboardFullscreen:` 在 `expand && _splitActive` 时先 `_splitActive=NO / _splitSlot=-1 / _preSplitVisualValid=NO`、`sSLSplitApplied=NO`、`sSLSplitSuspended=YES`、藏接缝、`[_session setSplitCanvas:CGSizeZero]`（画布回 390×844）、`applyCardVisualFrame:[self floatFrame]`，打 `[split] 分屏中弹键盘 ⇒ 本窗退出分屏画布，改走全屏输入 槽=…`，然后照旧走铺满全屏弹簧；键盘收起后 0.35s 轮询自动回分屏。视频横屏接管同理先交还画布（`[split] 视频横屏接管 ⇒ 本窗退出分屏画布 槽=…`）。`sl_refreshSplitLayout:` 里「让位」单列 `suspended` 分支（只藏接缝、不还原几何、不换画布），还原循环加 `takeover` 跳过（键盘全屏/横屏宽条/横屏过渡的窗不还原），并把退出还原时的画布复位成规范整屏；分屏画布同步打印 `[split] 分屏画布同步 ⇒ 画布=…x… 卡=…x… 槽=…`、宿主侧打印 `[host] 分屏画布 390x844 ⇒ 390x…`。
+  - **验收**：① 两窗开分屏（0.50 与 0.55 都试）⇒ 两张卡**左右铺满槽位宽度**（各留 8pt），画面不变形，App 内容按短屏重排；日志 `[split] 分屏画布同步 ⇒ 画布=390x…`、`[host] 分屏画布 390x844 ⇒ 390x…`、`[split] 分屏布局 形态=1 比例=0.55 上卡=(8,…;374x…)`；② 拖接缝 ⇒ 卡片跟着实时变高变矮、宽度仍铺满；松手后日志 `[split] 接缝松手 存盘 比例=…`；③ 分屏里点 App 输入框弹键盘 ⇒ 本窗**整屏铺开**（`[split] 分屏中弹键盘 ⇒ 本窗退出分屏画布，改走全屏输入`），键盘正常在屏幕底部，不再出现 `键盘全屏中 忽略形态切换` 乱跳；④ 键盘收起 ⇒ 自动回到分屏（比例不变）；⑤ 分屏里点视频全屏 ⇒ `[split] 视频横屏接管 ⇒ 本窗退出分屏画布`，退出全屏后回分屏。
 
 - **v0.1.150**：**双窗上下分屏（V1）** —— 两扇窗开着时上下对半，中间一条可拖的接缝把手（比例 0.30~0.70，默认 0.50）
   - **来源**：上一轮从 FloatSplit 0.5.65 源码里挑出的 5 项、并按「4 个形态 + 1 个比例参数」融合成 V1/V2/V3 三期，这一版先落 V1（形态 1：对半上下 + 接缝把手拖比例 + 进出分屏还原几何 + 设置页开关）。

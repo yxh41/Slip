@@ -1140,6 +1140,9 @@ static NSUInteger sSLSplitDragLogCount = 0;     // 「接缝拖动」日志封�
 static NSUInteger sSLSplitRestoreLogCount = 0;  // 「退出分屏」日志封顶
 static CGFloat sSLSplitAppliedRatio = -1.0;     // 上次已套用的比例
 static CGSize sSLSplitAppliedScreen = { 0.0, 0.0 };   // 上次已套用的逻辑屏尺寸
+static CFAbsoluteTime sSLSplitLastCanvasPush = 0.0;   // v0.1.151：拖动中换画布的最小间隔（防主线程被连续重排压死）
+static CGRect sSLSplitAppliedTop = { { 0.0, 0.0 }, { 0.0, 0.0 } };      // 上次已套用的上槽
+static CGRect sSLSplitAppliedBottom = { { 0.0, 0.0 }, { 0.0, 0.0 } };   // 上次已套用的下槽
 
 static BOOL SLSplitEnabledSetting(void) {
     return [SLSettingString(@"splitLayout", @"0") isEqualToString:@"1"];
@@ -1218,6 +1221,16 @@ static CGRect SLSplitFitInSlot(CGRect slot, CGSize base) {
     CGFloat w = round(base.width * k);
     CGFloat h = round(base.height * k);
     return CGRectMake(round(CGRectGetMidX(slot) - w * 0.5), round(CGRectGetMidY(slot) - h * 0.5), w, h);
+}
+
+/// v0.1.151：槽位对应的「自适应画布」尺寸 —— 宽恒取规范宽度（390），高按槽位宽高比缩放，
+/// 这样画布与槽位同比例：卡片可以铺满整个槽位宽度而画面不拉伸、不裁剪（App 自己按短屏视口重排）。
+static CGSize SLSplitCanvasForSlot(CGRect slot, CGSize canonical) {
+    CGFloat w = canonical.width > 1.0 ? canonical.width : 390.0;
+    CGFloat h = round(w * slot.size.height / MAX(slot.size.width, 1.0));
+    if (h < 200.0) h = 200.0;
+    if (h > canonical.height - 1.0) h = canonical.height - 1.0;
+    return CGSizeMake(w, h);
 }
 
 /// 接缝把手命中区（逻辑屏坐标；比可见白条宽一圈，方便按住）
@@ -3815,6 +3828,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     _splitActive = NO;
     _splitSlot = -1;
     _preSplitVisualValid = NO;
+    // 分屏画布不在这里交还：关窗后会话整体释放，下次开窗由 open 路径复位卡片画布/逻辑 bounds
     if (wasSplit) [SLWindow sl_refreshSplitLayout:NO];
     _expandHandoffSent = NO;
     _expandCloseAt = CFAbsoluteTimeGetCurrent();
@@ -5269,6 +5283,21 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     } else {
         if (!_keyboardFullscreen || !_keyboardDesired) return; // 未展开或已在收起
     }
+    // v0.1.151：分屏中弹键盘 ⇒ 本窗先退出分屏（画布回规范整屏、卡片落回浮卡位），再走下面的
+    //「铺满全屏输入」弹簧 —— 键盘是画在 App 自己画布里的 keyboard layer（_UIKeyboardLayerHostView），
+    // 只有整屏画布才让它落在屏幕底部；分屏短画布下键盘会被压进卡片里（v0.1.150 日志 02:13:50）。
+    // 让位期间另一窗保持原样（会被全屏输入卡整张盖住），键盘收起后下一轮 refresh 自动回分屏。
+    if (expand && _splitActive) {
+        _splitActive = NO;
+        _splitSlot = -1;
+        _preSplitVisualValid = NO;
+        sSLSplitApplied = NO;
+        sSLSplitSuspended = YES;
+        if (sSLSplitSeamView) sSLSplitSeamView.hidden = YES;
+        if (_session) [_session setSplitCanvas:CGSizeZero];
+        [self applyCardVisualFrame:[self floatFrame]];
+        SLLog(@"[split] 分屏中弹键盘 ⇒ 本窗退出分屏画布，改走全屏输入 槽=%ld", (long)_slot);
+    }
     // 真横屏放大态：进入/退出都走专用过渡
     if (_kbLandscapeZoom || wantLandscapeZoom) {
         [self sl_animateKeyboardLandscapeZoom:expand];
@@ -5429,6 +5458,15 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     if (enable && _videoLandscape && orientation == _videoLandscapeOrientation) return;
 
     NSUInteger seq = ++_videoLandscapeSeq;
+    // v0.1.151：分屏画布先交还（回规范整屏 + 浮卡 bounds），横屏宽条动画才能按自己的画布算几何
+    if (enable && _splitActive) {
+        _splitActive = NO;
+        _splitSlot = -1;
+        _preSplitVisualValid = NO;
+        if (_session) [_session setSplitCanvas:CGSizeZero];
+        [self applyCardVisualFrame:[self floatFrame]];
+        SLLog(@"[split] 视频横屏接管 ⇒ 本窗退出分屏画布 槽=%ld", (long)_slot);
+    }
     // v0.1.136：每次横竖切换都把「画面转 90°」按钮标题复位（切换后画面回到原样）
     [_rotateCanvasButton setTitle:@"画面转90°" forState:UIControlStateNormal];
     _videoLandscapeOrientation = orientation;
@@ -5569,8 +5607,26 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     CGSize stackSize = stack.bounds.size;
     CGSize containerSize = [_card canvasSize];
     CGSize canvasNow = containerSize;
-    if (fabs(stackSize.width - containerSize.width) > 0.5 ||
-        fabs(stackSize.height - containerSize.height) > 0.5) {
+    if (_splitActive && stackSize.width > 1.0 && stackSize.height > 1.0) {
+        // v0.1.151：分屏自适应画布 —— 画布就是槽位等比尺寸，卡片逻辑 bounds 直接等于画布（1:1），
+        // 再整体等比缩到槽位；App 已经按这个短屏视口重排，卡片铺满槽位宽度。
+        if (fabs(stackSize.width - containerSize.width) > 0.5 ||
+            fabs(stackSize.height - containerSize.height) > 0.5) {
+            [_card sl_setCanvasSize:stackSize];
+            canvasNow = stackSize;
+            [UIView performWithoutAnimation:^{
+                _card.bounds = (CGRect){ CGPointZero, stackSize };
+                stack.frame = (CGRect){ CGPointZero, stackSize };
+                [_card setNeedsLayout];
+                [_card layoutIfNeeded];
+            }];
+            if (!CGRectIsEmpty(_splitCardFrame)) [self applyCardVisualFrame:_splitCardFrame];
+            SLLog(@"[split] 分屏画布同步 ⇒ 画布=%.0fx%.0f 卡=%.0fx%.0f 槽=%ld",
+                  stackSize.width, stackSize.height,
+                  _splitCardFrame.size.width, _splitCardFrame.size.height, (long)_slot);
+        }
+    } else if (fabs(stackSize.width - containerSize.width) > 0.5 ||
+               fabs(stackSize.height - containerSize.height) > 0.5) {
         BOOL landscape = stackSize.width > stackSize.height;
         CGSize cardBounds = landscape ? SLVideoLandscapeCanvasSize() : SLCardFloatSize();
         [_card sl_setCanvasSize:stackSize];
@@ -5676,17 +5732,12 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         else if (!w1) w1 = w;
     }
     BOOL suspended = NO;
+    if (SLDisplayRotationMode() != 0) suspended = YES;   // v0.1.151：系统真横屏不掺和分屏
     if (w0 && (w0->_videoLandscape || w0->_keyboardFullscreen || w0->_videoChromeHidden)) suspended = YES;
     if (w1 && (w1->_videoLandscape || w1->_keyboardFullscreen || w1->_videoChromeHidden)) suspended = YES;
     sSLSplitSuspended = suspended;
 
-    if (!(want && w0 && w1 && !suspended)) {
-        if (suspended && sSLSplitApplied) {
-            // 让位：接缝先藏，几何不还原（横屏宽条/键盘放大已经接管卡片）
-            sSLSplitApplied = NO;
-            if (sSLSplitSeamView) sSLSplitSeamView.hidden = YES;
-            return;
-        }
+    if (!(want && w0 && w1)) {
         BOOL restored = NO;
         for (NSInteger slot = 0; slot < SLMaxWindows; slot++) {
             SLWindow *w = [self windowForSlot:slot];
@@ -5695,7 +5746,11 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
             w->_splitActive = NO;
             w->_splitSlot = -1;
             BOOL alive = (w->_open && !w->_closing);
-            if (!alive) { w->_preSplitVisualValid = NO; continue; }
+            // v0.1.151：正在「让位给横屏宽条 / 键盘全屏 / 横竖过渡」的窗不还原几何
+            //（它们的几何由那条路自己收尾；v0.1.150 日志 02:13:50 键盘全屏时把窗还原成右上挂靠卡就是踩了这里）
+            BOOL takeover = (w->_keyboardFullscreen || w->_videoLandscape || w->_videoChromeHidden);
+            if (!alive || takeover) { w->_preSplitVisualValid = NO; continue; }
+            if (w->_session) [w->_session setSplitCanvas:CGSizeZero];   // v0.1.151：画布回规范整屏
             if (ps == SLWindowStateStowed) {
                 w->_card.hidden = NO;
                 w->_state = SLWindowStateFloat;
@@ -5727,7 +5782,16 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         sSLSplitRatioCache = -1.0;
         sSLSplitAppliedRatio = -1.0;
         sSLSplitAppliedScreen = CGSizeZero;
+        sSLSplitAppliedTop = CGRectZero;
+        sSLSplitAppliedBottom = CGRectZero;
         (void)restored;
+        return;
+    }
+    if (suspended) {
+        // v0.1.151：让位（横屏宽条 / 键盘全屏 / 系统真横屏）—— 只藏接缝、不还原几何、不换画布，
+        // 条件解除后下一轮 refresh 会重新落位（v0.1.150 在第二轮把窗还原了导致键盘期状态全乱）
+        sSLSplitApplied = NO;
+        if (sSLSplitSeamView) sSLSplitSeamView.hidden = YES;
         return;
     }
 
@@ -5741,14 +5805,38 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     BOOL needs = !sSLSplitApplied ||
                  fabs(sSLSplitAppliedRatio - ratio) > 0.0001 ||
                  !CGSizeEqualToSize(sSLSplitAppliedScreen, scr) ||
+                 !CGRectEqualToRect(sSLSplitAppliedTop, topR) ||
+                 !CGRectEqualToRect(sSLSplitAppliedBottom, botR) ||
                  !w0->_splitActive || !w1->_splitActive ||
                  w0->_splitSlot != 0 || w1->_splitSlot != 1;
     if (needs) {
+        BOOL pushed = NO;
         for (NSInteger i = 0; i < 2; i++) {
             SLWindow *w = wins[i];
             [w sl_splitPrepareFloatForLayout];
             w->_splitSlot = i;
-            w->_splitCardFrame = SLSplitFitInSlot(rects[i], w->_card.bounds.size);
+            // 先按「铺满槽位」占位 —— 画布同步时 delegate 就用这个矩形落位
+            w->_splitCardFrame = rects[i];
+            // v0.1.151：画布随槽位自适应（宽=390，高=390×槽高/槽宽）⇒ App 按短屏视口重排，卡片铺满槽位宽度
+            CGSize cv = SLSplitCanvasForSlot(rects[i], SLSceneCanvasSize());
+            BOOL allow = YES;
+            if (sSLSplitSeamDragged) {
+                // 拖动中：换画布要写 scene settings + 重排宿主栈，节流到 0.10s 一次且变化 ≥6pt 才换，
+                // 免得一次拖动把主线程连着压几十次重排
+                CGSize curSz = [w->_card canvasSize];
+                CFAbsoluteTime now = CACurrentMediaTime();
+                if (fabs(curSz.width - cv.width) < 0.5 && fabs(curSz.height - cv.height) < 6.0) allow = NO;
+                else if (now - sSLSplitLastCanvasPush < 0.10) allow = NO;
+            }
+            if (allow) {
+                if (w->_session) [w->_session setSplitCanvas:cv];
+                pushed = YES;
+            }
+            CGSize cur = [w->_card canvasSize];
+            if (!(allow && fabs(cur.width - cv.width) < 0.5 && fabs(cur.height - cv.height) < 0.5)) {
+                // 画布没换（无会话/未 live/拖动节流中）⇒ 退回等比 fit 居中，绝不拉伸
+                w->_splitCardFrame = SLSplitFitInSlot(rects[i], cur);
+            }
             if (animated) {
                 [UIView animateWithDuration:0.25 delay:0.0
                                     options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut
@@ -5759,8 +5847,11 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
                 [w applyCardVisualFrame:w->_splitCardFrame];
             }
         }
+        if (pushed) sSLSplitLastCanvasPush = CACurrentMediaTime();
         sSLSplitAppliedRatio = ratio;
         sSLSplitAppliedScreen = scr;
+        sSLSplitAppliedTop = topR;
+        sSLSplitAppliedBottom = botR;
         if (!sSLSplitSeamDragged && sSLSplitLayoutLogCount < 24) {
             sSLSplitLayoutLogCount++;
             SLLog(@"[split] 分屏布局 形态=1 比例=%.2f 上卡=(%.0f,%.0f;%.0fx%.0f) 下卡=(%.0f,%.0f;%.0fx%.0f)",
