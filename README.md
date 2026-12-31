@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.122）
+# 轻窗 Slip（PoC · v0.1.123）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -87,6 +87,13 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 `mszhangopopop/gracesplit`（收纳条形态）。
 
 ## 逐版记录
+
+- **v0.1.123**：真横屏三处细节 —— 悬挂更贴角、底角手势浮卡贴左、浮窗弹键盘只局部放大键盘
+  - **① 悬挂窗更靠角落（真横屏）**：`SLWindow dockFrame:` / `dockedTapFrameForCardFrame:` / `SLTopRightHintFrameForBounds` 的贴边距改为按方向取值 `SLDockSideMargin/SLDockTopGap/SLDockBottomGap`——真横屏（mode 3/4）侧 6 / 顶 6 / 底 6（原 10 / 52 / 34，顶 52 是竖屏状态栏避让），竖屏保持原值不变。日志 `[window] 形态 右上/右下挂靠 可视=72x156` 位置随新边距贴到 (766,6) / (766,228) 一带。
+  - **② 底角手势打开浮卡贴左（真横屏）**：新增 `+openOrFocusBundleId:fromCornerGesture:`，底角扇形提交（系统通道 `SLSlArcFinish`、`commitBundleId:`、每扇 commitHandler）统一传 `YES`；真横屏下初始/恢复浮卡改用 `cornerGestureFloatFrame`（x=8 贴左、垂直居中，仍按 cardScale/避让缩放），不再居中。其它入口（上滑停驻/选择器/设置页默认目标/普通打开）仍居中。日志 `[window] 真横屏 底角手势浮卡贴左 卡=…`。
+  - **③ 浮窗弹键盘只局部放大键盘（真横屏）**：不改卡片大小、不再铺满全屏。新增真横屏键盘局部放大流程：`sl_keyboardLocalShow/Layout/Hide`——键盘层（`_mountedKeyboardStack`）从卡片内容区抽出，挂到根逻辑画布上的裁剪面板 `_kbPanel`，按系统键盘帧（`UIKeyboardWillChangeFrame` 记录到 `_kbNotifFrame`，兜底画布底部 40%）等比放大：目标逻辑屏宽 58%、高度 ≤ 屏高-10（844×390 下约 1.1~1.25 倍，面板落在右下角，卡片保持左侧不动）；键盘层重建/发布时自动重新归位，收起（scene 发布键盘=无，或 WillHide 0.35s 兜底）后放回卡片。`hitTest:` 放行 `_kbPanel` 区域触摸；`sl_keyboardEndFrameVisible:` 改用竖屏尺寸判断（真横屏下通知帧仍是 390×844 坐标）。日志 `[window] 键盘真横屏 弹出/局部放大/局部放大结束`。
+  - **顺带修 bug（v0.1.122 日志发现）**：第二次进入真横屏时若窗口是在竖屏时创建且当时没有打开窗，`sl_startDisplayOrientationWatch` 只重排打开中的窗，导致新开窗时 `slScreenSize` 还是竖屏 390×844、浮卡按 316×684 超大开局（日志 `浮卡=316x684`）；现在 `sl_openWithBundleId:` 开头先 `sl_applyDisplayOrientation`，轮询方向变化时对未打开窗口也同步逻辑画布。
+  - **验收**：真横屏下悬挂卡四个角更贴角；底角扇形选择 App 打开的浮卡出现在左侧不居中；浮窗内弹键盘时卡片保持原样、键盘在右下角放大且可正常打字/候选/收起；竖屏下三处行为与 v0.1.122 完全一致。
 
 - **v0.1.122**：真屏幕横屏（系统显示方向 3/4）适配 + 去掉底角手势达标触发震动
   - **背景**：iPhone 桌面 SpringBoard 场景恒竖屏，真机竖握转横握时 Slip 窗口仍是 390×844 竖屏画布，浮窗/挂靠/细条/底角都停在「竖屏位置」，与用户横握时的实际屏幕对不上；参考 FloatSplit `DisplayRotationMode` / `LogicalScreenSize` 方案。

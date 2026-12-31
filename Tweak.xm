@@ -223,7 +223,7 @@ static void SLSlArcFinish(BOOL cancelled) {
     } else if (isMore) {
         [[SLAppPicker shared] show];
     } else if (bid.length > 0) {
-        [SLWindow openOrFocusBundleId:bid];
+        [SLWindow openOrFocusBundleId:bid fromCornerGesture:YES];
     }
 }
 
@@ -424,7 +424,7 @@ static void SLSlRegisterSystemGesture(void) {
     if (![SLFanMenu shared].commitHandler) {
         [SLFanMenu shared].commitHandler = ^(NSString *bid, BOOL isMore) {
             if (isMore) [[SLAppPicker shared] show];
-            else if (bid.length > 0) [SLWindow openOrFocusBundleId:bid];
+            else if (bid.length > 0) [SLWindow openOrFocusBundleId:bid fromCornerGesture:YES];
         };
     }
     SLLog(@"[window] 系统手势管理器已注册 manager=%@ identity=%@ 悬挂卡吞串=动态YES 底角通道=全局",
