@@ -5883,13 +5883,14 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         BOOL pushed = NO;
         for (NSInteger i = 0; i < 2; i++) {
             SLWindow *w = wins[i];
+            CGRect slotRect = rects[i];
             [w sl_splitPrepareFloatForLayout];
             w->_splitSlot = i;
-            w->_splitCardFrame = rects[i];
+            w->_splitCardFrame = slotRect;
             // v0.1.151：画布随槽位自适应（宽=390，高=390×槽高/槽宽）⇒ App 按短屏视口重排，卡片铺满槽位宽度
             // v0.1.152：**拖动中不换画布**（换一次画布＝两份 App 全量重排，是 v0.1.151 拖动卡顿的根因），
             // 拖动时只把卡片非等比拉伸铺满槽位；松手后这里才补一次画布并回到等比落位（不拉伸）。
-            CGSize cv = SLSplitCanvasForSlot(rects[i], SLSceneCanvasSize());
+            CGSize cv = SLSplitCanvasForSlot(slotRect, SLSceneCanvasSize());
             BOOL allow = !sSLSplitSeamDragged;
             if (allow) {
                 if (w->_session) [w->_session setSplitCanvas:cv];
@@ -5901,13 +5902,13 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
                 [UIView animateWithDuration:0.25 delay:0.0
                                     options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut
                                  animations:^{
-                    [w applyCardVisualFrame:rects[i]];
+                    [w applyCardVisualFrame:slotRect];
                 } completion:nil];
             } else if (canvasOK) {
-                [w applyCardVisualFrame:rects[i]];
+                [w applyCardVisualFrame:slotRect];
             } else {
                 // 画布还没换上（拖动中 / 刚进分屏还没同步）⇒ 拉伸铺满槽位（宽度始终占满，松手后回正）
-                [w applyCardVisualFrameStretch:rects[i]];
+                [w applyCardVisualFrameStretch:slotRect];
             }
         }
         if (pushed) sSLSplitCanvasStale = NO;
