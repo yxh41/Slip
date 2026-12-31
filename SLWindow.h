@@ -23,7 +23,8 @@ typedef NS_ENUM(NSInteger, SLControlKind) {
 /// v0.1.123：底角手势打开（真横屏下初始浮卡贴左不居中）。
 + (void)openOrFocusBundleId:(NSString *)bundleId fromCornerGesture:(BOOL)fromCorner;
 /// v0.1.127：设置下一次开窗的入场弹出起点（逻辑屏坐标；底角扇形选中格心 / 弹窗选中行）
-+ (void)setNextOpenOrigin:(CGPoint)point hasOrigin:(BOOL)hasOrigin;
+/// v0.1.128：diameter>0 表示起点是圆形 App 图标（浮窗从图标内部按图标直径弹出再放大）
++ (void)setNextOpenOrigin:(CGPoint)point diameter:(CGFloat)diameter hasOrigin:(BOOL)hasOrigin;
 /// v0.1.36（P0-4）：下角上滑手势专用入口——0 窗开 target；1 窗命中聚焦/不命中开第二窗；
 /// 两窗已满时命中聚焦，不命中则只聚焦最近活跃窗（不踢窗、不换目标）。
 + (void)triggerOpenWithBundleId:(NSString *)bundleId;

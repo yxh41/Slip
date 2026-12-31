@@ -918,17 +918,23 @@ static void SLSlEnsureFeedbackGenerators(void) {
     }
 }
 
-/// v0.1.126：点按把手触发悬挂的触觉反馈 —— 常驻 UIImpactFeedbackGenerator(Medium)
+/// v0.1.126：点按把手触发悬挂的触觉反馈 —— 常驻 UIImpactFeedbackGenerator
+/// v0.1.128：Medium ⇒ Light + 0.55 力度（轻、柔和，不抢戏）
 static UIImpactFeedbackGenerator *sSLDockTapImpact = nil;
 
 void SLSlDockTapFeedback(void) {
     static NSUInteger sCount = 0;
     @try {
         if (!sSLDockTapImpact) {
-            sSLDockTapImpact = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+            sSLDockTapImpact = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
         }
-        [sSLDockTapImpact impactOccurred];
         [sSLDockTapImpact prepare];
+        SEL intSel = NSSelectorFromString(@"impactOccurredWithIntensity:");
+        if ([sSLDockTapImpact respondsToSelector:intSel]) {
+            ((void (*)(id, SEL, CGFloat))objc_msgSend)(sSLDockTapImpact, intSel, 0.55);
+        } else {
+            [sSLDockTapImpact impactOccurred];
+        }
         if (sCount < 12) {
             sCount++;
             SLLog(@"[dock] 点按悬挂震动");

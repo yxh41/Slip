@@ -160,7 +160,7 @@
     }
     SLRememberTarget(bid);
     [[SLAppPicker shared] hide];
-    if (hasOrigin) [SLWindow setNextOpenOrigin:origin hasOrigin:YES];
+    if (hasOrigin) [SLWindow setNextOpenOrigin:origin diameter:0.0 hasOrigin:YES];
     // v0.1.125：从底角手势「更多」弹窗选中 ⇒ 按手势触发打开（真横屏贴左、不自动吸附）
     [SLWindow openOrFocusBundleId:bid fromCornerGesture:YES];
 }

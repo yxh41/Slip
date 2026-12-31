@@ -217,6 +217,7 @@ static void SLSlArcFinish(BOOL cancelled) {
     NSString *bid = fan.selectedBundleId;
     if (isMore) SLLog(@"[radial] 系统通道 松手 ⇒ 更多（弹窗选择）");
     else SLLog(@"[radial] 系统通道 松手 ⇒ 打开小窗 %@", bid);
+    [fan captureSelectedIcon];   // v0.1.128：浮窗从选中圆形图标里弹出
     [fan retract];   // v0.1.119：松手打开不震动（只在触发与滑选时震）
     if (fan.commitHandler) {
         fan.commitHandler(bid, isMore);

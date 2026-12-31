@@ -480,6 +480,7 @@ typedef struct {
     CFTimeInterval _ringStart;
     NSInteger _selectedIndex;
     CGPoint _lastSlotCenter;       // v0.1.127：最近选中格心（逻辑屏坐标）
+    CGFloat _lastSlotDiameter;     // v0.1.128：选中圆形图标绘制直径（逻辑屏 pt）
     BOOL _hasLastSlotCenter;
     NSUInteger _generation;
     CADisplayLink *_link;
@@ -525,7 +526,19 @@ typedef struct {
 - (BOOL)isShowing { return _showing; }
 - (CGFloat)progress { return _progress; }
 - (CGPoint)lastSlotCenter { return _lastSlotCenter; }
+- (CGFloat)lastSlotDiameter { return _lastSlotDiameter; }
 - (BOOL)hasLastSlotCenter { return _hasLastSlotCenter; }
+
+- (void)captureSelectedIcon {
+    if (!_view || _selectedIndex < 0 || _selectedIndex >= (NSInteger)_items.count) return;
+    if ([_items[_selectedIndex][@"kind"] isEqualToString:@"more"]) return;   // 「更多」不是圆形图标
+    SLRadialPose pose = [_view poseForIndex:_selectedIndex];
+    if (pose.diameter < 4.0) return;
+    _lastSlotCenter = pose.center;
+    _lastSlotDiameter = pose.diameter;
+    _hasLastSlotCenter = YES;
+    SLLog(@"[radial] 选中图标几何 心=(%.0f,%.0f) 直径=%.0f", pose.center.x, pose.center.y, pose.diameter);
+}
 - (NSString *)selectedBundleId {
     if (_selectedIndex < 0 || _selectedIndex >= (NSInteger)_items.count) return nil;
     return _items[_selectedIndex][@"bid"];
@@ -652,6 +665,7 @@ typedef struct {
     _iconScale = 0.9;
     _selectedIndex = -1;
     _hasLastSlotCenter = NO;   // v0.1.127：新一次手势重新记录选中格心
+    _lastSlotDiameter = 0.0;   // v0.1.128
     // 手指形变：起点就是按下点，弹簧从静止起步
     _finger = point;
     _dock = point;
@@ -715,6 +729,7 @@ typedef struct {
         NSString *bid = [self selectedBundleId];
         BOOL isMore = [self selectedIsMore];
         SLLog(@"[radial] 点选 %@ (%@)", isMore ? @"更多" : (_items[_selectedIndex][@"name"] ?: @"?"), bid ?: @"更多");
+        [self captureSelectedIcon];
         [self dismissNow];
         if (self.commitHandler) self.commitHandler(bid, isMore);
     } else {
@@ -925,7 +940,17 @@ typedef struct {
     }
     _selectedIndex = idx;
     if (idx >= 0 && idx < _layout.count) {
-        _lastSlotCenter = SLRadialCellCenter(_layout, idx);   // v0.1.127：逻辑屏坐标，开窗从这里弹出
+        // v0.1.127：逻辑屏坐标，开窗从这里弹出；v0.1.128：补上静止态外顶位置与圆形图标直径
+        CGPoint c = SLRadialCellCenter(_layout, idx);
+        CGPoint iv = CGPointMake(c.x - _layout.pivot.x, c.y - _layout.pivot.y);
+        CGFloat len = hypot(iv.x, iv.y);
+        CGFloat push = _layout.iconDiameter * SLShimmerValue(SLShimmerSelectPush) / 100.0;
+        if (len > 0.5) {
+            c.x += iv.x / len * push;
+            c.y += iv.y / len * push;
+        }
+        _lastSlotCenter = c;
+        _lastSlotDiameter = _layout.iconDiameter * (1.0 + SLShimmerValue(SLShimmerSelectScale) / 100.0);
         _hasLastSlotCenter = YES;
     }
     [self applySelectionRingsToIndex:idx];

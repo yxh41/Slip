@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.127）
+# 轻窗 Slip（PoC · v0.1.128）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -88,6 +88,10 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.128**：手势开窗从选中圆形图标里弹出 + 点按悬挂震动更轻柔和
+  - **① 图标里弹出**：`SLFanMenu -captureSelectedIcon` 在提交前（系统通道松手 / 本地收尾 / 保持挂起点选）抓取选中格当前绘制几何（`poseForIndex:` 的圆心 + 图标直径）；`+setNextOpenOrigin:diameter:hasOrigin:` 把直径一并传给开窗流程。开窗时卡片起始高度 = 图标直径、圆角收成胶囊（宽度半圆）、居中在图标圆心并 0.12s 淡入，再以 0.42s spring（damping 0.74 / velocity 0.30）弹开成浮卡并收敛到设置圆角。日志 `选中图标几何 心=(x,y) 直径=D`、`开窗动画 ① 图标弹出 圆心=(x,y) 图标直径=D 起始=..% ⇒ 目标=…`；弹窗选中行无圆形图标仍走旧的 `开窗动画 ① 手势起点弹出`。
+  - **② 点按悬挂震动柔化**：`SLSlDockTapFeedback` 由 Medium 改为 Light + `impactOccurredWithIntensity:0.55`（不支持时退回 `impactOccurred`），轻点即可悬挂但仍清晰可感；拖动/移动到边缘悬挂依旧不震。
+  - **验收**：底角扇形滑到某个 App 松手 ⇒ 浮窗从该圆形图标里冒出并弹开成浮窗（不是从空白处缩出来）；点按把手悬挂 ⇒ 震动明显比上一版更轻更柔；弹窗「更多」选 App、通知/默认目标开窗、全屏缩回、内容淡入均保持原效果。
 - **v0.1.127**：开窗入场动画四件套 —— ①手势起点弹出 / ②全屏缩回逆放大 / ③通用弹性入场 / ④内容淡入
   - **① 从手势起点弹出**：`SLFanMenu` 每次选中记录格心（`lastSlotCenter`，逻辑屏坐标）；`SLAppPicker` 弹窗选中记录所选行在逻辑画布上的中心；`+setNextOpenOrigin:hasOrigin:` 交给开窗流程（`openWithBundleId:` 消费到 `_openOrigin/_openHasOrigin`）。开窗时卡片从起点以 0.26 倍弹出、0.38s spring（damping 0.72 / velocity 0.35 带过冲）飞到浮卡落位。日志 `开窗动画 ① 手势起点弹出 起点=(x,y) ⇒ 目标=…`。
   - **② 全屏缩回浮窗（逆放大）**：目标 App 正全屏前台时走 `sl_waitFullscreenExitForBundleId:` 前先置 `_openFromFullscreen`；开窗时卡片从近似全屏尺寸（逻辑屏高 94%、圆角 14pt）0.40s spring 缩回浮窗并收敛到设置圆角，与关闭时的「下滑展开全屏」互为逆过程。日志 `开窗动画 ② 全屏缩回（逆放大） 起始=…% 目标=…`。

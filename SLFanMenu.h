@@ -27,7 +27,12 @@
 
 /// v0.1.127：最近一次选中的格心（逻辑屏坐标）——浮窗从手势起点弹出动画用；has=NO 表示本次未选中过
 @property (nonatomic, readonly) CGPoint lastSlotCenter;
+/// v0.1.128：选中 App 圆形图标当前绘制直径（逻辑屏 pt；配合 lastSlotCenter 让浮窗从图标里弹出）
+@property (nonatomic, readonly) CGFloat lastSlotDiameter;
 @property (nonatomic, readonly) BOOL hasLastSlotCenter;
+
+/// v0.1.128：提交前抓一份选中图标的实际绘制几何（圆心 + 直径），供开窗入场动画从图标里弹出
+- (void)captureSelectedIcon;
 
 /// 保留菜单在屏幕上等待点选（Free: RadialKeepOpen），并清掉当前选中格
 - (void)holdOpenClearingSelection;
