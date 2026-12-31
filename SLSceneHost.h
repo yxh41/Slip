@@ -76,6 +76,8 @@ void SLHostedSceneSettingsDidUpdate(id scene);
 /// v0.1.139：用户手动点了「退出横屏」⇒ 开 12s 竖屏宽限期（期内 App 自报 effective 竖屏即判竖屏，
 /// 不被陈旧的「只能横屏」mask 拽回横屏宽条）。
 void SLNoteManualPortraitChoice(void);
+/// v0.1.147：手动退出被回滚（App 锁死横屏）后撤销 12s 宽限期，避免回声把浮卡切成竖卡。
+void SLClearManualPortraitGrace(void);
 #ifdef __cplusplus
 }
 #endif

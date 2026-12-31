@@ -174,6 +174,12 @@ void SLNoteManualPortraitChoice(void) {
     SLLog(@"[host] 手动退出横屏 ⇒ 开竖屏宽限期 12s（期内 App 自报 effective 竖屏即判竖屏，不认陈旧 mask）");
 }
 
+/// v0.1.147：撤销宽限期 —— 手动退出被回滚（App 锁死横屏）后必须清掉，否则我们写进去的 1 会被 App
+/// 回声成 effective=1，宽限期又把它当「App 自己回竖屏」把浮卡切成竖卡（v0.1.146 日志 21:50:05.364 就这样）。
+void SLClearManualPortraitGrace(void) {
+    sSLManualPortraitGraceUntil = 0;
+}
+
 /// v0.1.140：读 clientSettings 上报的 supportedInterfaceOrientations 位掩码（判断「只竖屏」用）。
 static NSUInteger SLHostedClientMask(FBScene *scene) {
     id cs = nil;
@@ -624,6 +630,8 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     BOOL _portraitGateLogged;
     // v0.1.146：手动退出那条路已经写过一次竖屏契约 ⇒ 窗口切画布时不再重复写
     BOOL _portraitContractWritten;
+    // v0.1.147：手动退出请求代次（旧定时器不得替新点击收尾）
+    NSUInteger _portraitExitSeq;
 }
 
 - (instancetype)init {
@@ -1449,13 +1457,18 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
     _pendingPortraitExit = YES;
     _portraitGateLogged = NO;
     _portraitContractWritten = YES;   // v0.1.146：这次写过了，窗口切画布时别再写第二遍
+    _portraitExitSeq++;               // v0.1.147：每次点按钮一个代次（旧定时器不得替新请求收尾）
+    NSUInteger seq = _portraitExitSeq;
     SLLog(@"[host] 只手写竖屏契约（不切画布）⇒ 等 App 自己回竖屏，最多等 1.6s gen=%lu",
           (unsigned long)_generation);
     SLUpdateSceneSettings(_scene, YES, UIInterfaceOrientationPortrait);
     NSUInteger gen = _generation;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.6 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        if (gen != _generation || !_pendingPortraitExit) return;
+        // v0.1.147：必须比对代次 —— v0.1.146 日志 21:50:05.343：`只手写竖屏契约` 后 33ms 就来
+        // 「1.6s 超时」，因为它是**上一次**点击（50:03.720）留下的定时器，只因 `_pendingPortraitExit`
+        // 又被新点击置成 YES 就替新请求回了滚，浮窗瞬间从 1 弹回 3。
+        if (gen != _generation || !_pendingPortraitExit || seq != _portraitExitSeq) return;
         _pendingPortraitExit = NO;
         if (_state != SLHostStateLive || !_hostedLandscape) return;
         NSUInteger mk = SLHostedClientMask(_scene);
@@ -1468,6 +1481,7 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
             // 所以这里把契约回滚成横屏，浮窗保持横屏宽条（App 内容照常可操作，用它自己的退出键）。
             _manualPortraitSticky = NO;
             _portraitContractWritten = NO;
+            SLClearManualPortraitGrace();   // v0.1.147：别让回声 effective=1 又被宽限期判成竖屏
             SLLog(@"[host] 手动退出 1.6s 超时：App 仍锁死横屏全屏（mask=%lu）⇒ 不硬切竖卡，回滚横屏契约（请用 App 自带退出全屏）gen=%lu",
                   (unsigned long)mk, (unsigned long)gen);
             SLUpdateSceneSettings(_scene, YES, _hostedOrientation);
