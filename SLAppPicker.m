@@ -730,6 +730,7 @@
     popup.content = content;
 
     __weak SLAppPicker *weakSelf = self;
+    __weak SLAppGridController *weakGrid = grid;
     popup.onBackdropTap = ^{
         SLAppPicker *strongSelf = weakSelf;
         if (strongSelf) [strongSelf hide];
@@ -746,8 +747,9 @@
     };
     grid.onOpenApp = ^(NSString *bid, NSString *name, CGPoint centerInGrid, CGFloat side) {
         SLAppPicker *strongSelf = weakSelf;
-        if (!strongSelf) return;
-        CGPoint inRoot = [grid.view convertPoint:centerInGrid toView:root];
+        SLAppGridController *strongGrid = weakGrid;
+        if (!strongSelf || !strongGrid) return;
+        CGPoint inRoot = [strongGrid.view convertPoint:centerInGrid toView:root];
         SLLog(@"[picker] 弹窗选中 %@ (%@) 图标=%.0f 圆心=(%.0f,%.0f)", name, bid, side, inRoot.x, inRoot.y);
         SLRememberTarget(bid);
         [strongSelf hide];
