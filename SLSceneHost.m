@@ -489,8 +489,9 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     NSUInteger _reconcileLogCount;
     // v0.1.134：连续漂移计数（原来用「累计 24 次」做安全闸，长视频里额度会被用光）
     NSUInteger _reconcileStreak;
-    // v0.1.135：Slip 自转兜底（App 没跟着转横屏时，把宿主栈整体旋转 90° 显示）
-    BOOL _selfRotated;
+    // v0.1.136：手动「画面转 90°」兜底（v0.1.135 的自动判定已撤 —— layerManager 拿不到 frame）
+    // 0 = 不转（默认，App 自己转）／1 = 顺时针 90°／-1 = 逆时针 90°
+    NSInteger _canvasRotation;
 }
 
 - (instancetype)init {
@@ -527,7 +528,7 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     _lastReconcileTime = 0;
     _reconcileLogCount = 0;
     _reconcileStreak = 0;
-    _selfRotated = NO;
+    _canvasRotation = 0;
     [self invalidatePresenter];
     SLLog(@"[host] open bundle=%@ gen=%lu", bundleId, (unsigned long)gen);
 
@@ -635,6 +636,10 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
         }
     }
     id<SLSceneHostDelegate> d = self.delegate;
+    // v0.1.136：每次重发栈都会把子视图摆回整块画布；手动「画面转 90°」生效中就在这里补回旋转
+    if (stack == _currentSceneStack && _canvasRotation != 0 && _hostedLandscape) {
+        [self applyHostedCanvasRotation];
+    }
     if ([d respondsToSelector:@selector(sceneHost:didPublishSceneStack:keyboardStack:bundleId:generation:)]) {
         [d sceneHost:self didPublishSceneStack:stack keyboardStack:keyboardStack
             bundleId:_activeBundleId generation:gen];
@@ -1096,84 +1101,57 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
     });
 }
 
-#pragma mark - v0.1.135 横屏后 App 没跟着转 ⇒ 画布自转兜底
+#pragma mark - v0.1.136 手动「画面转 90°」兜底（自动判定已撤）
 
-/// 读托管 App 主画面 layer 的 frame（App 真正布局出来的尺寸）。
-/// 横屏后宽 > 高才算 App 自己转了；仍是竖的说明它没跟着转（浮窗横、内容竖）。
-- (CGSize)hostedMainLayerSize {
-    @try {
-        FBScene *scene = _scene;
-        if (!scene) return CGSizeZero;
-        FBSceneLayerManager *lm = nil;
-        if ([scene respondsToSelector:@selector(layerManager)]) lm = [scene layerManager];
-        if (!lm) lm = (FBSceneLayerManager *)[scene valueForKey:@"_layerManager"];
-        id raw = [lm respondsToSelector:@selector(layers)] ? [lm layers] : nil;
-        NSArray *layers = nil;
-        if ([raw respondsToSelector:@selector(array)]) layers = [raw array];
-        else if ([raw isKindOfClass:[NSArray class]]) layers = (NSArray *)raw;
-        for (FBSceneLayer *layer in layers) {
-            @try {
-                NSString *extID = [layer respondsToSelector:@selector(externalSceneID)] ? [layer externalSceneID] : nil;
-                BOOL isKB = [layer respondsToSelector:@selector(isKeyboardLayer)] && [layer isKeyboardLayer];
-                if (isKB || extID != nil) continue;
-                NSValue *lv = [layer valueForKey:@"frame"];
-                if ([lv isKindOfClass:[NSValue class]]) return [lv CGRectValue].size;
-            } @catch (NSException *e) {}
-        }
-    } @catch (NSException *e) {}
-    return CGSizeZero;
-}
+/// v0.1.135 曾用「读 layer frame 判 App 是否真转」自动兜底，真机日志里 layerManager.layers
+/// 的 frame 恒为 0x0（presenter 宿主路径拿不到），判定必假 ⇒ 所有 App（含本来正常的哔哩哔哩）
+/// 都被强行自转。v0.1.136 撤掉自动判定，改成横屏宽条上的手动按钮，由用户自己决定要不要转。
 
-/// 把宿主栈里的画面视图旋转 90° 显示（App 自己没转时才用）；NO = 复位到当前画布。
+/// 按 _canvasRotation 重新摆放/旋转宿主栈里的画面视图。
 /// 只动子视图、不动 stack 自身 bounds —— 否则 SLWindow 会以为画布又变回竖屏。
-- (void)applyHostedSelfRotation:(BOOL)rotate {
+- (void)applyHostedCanvasRotation {
     UIView *stack = _currentSceneStack;
-    if (!stack) return;
+    if (!stack || stack.subviews.count == 0) return;
     CGSize canvas = SLHostedCanvasFrame(_hostedLandscape).size;
-    if (rotate && _hostedLandscape) {
-        CGSize portrait = SLHostedCanvasFrame(NO).size;     // 390x844：App 竖屏内容的原始比例
-        // 横屏朝向：LandscapeLeft ⇒ 设备左转（home 在左）⇒ 顺时针 90°；LandscapeRight ⇒ 逆时针 90°
-        CGFloat angle = (_hostedOrientation == UIInterfaceOrientationLandscapeLeft)
-            ? (CGFloat)M_PI_2 : (CGFloat)-M_PI_2;
-        for (UIView *sub in stack.subviews) {
-            sub.transform = CGAffineTransformIdentity;
-            sub.bounds = (CGRect){ CGPointZero, portrait };
-            sub.center = CGPointMake(canvas.width / 2.0, canvas.height / 2.0);
-            sub.transform = CGAffineTransformMakeRotation(angle);
-        }
-    } else {
+    if (_canvasRotation == 0 || !_hostedLandscape) {
         for (UIView *sub in stack.subviews) {
             sub.transform = CGAffineTransformIdentity;
             sub.frame = (CGRect){ CGPointZero, canvas };
         }
+        return;
+    }
+    // 旋转 90° 后要正好填满横屏画布：竖屏原生 390x844 转过来是 844x390，等比 scale 恒为 1
+    CGSize portrait = SLHostedCanvasFrame(NO).size;
+    CGFloat scale = MAX(canvas.width / MAX(portrait.height, 1.0), canvas.height / MAX(portrait.width, 1.0));
+    if (scale <= 0.01) scale = 1.0;
+    CGSize fit = CGSizeMake(round(portrait.width * scale), round(portrait.height * scale));
+    // 横屏朝向：LandscapeLeft ⇒ 设备左转（home 在左）⇒ 顺时针 90°；LandscapeRight ⇒ 逆时针 90°
+    CGFloat angle = (_canvasRotation > 0) ? (CGFloat)M_PI_2 : (CGFloat)-M_PI_2;
+    CGPoint center = CGPointMake(canvas.width / 2.0, canvas.height / 2.0);
+    for (UIView *sub in stack.subviews) {
+        sub.transform = CGAffineTransformIdentity;
+        sub.bounds = (CGRect){ CGPointZero, fit };
+        sub.center = center;
+        sub.transform = CGAffineTransformMakeRotation(angle);
     }
 }
 
-/// 横屏后连查几轮：App 转了不动它，没转就自转兜底；之后 App 迟到自己转了要撤销自转。
-- (void)verifyHostedRotationForGeneration:(NSUInteger)gen depth:(NSInteger)depth {
-    if (gen != _generation || _state != SLHostStateLive || !_scene || !_hostedLandscape) return;
-    CGSize ls = [self hostedMainLayerSize];
-    BOOL rotated = (ls.width > ls.height + 1.0);
-    SLLog(@"[host] 横屏自转校验 #%ld layer=%.0fx%.0f App已转=%d 自转中=%d",
-          (long)depth, ls.width, ls.height, (int)rotated, (int)_selfRotated);
-    if (rotated) {
-        if (_selfRotated) {
-            _selfRotated = NO;
-            [self applyHostedSelfRotation:NO];
-            SLLog(@"[host] App 已自己转横 ⇒ 撤销画布自转");
-        }
-        return;
-    }
-    if (!_selfRotated) {
-        _selfRotated = YES;
-        [self applyHostedSelfRotation:YES];
-        SLLog(@"[host] App 没跟着转横 ⇒ 画布自转 90° 显示（Slip 自转兜底） layer=%.0fx%.0f", ls.width, ls.height);
-    }
-    if (depth < 3) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            [self verifyHostedRotationForGeneration:gen depth:depth + 1];
-        });
-    }
+- (NSInteger)canvasRotation {
+    return _canvasRotation;
+}
+
+/// 手动循环：原样 ⇒ 顺时针 90° ⇒ 逆时针 90° ⇒ 原样
+- (NSInteger)cycleHostedCanvasRotation {
+    if (!_hostedLandscape || !_scene) return 0;
+    NSInteger next = (_canvasRotation == 0) ? 1 : ((_canvasRotation > 0) ? -1 : 0);
+    _canvasRotation = next;
+    [self applyHostedCanvasRotation];
+    CGSize cs = SLHostedCanvasFrame(_hostedLandscape).size;
+    SLLog(@"[host] 手动画面旋转 ⇒ %@ 画布=%.0fx%.0f 子视图=%lu gen=%lu",
+          next == 0 ? @"原样（App 自己转）" : (next > 0 ? @"顺时针 90°" : @"逆时针 90°"),
+          cs.width, cs.height, (unsigned long)_currentSceneStack.subviews.count,
+          (unsigned long)_generation);
+    return next;
 }
 
 /// 宿主浮窗切入/退出横屏：只改托管 scene 的 orientation contract + 宿主画布尺寸，不改系统方向。
@@ -1202,14 +1180,6 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
               c.width, c.height, (int)_hostedLandscape, (unsigned long)settleGen);
     });
     SLUpdateSceneSettings(_scene, YES, orientation);
-    // v0.1.135：横屏后 0.8s 起连查 4 轮，App 没跟着转就画布自转兜底（它迟到自己转了会撤销）
-    if (landscape) {
-        NSUInteger vGen = _generation;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            [self verifyHostedRotationForGeneration:vGen depth:0];
-        });
-    }
 
     CGRect canvasFrame = SLHostedCanvasFrame(landscape);
     CGSize canvas = canvasFrame.size;
@@ -1219,9 +1189,9 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
     // 必须滑到下一个视频重建播放器才恢复。原地改 frame/bounds 复用同一批宿主视图。
     UIView *live = _currentSceneStack;
     if (live && live.subviews.count > 0) {
-        // v0.1.135：先清掉上一次「Slip 自转」留下的 transform，再按新画布摆位
+        // v0.1.136：切横竖一律先回到「不转」（手动兜底另由按钮触发）
         live.transform = CGAffineTransformIdentity;
-        _selfRotated = NO;
+        _canvasRotation = 0;
         live.frame = canvasFrame;
         for (UIView *sub in live.subviews) sub.frame = (CGRect){ CGPointZero, canvas };
         UIView *kb = _currentKeyboardStack;
@@ -1239,7 +1209,7 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
     }
 
     UIView *stack = [[UIView alloc] initWithFrame:canvasFrame];
-    _selfRotated = NO;
+    _canvasRotation = 0;
     UIView *hostView = _presenterHostView ?: _fallbackHostView;
     if (hostView) {
         hostView.frame = stack.bounds;

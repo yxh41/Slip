@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.135）
+# 轻窗 Slip（PoC · v0.1.136）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -87,6 +87,12 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 `mszhangopopop/gracesplit`（收纳条形态）。
 
 ## 逐版记录
+
+- **v0.1.136**：撤掉 v0.1.135 的「自动自转兜底」（它把**本来正常的哔哩哔哩也转坏了**），改成横屏宽条上的**手动「画面转 90°」按钮**
+  - **真机日志结论**（v0.1.135 复测）：判定信号拿不到值 —— 日志里 `[host] 横屏自转校验 #0 layer=0x0 App已转=0 自转中=0` 对**所有** App（抖音、哔哩哔哩、bilibili 国际版）恒定成立，且没有一行 `主画面 layer 明细`。也就是说 `FBSceneLayerManager.layers` 里的 `[layer valueForKey:@"frame"]` 在 presenter 宿主这条路径上恒为 0×0，`ls.width > ls.height` 永远为假 ⇒ 判定必然误判成「App 没转」，一律强转 90°。原本自己会转横屏的哔哩哔哩于是被转了两次（App 转一次 + Slip 再叠 90°），看起来就「跟抖音一样了」。
+  - **修复**：① **整块删掉** v0.1.135 的自动判定与自转（`_selfRotated`、`hostedMainLayerSize`、`applyHostedSelfRotation:`、`verifyHostedRotationForGeneration:depth:` 以及 `setHostedLandscape:` 里的 0.8s 调度），回到「App 自己转就正常、Slip 不插手」的 v0.1.134 行为 —— 哔哩哔哩立刻恢复正常；② 兜底改成**用户自己按**：横屏宽条上「退出横屏」左边新增 `画面转90°` 小按钮（`SLControlKindRotateCanvas = 6`，全局控制通道 `sl_controlWindowForPoint:kind:`、`hasSlipControlAtPoint:`、`hitTest` 的 `inRotate`、`syncChromeFrame` 全部接入），点一下 `cycleHostedCanvasRotation` 循环 **原样 ⇒ 顺时针 90° ⇒ 逆时针 90° ⇒ 原样**，按钮标题同步成 `画面↻90°` / `画面↺90°`；③ 旋转由 `applyHostedCanvasRotation` 完成（只动 `_currentSceneStack` 的子视图：bounds 摆成 390×844、center 对齐横屏画布中心、再叠 ±90° `transform`，**不动 stack 自身 bounds**，免得 `SLWindow` 以为画布又变回竖屏）；④ 每次 `publishStack:` 重发栈都会把子视图摆回整块画布，所以在 `publishStack:` 里对生效中的手动旋转**补回**一次；横竖切换（`setHostedLandscape:`）一律先把 `_canvasRotation` 归零并复位，按钮标题也一起复位。
+  - 日志 `[host] 手动画面旋转 ⇒ %@ 画布=%.0fx%.0f 子视图=%lu gen=%lu`、`[window] 手动画面旋转按钮 ⇒ %@ 槽=%ld`。
+  - **验收**：哔哩哔哩竖屏浮窗里点全屏 ⇒ 画面只转一次（不再出现「内容横了但歪 90°」）；抖音出现「浮窗横、内容竖」时点一下宽条上的 `画面转90°` ⇒ 画面 90° 转正，再点一下换另一向、第三下回原样；退出横屏回竖屏浮卡后状态归零。
 
 - **v0.1.135**：横屏视频「浮窗横、内容竖」二改 —— 加 **App 是否真转了** 的判定 + **画布自转兜底**
   - **真机日志结论**（v0.1.134 复测）：Slip 侧全对 —— 方向上报 → 写 settings `orientation=3 device=3` → `定向检查 漂移=0` 全程稳、没被覆写；退出横屏也正常。**问题在 App 侧**：抖音的 `sb_effectiveInterfaceOrientation` 长期停在 3（连退出横屏后 3 秒还是 3，是陈旧值），我们真正用来判定的其实是被它 mask 变化带的；而且**没有任何证据说明抖音的界面真的旋转了** —— 之前所有日志都只是"我们把 settings 写成了横屏"，没验证过"App 的 layer 是否变成宽>高"。

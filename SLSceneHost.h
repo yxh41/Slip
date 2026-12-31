@@ -33,6 +33,11 @@
 /// v0.1.102：切换托管场景方向契约与画布（横屏浮窗 ⇄ 竖屏浮窗）。
 /// 只写托管 scene settings 的 interfaceOrientation/deviceOrientation，系统仍竖屏。
 - (void)setHostedLandscape:(BOOL)landscape orientation:(UIInterfaceOrientation)orientation;
+/// v0.1.136：手动「画面转 90°」兜底（v0.1.135 的自动判定已撤）。
+/// 读当前模式：0 = 原样（默认，App 自己转）／1 = 顺时针 90°／-1 = 逆时针 90°
+- (NSInteger)canvasRotation;
+/// 手动循环切换 原样 ⇒ 顺时针 90° ⇒ 逆时针 90° ⇒ 原样，返回切换后的模式
+- (NSInteger)cycleHostedCanvasRotation;
 - (void)close;
 /// v0.1.70：同名 App 全屏去重关窗专用 —— 只解除保护并释放 presenter/宿主视图，
 /// 不把 scene 改回后台（此时系统已把同名 App 全屏激活，改后台会黑屏）。

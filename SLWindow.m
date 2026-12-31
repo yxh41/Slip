@@ -1102,6 +1102,7 @@ static NSString *SLControlKindName(SLControlKind kind) {
         case SLControlKindCornerLeft: return @"左下圆弧";
         case SLControlKindStow: return @"收纳细条";
         case SLControlKindExitLandscape: return @"退出横屏";
+        case SLControlKindRotateCanvas: return @"画面转90°";
         default: return @"无";
     }
 }
@@ -1394,6 +1395,7 @@ static NSString *SLDismissFullscreenForSmallWindow(NSString *bundleId) {
     UIInterfaceOrientation _videoLandscapeOrientation;
     NSUInteger _videoLandscapeSeq;
     UIButton *_exitLandscapeButton;
+    UIButton *_rotateCanvasButton;   // v0.1.136：手动「画面转 90°」兜底（App 没跟着转时自己按）
     // v0.1.103 连续几何弹簧：切画布前抓旧视觉几何，过渡期隐藏操作件，弹簧收尾后恢复
     BOOL _videoChromeHidden;
     CGPoint _videoFromCenter;
@@ -1550,8 +1552,11 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
             continue;   // v0.1.103：横竖过渡全程让位给宿主视频，不认领把手/退出按钮
         } else if (w->_videoLandscape && !w->_keyboardFullscreen) {
             // v0.1.102：横屏宽条收起圆弧/悬挂；v0.1.114：保留「退出横屏」按钮 + 顶部把手（可拖动）
+            // v0.1.136：再加一个「画面转 90°」手动兜底按钮
             if (CGRectContainsPoint([w exitLandscapeHitFrame], p)) {
                 kind = SLControlKindExitLandscape;
+            } else if (CGRectContainsPoint([w rotateCanvasHitFrame], p)) {
+                kind = SLControlKindRotateCanvas;
             } else if (CGRectContainsPoint([w topHandleHitFrameForCardFrame:[w visualCardFrame]], p)) {
                 kind = SLControlKindGrabber;
             }
@@ -1630,6 +1635,7 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     if (!w || sSLGlobalCtlEnded) return;
     if (!w->_open || w->_closing) return;
     if (sSLGlobalCtlKind == SLControlKindExitLandscape) return;
+    if (sSLGlobalCtlKind == SLControlKindRotateCanvas) return;
     SLGlobalCtlSamplePoint(point);
     CGFloat dist = hypot(point.x - sSLGlobalCtlDown.x, point.y - sSLGlobalCtlDown.y);
     CGPoint viewP = point;
@@ -1686,6 +1692,8 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
             CFTimeInterval dur = CACurrentMediaTime() - sSLGlobalCtlDownTime;
             if (kind == SLControlKindExitLandscape) {
                 [w sl_exitVideoLandscapeTapped];
+            } else if (kind == SLControlKindRotateCanvas) {
+                [w sl_rotateCanvasTapped];
             } else if (hypot(t.x, t.y) < 12.0 && dur < 0.60 &&
                        (kind == SLControlKindGrabber || kind == SLControlKindStow)) {
                 [w sl_handleGrabberTapAtPoint:viewP];
@@ -1719,6 +1727,7 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
         if (w->_videoLandscape && !w->_keyboardFullscreen) {
             // v0.1.114：横屏宽条——退出按钮 + 顶部把手命中框（全屏 App 前台时系统手势通道认领拖动）
             if (CGRectContainsPoint([w exitLandscapeHitFrame], p)) return YES;
+            if (CGRectContainsPoint([w rotateCanvasHitFrame], p)) return YES;   // v0.1.136
             if (CGRectContainsPoint([w topHandleHitFrameForCardFrame:[w visualCardFrame]], p)) return YES;
             continue;
         }
@@ -2207,6 +2216,19 @@ static NSTimer *sSLDedupeTimer = nil;
         [_exitLandscapeButton addTarget:self action:@selector(sl_exitVideoLandscapeTapped)
                        forControlEvents:UIControlEventTouchUpInside];
         [vc.view addSubview:_exitLandscapeButton];
+        // v0.1.136：手动「画面转 90°」兜底按钮（横屏时显示在退出按钮左边；App 自己没跟着转时按）
+        _rotateCanvasButton = [UIButton buttonWithType:UIButtonTypeCustom];
+        [_rotateCanvasButton setTitle:@"画面转90°" forState:UIControlStateNormal];
+        _rotateCanvasButton.titleLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
+        [_rotateCanvasButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        _rotateCanvasButton.backgroundColor = [UIColor colorWithWhite:0.10 alpha:0.72];
+        _rotateCanvasButton.layer.cornerRadius = 11.0;
+        _rotateCanvasButton.layer.borderWidth = 0.5;
+        _rotateCanvasButton.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.25].CGColor;
+        _rotateCanvasButton.hidden = YES;
+        [_rotateCanvasButton addTarget:self action:@selector(sl_rotateCanvasTapped)
+                      forControlEvents:UIControlEventTouchUpInside];
+        [vc.view addSubview:_rotateCanvasButton];
         _stowBar = [[SLStowBarView alloc] initWithFrame:CGRectZero];
         _stowBar.hidden = YES;
         [vc.view addSubview:_stowBar];
@@ -2580,9 +2602,13 @@ static NSTimer *sSLDedupeTimer = nil;
         _mountedKeyboardStack.userInteractionEnabled = YES;
         _exitLandscapeButton.hidden = !_videoLandscape;
         if (_videoLandscape) _exitLandscapeButton.frame = [self exitLandscapeHitFrame];
+        // v0.1.136：横屏态同时显示「画面转 90°」手动兜底按钮
+        _rotateCanvasButton.hidden = !_videoLandscape;
+        if (_videoLandscape) _rotateCanvasButton.frame = [self rotateCanvasHitFrame];
         return;
     }
     _exitLandscapeButton.hidden = YES;
+    _rotateCanvasButton.hidden = YES;
     // v0.1.99：键盘铺满全屏期间隐藏所有操作件，放开宿主与键盘层交互以便正常输入
     if (_keyboardFullscreen) {
         _chrome.frame = CGRectZero;
@@ -2869,6 +2895,8 @@ static NSTimer *sSLDedupeTimer = nil;
                  CGRectContainsPoint([self topHandleHitFrameForCardFrame:card], local);
     BOOL inExit = _videoLandscape && !_keyboardFullscreen &&
                   CGRectContainsPoint([self exitLandscapeHitFrame], local);
+    BOOL inRotate = _videoLandscape && !_keyboardFullscreen &&
+                    CGRectContainsPoint([self rotateCanvasHitFrame], local);   // v0.1.136
     BOOL inStow = !landscapeOnly && stowed && CGRectContainsPoint([self stowBarHitFrame], local);
     if (_entryLogCount < 60) {
         _entryLogCount++;
@@ -2880,14 +2908,15 @@ static NSTimer *sSLDedupeTimer = nil;
     }
     // v0.1.36（P0-3）：触摸落在本窗认领区（卡片/把手/角落/细条）⇒ 下一轮 runloop 把本窗置活跃并抬层级，
     // 不在此处直接改 windowLevel，避免事件派发中被系统重排。
-    BOOL claimed = stowed ? inStow : (inCard || inTop || inCorner || inExit);
+    BOOL claimed = stowed ? inStow : (inCard || inTop || inCorner || inExit || inRotate);
     if (claimed && sSLActiveSlot != _slot) {
         __weak SLWindow *weakSelf = self;
         dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf activateWindowSlot]; });
     }
     if (stowed) return inStow ? self.rootViewController.view : nil;
-    if (!inCard && !inTop && !inCorner && !inExit) return nil;
+    if (!inCard && !inTop && !inCorner && !inExit && !inRotate) return nil;
     if (inExit) return superHit ?: _exitLandscapeButton;
+    if (inRotate) return superHit ?: _rotateCanvasButton;   // v0.1.136
     if (inCorner) return self.rootViewController.view;
     if (inTop) {
         if (_topHitLogCount < 8) {
@@ -2959,6 +2988,15 @@ static NSTimer *sSLDedupeTimer = nil;
     x = MAX(4.0, MIN([self slScreenSize].width - w - 4.0, x));
     y = MAX(4.0, MIN([self slScreenSize].height - h - 4.0, y));
     return CGRectMake(round(x), round(y), w, h);
+}
+
+/// v0.1.136：横屏宽条「画面转 90°」手动兜底按钮命中区（贴在「退出横屏」左边）
+- (CGRect)rotateCanvasHitFrame {
+    CGRect e = [self exitLandscapeHitFrame];
+    CGFloat w = 86.0, h = 24.0;
+    CGFloat x = CGRectGetMinX(e) - w - 8.0;
+    if (x < 4.0) x = 4.0;
+    return CGRectMake(round(x), e.origin.y, w, h);
 }
 
 /// v0.1.124：真横屏逻辑屏左侧需避开的刘海/灵动岛宽度（thickness）。
@@ -3229,6 +3267,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     _videoLandscapeOrientation = UIInterfaceOrientationPortrait;
     _videoLandscapeSeq++;
     _exitLandscapeButton.hidden = YES;
+    _rotateCanvasButton.hidden = YES;
     [UIView performWithoutAnimation:^{
         [_card sl_setCanvasSize:SLSceneCanvasSize()];
         _card.bounds = (CGRect){ CGPointZero, SLCardFloatSize() };
@@ -3588,6 +3627,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
             [_card layoutIfNeeded];
         }];
         _exitLandscapeButton.hidden = YES;
+        _rotateCanvasButton.hidden = YES;
     }
     // v0.1.90：关窗后复位成「没碰到圆弧 ⇒ 不显示」
     _gripsIdleHidden = YES;
@@ -5127,6 +5167,16 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     [self sl_setVideoLandscape:NO orientation:UIInterfaceOrientationPortrait];
 }
 
+/// v0.1.136：手动「画面转 90°」兜底 —— App 没跟着转横屏（浮窗横、内容竖）时，
+/// 用户点一下把画面整体转 90°（原样 ⇒ 顺时针 ⇒ 逆时针 ⇒ 原样）。不自动触发，避免误转正常 App。
+- (void)sl_rotateCanvasTapped {
+    if (!_videoLandscape || !_session) return;
+    NSInteger mode = [_session cycleHostedCanvasRotation];
+    NSString *title = (mode == 0) ? @"画面转90°" : ((mode > 0) ? @"画面↻90°" : @"画面↺90°");
+    [_rotateCanvasButton setTitle:title forState:UIControlStateNormal];
+    SLLog(@"[window] 手动画面旋转按钮 ⇒ %@（0=原样 1=顺时针 -1=逆时针） 槽=%ld", title, (long)_slot);
+}
+
 /// 切换横屏/竖屏浮窗：只改托管 scene 的方向契约与 Slip 卡片几何，系统仍竖屏。
 - (void)sl_setVideoLandscape:(BOOL)enable orientation:(UIInterfaceOrientation)orientation {
     if (enable && !SLVideoLandscapeEnabled()) return;
@@ -5140,6 +5190,8 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     if (enable && _videoLandscape && orientation == _videoLandscapeOrientation) return;
 
     NSUInteger seq = ++_videoLandscapeSeq;
+    // v0.1.136：每次横竖切换都把「画面转 90°」按钮标题复位（切换后画面回到原样）
+    [_rotateCanvasButton setTitle:@"画面转90°" forState:UIControlStateNormal];
     _videoLandscapeOrientation = orientation;
     _autoDockPending = NO;
     _autoDockSeq++;
