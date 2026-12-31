@@ -1225,15 +1225,6 @@ static void SLSplitSolveLayout(CGSize screen, CGFloat ratio, CGRect *outTop, CGR
     }
 }
 
-/// 按画布宽高比在槽位里等比 fit 居中（整屏画布模型下只会等比缩，不拉伸）
-static CGRect SLSplitFitInSlot(CGRect slot, CGSize base) {
-    if (base.width < 1.0 || base.height < 1.0 || slot.size.width < 1.0 || slot.size.height < 1.0) return slot;
-    CGFloat k = MIN(slot.size.width / base.width, slot.size.height / base.height);
-    CGFloat w = round(base.width * k);
-    CGFloat h = round(base.height * k);
-    return CGRectMake(round(CGRectGetMidX(slot) - w * 0.5), round(CGRectGetMidY(slot) - h * 0.5), w, h);
-}
-
 /// v0.1.151：槽位对应的「自适应画布」尺寸 —— 宽恒取规范宽度（390），高按槽位宽高比缩放，
 /// 这样画布与槽位同比例：卡片可以铺满整个槽位宽度而画面不拉伸、不裁剪（App 自己按短屏视口重排）。
 static CGSize SLSplitCanvasForSlot(CGRect slot, CGSize canonical) {
