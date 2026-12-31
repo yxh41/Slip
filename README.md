@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.147）
+# 轻窗 Slip（PoC · v0.1.148）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -87,6 +87,15 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 `mszhangopopop/gracesplit`（收纳条形态）。
 
 ## 逐版记录
+
+- **v0.1.148**：按方案 A —— 退出横屏改成**用 HID 触摸注入替用户点 App 自己的「退出全屏」控件**（唯一被验证正常的路径）
+  - **结论依据（v0.1.146 对照日志）**：Slip 的退出路径已和 App 自带退出在日志层面完全同构（竖屏契约只写一次、App 自报 `effective=1 mask=2`、单次画布切换），抖音**仍然黑屏**；哔哩哔哩全屏播放器**锁死横屏**（`mask` 恒 8，对 Slip 写的竖屏契约毫无反应，v0.1.146 的 1.6s 兜底只能回滚成横屏保持宽条）。⇒ 结论：**settings 强转这条路对这两个 App 都不成立**，只有「App 自己执行退出全屏」是正常的。所以按钮不再强转，而是替用户点 App 自己的那个退出全屏控件。
+  - **改法 ①（注入）**：新增 HID 数字转换器注入 —— `SLSendHIDTouchAtPoint(CGPoint, BOOL down)`：`dlopen` IOKit 取 `IOHIDEventCreateDigitizerEvent` / `IOHIDEventCreateDigitizerFingerEvent`（优先 `…FingerEventWithQuality`）/ `IOHIDEventAppendEvent` / `IOHIDEventSetIntegerValue` / `IOHIDEventSystemClientCreate` / `IOHIDEventSystemClientDispatchEvent`，点坐标按 `nativeScale` 换算成像素；手掌（container）+ 手指（子事件）两层事件、`DigitizerIsDisplayIntegrated = 1`（15/13 参数按 `IOHIDEvent.h` 真实签名核对过），整段 `@try` 包裹、符号缺失只记日志并返回 NO。
+  - **改法 ②（点在哪）**：`SLAppExitFullscreenPoint(bundleId)` 给「App 坐标（844×390 横屏画布）里的退出全屏控件点」，默认左上角 `(40, 40)`；`sl_injectAppExitFullscreenTaps` 用 `_card.frame` 宽 / 844 缩放换到屏幕点（`卡片=(x,y;宽x高)` 一起打进日志便于校正坐标）。
+  - **改法 ③（点两下 + 兜底）**：第 1 下（down → 0.05s up）唤出各 App 会自动隐藏的全屏控制条；**0.35s** 后若浮窗还在横屏就补第 2 下（call `SLAppExitFullscreenPoint`，此时控制条已在）；**1.0s** 后浮窗仍是横屏 ⇒ 认定注入没退全屏，兜底走旧的强转竖屏 `sl_exitPortraitForced`（原 `sl_exitVideoLandscapeTapped` 的逻辑整体搬进来，日志 `兜底：强转竖屏`）。
+  - 代次 `_exitInjectSeq`：新点击作废旧定时器（不会像 v0.1.146 那样旧回滚替新点击收尾）；注入发送失败（IOKit 符号缺失/异常）直接返回 NO，立即走兜底强转。
+  - 日志：`[window] 手动退出横屏浮窗 槽=…（v0.1.148：改为替用户点 App 自己的退出全屏控件）`、`[window] 注入退出全屏点击 第1下 点=(x,y) 卡片=(…) App点=(…) 槽=…`、`[window] 注入退出全屏点击 第2下（唤出控件后再点一次） 点=… 槽=…`、`[window] 注入退出全屏点击 1.0s 后 App 仍在全屏 ⇒ 兜底走强转竖屏 槽=…`、`[window] HID 注入 dlopen IOKit 失败` / `HID 注入符号缺失 …`。
+  - **验收**：抖音 / 哔哩哔哩横屏全屏 → 点 Slip「退出横屏」⇒ 日志 `注入退出全屏点击 第1下` →（0.35s）`第2下` → App 自己 `方向变化 ⇒ 1`（哔哩哔哩应有 `mask=2`，说明它自己退了全屏）→ 浮窗回竖卡且视频/进度条正常；若 1.0s 没退则出现 `1.0s 后 App 仍在全屏 ⇒ 兜底走强转竖屏`，此时把日志里 `卡片=(…) App点=(…)` 发我，我按真实控件坐标改 `SLAppExitFullscreenPoint`。
 
 - **v0.1.147**：超时定时器没比代次（旧点击的回滚替新点击收尾）＋ 回滚后宽限期没撤（回声又把浮卡切成竖卡）
   - **v0.1.146 日志实证**：

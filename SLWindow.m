@@ -1160,8 +1160,109 @@ static BOOL SLSimulateHomeButtonHID(UIApplication *sb) {
     }
 }
 
-/// v0.1.97：所有退桌面入口都失败时，一次性打印真机 SpringBoard 上与 home/menu/deactivate 相关的方法名，
-/// 下一次按真实 selector 精确接入，避免继续盲试。
+#pragma mark - v0.1.148 HID 触摸注入（替用户点 App 自己的「退出全屏」控件）
+
+/// 结论（对照日志）：App 自带的退出全屏永远正常，Slip 强行写竖屏契约要么被锁横屏的 App 无视（B 站
+/// mask 恒 8），要么把在播视频的播放器转坏（抖音黑屏）。唯一被验证过的正常路径是**让 App 自己退出**。
+/// 所以退出按钮改成：用 HID 数字转换器事件往浮窗里的 App 注入一次点击（喷点：左上角返回/退出全屏），
+/// App 自己退全屏后，后面一切照旧走 `方向变化 ⇒ 1` 那条路；注入失败或 1.0s 内没反应就兜底走旧的强转。
+/// 真实签名（IOHIDEvent.h / KIF / radj gist 一致，v0.1.148 核对过）：
+///   IOHIDEventCreateDigitizerEvent(alloc, ts, type, index, identity, eventMask, buttonMask,
+///                                  x, y, z, tipPressure, barrelPressure, range, touch, options)
+///   IOHIDEventCreateDigitizerFingerEvent(WithQuality)(alloc, ts, index, identity, eventMask,
+///                                  x, y, z, tipPressure, twist[, minor, major, quality, density, irregularity],
+///                                  range, touch, options)
+///   IOHIDEventAppendEvent(parent, child) —— 2 个参数
+///   IOHIDEventSetIntegerValue(event, field, value) —— 设 DigitizerIsDisplayIntegrated，否则被当外接触控板
+typedef void *(*SLHIDDigitizerEventFn)(CFAllocatorRef, uint64_t, uint32_t, uint32_t, uint32_t,
+                                       uint32_t, uint32_t, double, double, double, double, double,
+                                       Boolean, Boolean, uint32_t);
+typedef void *(*SLHIDFingerEventFn)(CFAllocatorRef, uint64_t, uint32_t, uint32_t, uint32_t,
+                                    double, double, double, double, double,
+                                    Boolean, Boolean, uint32_t);
+typedef void *(*SLHIDFingerQualityFn)(CFAllocatorRef, uint64_t, uint32_t, uint32_t, uint32_t,
+                                      double, double, double, double, double, double, double,
+                                      double, double, double, Boolean, Boolean, uint32_t);
+typedef void (*SLHIDAppendEventFn)(void *, void *);
+typedef void (*SLHIDSetIntFn)(void *, uint32_t, int);
+typedef void *(*SLHIDSystemClientCreateFn)(CFAllocatorRef);
+typedef void (*SLHIDSystemClientDispatchFn)(void *, void *);
+
+static SLHIDDigitizerEventFn sSLHIDDigitizerCreate = NULL;
+static SLHIDFingerEventFn sSLHIDFingerCreate = NULL;
+static SLHIDFingerQualityFn sSLHIDFingerQuality = NULL;
+static SLHIDSetIntFn sSLHIDSetInt = NULL;
+static SLHIDAppendEventFn sSLHIDAppend = NULL;
+static SLHIDSystemClientCreateFn sSLHIDClientCreate = NULL;
+static SLHIDSystemClientDispatchFn sSLHIDClientDispatch = NULL;
+static void *sSLHIDClient = NULL;
+
+static BOOL SLSendHIDTouchAtPoint(CGPoint ptInPoints, BOOL down) {
+    if (!sSLHIDDigitizerCreate) {
+        void *h = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_NOW);
+        if (!h) h = dlopen("/System/Library/PrivateFrameworks/IOKit.framework/IOKit", RTLD_NOW);
+        if (!h) { SLLog(@"[window] HID 注入 dlopen IOKit 失败"); return NO; }
+        sSLHIDDigitizerCreate = (SLHIDDigitizerEventFn)dlsym(h, "IOHIDEventCreateDigitizerEvent");
+        sSLHIDFingerQuality = (SLHIDFingerQualityFn)dlsym(h, "IOHIDEventCreateDigitizerFingerEventWithQuality");
+        sSLHIDFingerCreate = (SLHIDFingerEventFn)dlsym(h, "IOHIDEventCreateDigitizerFingerEvent");
+        sSLHIDSetInt = (SLHIDSetIntFn)dlsym(h, "IOHIDEventSetIntegerValue");
+        sSLHIDAppend = (SLHIDAppendEventFn)dlsym(h, "IOHIDEventAppendEvent");
+        sSLHIDClientCreate = (SLHIDSystemClientCreateFn)dlsym(h, "IOHIDEventSystemClientCreate");
+        sSLHIDClientDispatch = (SLHIDSystemClientDispatchFn)dlsym(h, "IOHIDEventSystemClientDispatchEvent");
+        if (!sSLHIDDigitizerCreate || !sSLHIDClientCreate || !sSLHIDClientDispatch) {
+            SLLog(@"[window] HID 注入符号缺失 digitizer=%p client=%p dispatch=%p",
+                  sSLHIDDigitizerCreate, sSLHIDClientCreate, sSLHIDClientDispatch);
+            return NO;
+        }
+        SLLog(@"[window] HID 注入符号 finger=%@ append=%p setInt=%p",
+              (sSLHIDFingerQuality || sSLHIDFingerCreate) ? @"有" : @"无", sSLHIDAppend, sSLHIDSetInt);
+    }
+    @try {
+        CGFloat scale = [UIScreen mainScreen].nativeScale;
+        if (scale < 1.0) scale = 1.0;
+        double x = (double)(ptInPoints.x * scale);
+        double y = (double)(ptInPoints.y * scale);
+        uint64_t ts = mach_absolute_time();
+        const uint32_t kFieldIsDisplayIntegrated = (11u << 16) + 25u;   // kIOHIDEventTypeDigitizer 的 IsDisplayIntegrated 字段
+        Boolean touch = down ? (Boolean)1 : (Boolean)0;
+        uint32_t mask = 0x1 | 0x2;   // Range | Touch（手指的按下/抬手都报）
+        // 手掌（容器）事件：跟 KIF 一致，坐标 0，真正落点写在子手指事件上
+        void *hand = sSLHIDDigitizerCreate(kCFAllocatorDefault, ts, 3 /* Hand */, 0, 0,
+                                           0x2 /* Touch */, 0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                                           (Boolean)0, (Boolean)1, 0);
+        if (!hand) { SLLog(@"[window] HID 注入 手掌事件创建失败"); return NO; }
+        if (sSLHIDSetInt) sSLHIDSetInt(hand, kFieldIsDisplayIntegrated, 1);
+        void *finger = NULL;
+        if (sSLHIDFingerQuality) {
+            finger = sSLHIDFingerQuality(kCFAllocatorDefault, ts, 1, 2, mask, x, y, 0.0, 0.0, 0.0,
+                                         5.0, 5.0, 1.0, 1.0, 1.0, touch, touch, 0);
+        } else if (sSLHIDFingerCreate) {
+            finger = sSLHIDFingerCreate(kCFAllocatorDefault, ts, 1, 2, mask, x, y, 0.0, 0.0, 0.0,
+                                        touch, touch, 0);
+        }
+        if (finger && sSLHIDAppend) {
+            if (sSLHIDSetInt) sSLHIDSetInt(finger, kFieldIsDisplayIntegrated, 1);
+            sSLHIDAppend(hand, finger);
+        }
+        if (finger) CFRelease((CFTypeRef)finger);
+        if (!sSLHIDClient) sSLHIDClient = sSLHIDClientCreate(kCFAllocatorDefault);
+        if (!sSLHIDClient) { CFRelease((CFTypeRef)hand); SLLog(@"[window] HID 注入 client 创建失败"); return NO; }
+        sSLHIDClientDispatch(sSLHIDClient, hand);
+        CFRelease((CFTypeRef)hand);
+        return YES;
+    } @catch (NSException *e) {
+        SLLog(@"[window] HID 触摸注入异常: %@", e.reason);
+        return NO;
+    }
+}
+
+/// v0.1.148：各 App 横屏全屏里「退出全屏」控件在 App 坐标系（844x390 横屏画布）里的点。默认左上角返回箭头。
+static CGPoint SLAppExitFullscreenPoint(NSString *bundleId) {
+    (void)bundleId;
+    return CGPointMake(40.0, 40.0);
+}
+
+/// v0.1.97：所有退桌面入口都失败时，一次性打印真机 SpringBoard 上与 home/menu/deactivate 相关的方法名，/// 下一次按真实 selector 精确接入，避免继续盲试。
 static BOOL sSLHomeProbeLogged = NO;
 static void SLProbeHomeSelectorsOnce(void) {
     if (sSLHomeProbeLogged) return;
@@ -1404,6 +1505,8 @@ static NSString *SLDismissFullscreenForSmallWindow(NSString *bundleId) {
     // `只手写竖屏契约` 也两条 ⇒ 同一帧写两次 settings）；加同款 0.30s 冷却，只认第一条。
     CFAbsoluteTime _lastExitTapTime;
     NSUInteger _exitTapLogCount;
+    // v0.1.148：注入「点 App 自己的退出全屏控件」的序列号（每次点击 +1，旧的两下/兜底定时器作废）
+    NSUInteger _exitInjectSeq;
     // v0.1.103 连续几何弹簧：切画布前抓旧视觉几何，过渡期隐藏操作件，弹簧收尾后恢复
     BOOL _videoChromeHidden;
     CGPoint _videoFromCenter;
@@ -5184,7 +5287,18 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         return;
     }
     _lastExitTapTime = tapNow;
-    SLLog(@"[window] 手动退出横屏浮窗 槽=%ld", (long)_slot);
+    SLLog(@"[window] 手动退出横屏浮窗 槽=%ld（v0.1.148：改为替用户点 App 自己的退出全屏控件）", (long)_slot);
+    // v0.1.148：先替用户点 App 自己的「退出全屏」控件（唯一被验证正常的路径）。
+    // 注入成功就先等 App 自己退（1.0s 兜底再强转竖屏）；注入不可用直接走旧路径。
+    if ([self sl_injectAppExitFullscreenTaps]) {
+        return;
+    }
+    [self sl_exitPortraitForced];
+}
+
+/// v0.1.148：强制把浮窗切回竖屏的旧路径（App 自己不肯退时兜底；锁横屏的 App 会在会话里回滚横屏）。
+- (void)sl_exitPortraitForced {
+    SLLog(@"[window] 兜底：强转竖屏（写竖屏契约等 App 回竖屏） 槽=%ld", (long)_slot);
     // v0.1.139：告诉会话「这是用户手动要的竖屏」⇒ 12s 宽限期（App 还会继续报 mask=8，
     // 那期间只信 App 自报的 effective 竖屏，不信陈旧 mask，避免浮卡被弹回横屏宽条）。
     // v0.1.140：再加「竖屏锁定」—— 哔哩哔哩退出全屏后 mask 一直停在 8（它还在全屏播放器里），
@@ -5205,6 +5319,50 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     } else {
         [self sl_setVideoLandscape:NO orientation:UIInterfaceOrientationPortrait];
     }
+}
+
+/// v0.1.148：往浮窗里的 App 注入两下点击 —— 第一下唤出全屏控件（各 App 的控制条都会自动隐藏），
+/// 第二下（0.35s 后，若 App 还没自己退）命中左上角的返回/退出全屏。返回 YES 表示注入已发出。
+- (BOOL)sl_injectAppExitFullscreenTaps {
+    if (!_card || !_open) return NO;
+    CGRect card = _card.frame;
+    if (card.size.width < 8.0 || card.size.height < 8.0) return NO;
+    // App 坐标（844x390 横屏画布）→ 屏幕点：按卡片宽 / 844 缩放
+    CGFloat k = card.size.width / 844.0;
+    CGPoint appPt = SLAppExitFullscreenPoint(_bundleId);
+    CGPoint screenPt = CGPointMake(CGRectGetMinX(card) + appPt.x * k,
+                                   CGRectGetMinY(card) + appPt.y * k);
+    NSUInteger seq = ++_exitInjectSeq;
+    if (!SLSendHIDTouchAtPoint(screenPt, YES)) return NO;
+    SLLog(@"[window] 注入退出全屏点击 第1下 点=(%.0f,%.0f) 卡片=(%.0f,%.0f;%.0fx%.0f) App点=(%.0f,%.0f) 槽=%ld",
+          screenPt.x, screenPt.y, CGRectGetMinX(card), CGRectGetMinY(card),
+          card.size.width, card.size.height, appPt.x, appPt.y, (long)_slot);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        SLSendHIDTouchAtPoint(screenPt, NO);   // 抬手
+    });
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        SLWindow *w = weakSelf;
+        if (!w || seq != w->_exitInjectSeq || !w->_videoLandscape) return;
+        if (!SLSendHIDTouchAtPoint(screenPt, YES)) return;
+        SLLog(@"[window] 注入退出全屏点击 第2下（唤出控件后再点一次） 点=(%.0f,%.0f) 槽=%ld",
+              screenPt.x, screenPt.y, (long)w->_slot);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            SLSendHIDTouchAtPoint(screenPt, NO);
+        });
+    });
+    // 1.0s 后浮窗还是横的 ⇒ 注入没让 App 退全屏（坐标不对/被忽略）⇒ 兜底走强转竖屏
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        SLWindow *w = weakSelf;
+        if (!w || seq != w->_exitInjectSeq || !w->_videoLandscape) return;
+        SLLog(@"[window] 注入退出全屏点击 1.0s 后 App 仍在全屏 ⇒ 兜底走强转竖屏 槽=%ld", (long)w->_slot);
+        [w sl_exitPortraitForced];
+    });
+    return YES;
 }
 
 /// v0.1.136：手动「画面转 90°」兜底 —— App 没跟着转横屏（浮窗横、内容竖）时，
