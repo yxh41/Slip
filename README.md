@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.126）
+# 轻窗 Slip（PoC · v0.1.127）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -87,6 +87,14 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 `mszhangopopop/gracesplit`（收纳条形态）。
 
 ## 逐版记录
+
+- **v0.1.127**：开窗入场动画四件套 —— ①手势起点弹出 / ②全屏缩回逆放大 / ③通用弹性入场 / ④内容淡入
+  - **① 从手势起点弹出**：`SLFanMenu` 每次选中记录格心（`lastSlotCenter`，逻辑屏坐标）；`SLAppPicker` 弹窗选中记录所选行在逻辑画布上的中心；`+setNextOpenOrigin:hasOrigin:` 交给开窗流程（`openWithBundleId:` 消费到 `_openOrigin/_openHasOrigin`）。开窗时卡片从起点以 0.26 倍弹出、0.38s spring（damping 0.72 / velocity 0.35 带过冲）飞到浮卡落位。日志 `开窗动画 ① 手势起点弹出 起点=(x,y) ⇒ 目标=…`。
+  - **② 全屏缩回浮窗（逆放大）**：目标 App 正全屏前台时走 `sl_waitFullscreenExitForBundleId:` 前先置 `_openFromFullscreen`；开窗时卡片从近似全屏尺寸（逻辑屏高 94%、圆角 14pt）0.40s spring 缩回浮窗并收敛到设置圆角，与关闭时的「下滑展开全屏」互为逆过程。日志 `开窗动画 ② 全屏缩回（逆放大） 起始=…% 目标=…`。
+  - **③ 通用弹性入场**：其余入口（通知/设置默认目标/上滑停驻浮卡等无起点）改为从目标上方 14pt、0.82 倍 → 0.34s spring（damping 0.72 / velocity 0.30 过冲）落位。日志 `开窗动画 ③ 通用弹性入场 目标=…`。
+  - **④ 内容首帧淡入**：`sceneHost:didPublishSceneStack:` 主画面栈装入时 `sceneContainer` 由 alpha 0 淡入 1（0.20s ease-out），消除「正在打开…空卡」直接蹦出内容的割裂。日志 `内容淡入 槽=%ld`。
+  - 说明：上滑停驻的 0.42s dockMorph 与键盘放大逻辑未改动；窗口整体 alpha 0→1 与卡片缩放/位移同一 spring 完成。
+  - **验收**：底角扇形选 App 打开 ⇒ 卡片从选中图标位置（弹窗更多则从选中行）弹到浮卡位置；App 全屏时触发打开 ⇒ 卡片从近乎满屏缩回浮卡；通知/设置默认目标打开 ⇒ 轻微上移弹入；内容出来时柔和淡入不突兀；真横屏、竖屏及双窗互不影响。
 
 - **v0.1.126**：点按把手悬挂给震动反馈 + 记住上次悬挂位置（拖动到边缘悬挂不震）
   - **① 点按把手触发悬挂 ⇒ 震动反馈**：`SLConfig` 新增 `SLSlDockTapFeedback()`（常驻 `UIImpactFeedbackGenerator` Medium），只在 `performSingleTapToggle` 的「浮卡 → 悬挂」分支调用；拖动卡片到角落吸附、自动吸附、四向滑动悬挂都不调用 ⇒ 不震（扇形滑选 Light、上滑停驻 Medium 保持原样）。日志 `[dock] 点按悬挂震动`。

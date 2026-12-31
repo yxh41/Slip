@@ -25,6 +25,10 @@
 /// 展开/收回动画进度（诊断用）
 @property (nonatomic, readonly) CGFloat progress;
 
+/// v0.1.127：最近一次选中的格心（逻辑屏坐标）——浮窗从手势起点弹出动画用；has=NO 表示本次未选中过
+@property (nonatomic, readonly) CGPoint lastSlotCenter;
+@property (nonatomic, readonly) BOOL hasLastSlotCenter;
+
 /// 保留菜单在屏幕上等待点选（Free: RadialKeepOpen），并清掉当前选中格
 - (void)holdOpenClearingSelection;
 /// 收回菜单（带动画）

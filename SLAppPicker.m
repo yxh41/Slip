@@ -149,8 +149,18 @@
     if (!app) return;
     NSString *bid = app[@"bid"];
     SLLog(@"[picker] 弹窗选中 %@ (%@)", app[@"name"], bid);
+    // v0.1.127：记下选中行在逻辑画布上的中心，开窗时从这一行弹出
+    UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
+    UIView *rootView = self.view.window.rootViewController.view;
+    CGPoint origin = CGPointZero;
+    BOOL hasOrigin = NO;
+    if (cell && rootView) {
+        origin = [tableView convertPoint:cell.center toView:rootView];
+        hasOrigin = YES;
+    }
     SLRememberTarget(bid);
     [[SLAppPicker shared] hide];
+    if (hasOrigin) [SLWindow setNextOpenOrigin:origin hasOrigin:YES];
     // v0.1.125：从底角手势「更多」弹窗选中 ⇒ 按手势触发打开（真横屏贴左、不自动吸附）
     [SLWindow openOrFocusBundleId:bid fromCornerGesture:YES];
 }

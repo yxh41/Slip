@@ -479,6 +479,8 @@ typedef struct {
     NSMutableArray<NSNumber *> *_ringTarget;
     CFTimeInterval _ringStart;
     NSInteger _selectedIndex;
+    CGPoint _lastSlotCenter;       // v0.1.127：最近选中格心（逻辑屏坐标）
+    BOOL _hasLastSlotCenter;
     NSUInteger _generation;
     CADisplayLink *_link;
     UITapGestureRecognizer *_tap;
@@ -522,6 +524,8 @@ typedef struct {
 - (NSInteger)selectedIndex { return _selectedIndex; }
 - (BOOL)isShowing { return _showing; }
 - (CGFloat)progress { return _progress; }
+- (CGPoint)lastSlotCenter { return _lastSlotCenter; }
+- (BOOL)hasLastSlotCenter { return _hasLastSlotCenter; }
 - (NSString *)selectedBundleId {
     if (_selectedIndex < 0 || _selectedIndex >= (NSInteger)_items.count) return nil;
     return _items[_selectedIndex][@"bid"];
@@ -647,6 +651,7 @@ typedef struct {
     _progress = 0.0;
     _iconScale = 0.9;
     _selectedIndex = -1;
+    _hasLastSlotCenter = NO;   // v0.1.127：新一次手势重新记录选中格心
     // 手指形变：起点就是按下点，弹簧从静止起步
     _finger = point;
     _dock = point;
@@ -919,6 +924,10 @@ typedef struct {
         return;
     }
     _selectedIndex = idx;
+    if (idx >= 0 && idx < _layout.count) {
+        _lastSlotCenter = SLRadialCellCenter(_layout, idx);   // v0.1.127：逻辑屏坐标，开窗从这里弹出
+        _hasLastSlotCenter = YES;
+    }
     [self applySelectionRingsToIndex:idx];
     if (idx >= 0) {
         BOOL isMore = [self selectedIsMore];

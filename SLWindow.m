@@ -126,6 +126,9 @@ static CGFloat SLDockTopGap(void) { return SLDisplayRotationMode() != 0 ? SLDock
 static CGFloat SLDockBottomGap(void) { return SLDisplayRotationMode() != 0 ? SLDockLandscapeBottom : 34.0; }
 // v0.1.123：底角手势触发打开（真横屏浮卡贴左）
 static BOOL sSLOpenFromCornerGesture = NO;
+// v0.1.127：下一次开窗的入场起点（逻辑屏坐标；底角扇形选中格心 / 弹窗选中行）
+static CGPoint sSLNextOpenOrigin = { 0.0, 0.0 };
+static BOOL sSLHasNextOpenOrigin = NO;
 // D1 收纳条：贴右侧边缘的细长条，点按恢复，保留毛玻璃材质
 static const CGFloat SLStowBarWidth = 8.0;
 static const CGFloat SLStowBarHeight = 96.0;
@@ -1371,6 +1374,10 @@ static NSString *SLDismissFullscreenForSmallWindow(NSString *bundleId) {
     BOOL _keyboardDesired;         // v0.1.100：最近一次键盘过渡的目标（YES=铺满全屏 / NO=缩回浮卡）
     // v0.1.123：真横屏｜底角手势浮卡贴左（v0.1.124：避开灵动岛/刘海安全区）
     BOOL _openFromGesture;
+    // v0.1.127：开窗入场动画（①手势起点弹出 / ②全屏缩回逆放大 / ③通用弹性入场 + ④内容淡入）
+    CGPoint _openOrigin;
+    BOOL _openHasOrigin;
+    BOOL _openFromFullscreen;
     // v0.1.124：真横屏
     BOOL _handleOnLeft;            // 把手竖条在卡片左侧（默认右侧）
     CGRect _preDockFloatFrame;     // 挂靠前浮卡原位置（挂靠点按恢复时回这里，不再强制居中）
@@ -1877,9 +1884,22 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     [self openOrFocusBundleId:bundleId fromCornerGesture:NO];
 }
 
++ (void)setNextOpenOrigin:(CGPoint)point hasOrigin:(BOOL)hasOrigin {
+    sSLNextOpenOrigin = point;
+    sSLHasNextOpenOrigin = hasOrigin;
+}
+
 + (void)openOrFocusBundleId:(NSString *)bundleId fromCornerGesture:(BOOL)fromCorner {
     if (bundleId.length == 0) return;
     sSLOpenFromCornerGesture = fromCorner;
+    if (fromCorner && !sSLHasNextOpenOrigin) {
+        // v0.1.127：扇形选中后没有显式起点 ⇒ 用最近选中的格心（逻辑屏坐标）
+        SLFanMenu *fan = [SLFanMenu shared];
+        if (fan.hasLastSlotCenter) {
+            sSLNextOpenOrigin = fan.lastSlotCenter;
+            sSLHasNextOpenOrigin = YES;
+        }
+    }
     for (NSInteger i = 0; i < SLMaxWindows; i++) {
         SLWindow *w = [self windowForSlot:i];
         if (w->_open && !w->_closing && [w->_bundleId isEqualToString:bundleId]) {
@@ -3074,11 +3094,22 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     if (bundleId.length == 0) return;
     _openFromGesture = sSLOpenFromCornerGesture;
     sSLOpenFromCornerGesture = NO;
+    // v0.1.127：消费入场起点（仅手势/弹窗选中入口带；其它入口走通用弹性入场）
+    _openHasOrigin = NO;
+    _openOrigin = CGPointZero;
+    if (_openFromGesture && sSLHasNextOpenOrigin) {
+        _openOrigin = sSLNextOpenOrigin;
+        _openHasOrigin = YES;
+    }
+    sSLHasNextOpenOrigin = NO;
+    sSLNextOpenOrigin = CGPointZero;
+    _openFromFullscreen = NO;
     NSUInteger seq = ++sSLOpenWaitSeq;
     // v0.1.95 / v0.1.96：目标 App 正全屏前台（角落扇形/应用选择器/默认目标触发）⇒ 先退回桌面再开浮窗，
     // 否则系统全屏宿主与我们的小窗会同时显示同一 App（此前只处理了「悬挂时从别处全屏重开」）。
     // 上滑停驻系统转化路径已把 _dockHintWanted 置位，由系统自己收起全屏，跳过这里。
     if (!_dockHintWanted && SLTargetIsFullscreenForeground(bundleId)) {
+        _openFromFullscreen = YES;   // v0.1.127 ②：全屏前台退回桌面 ⇒ 卡片从近似全屏缩回浮窗（逆放大）
         NSString *via = SLDismissFullscreenForSmallWindow(bundleId);
         SLLog(@"[window] 全屏前台同名 App ⇒ 请求退回桌面，等布局离开后再开浮窗 目标=%@ 入口=%@", bundleId, via);
         [self sl_waitFullscreenExitForBundleId:bundleId retryCount:0 elapsed:0.0 seq:seq];
@@ -3326,20 +3357,80 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
               CGRectGetMinX(dockStartRect), CGRectGetMinY(dockStartRect),
               dockStartRect.size.width, dockStartRect.size.height,
               CGRectGetMinX(f), CGRectGetMinY(f), f.size.width, f.size.height, (long)_slot);
-    } else {
-        _card.center = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f));
-        _card.transform = CGAffineTransformMakeScale(openScale * 0.88, openScale * 0.88);
+    } else if (_openFromFullscreen) {
+        // v0.1.127 ②：全屏 App 退回桌面打开 ⇒ 卡片从近似全屏（逆放大）0.40s 弹簧缩回浮窗落位
+        CGSize scr = [self slScreenSize];
+        CGSize cb = _card.bounds.size;
+        CGFloat startScale = cb.height > 0 ? (scr.height * 0.94) / cb.height : openScale;
+        if (startScale < openScale) startScale = openScale;
+        _card.center = CGPointMake(scr.width / 2.0, scr.height / 2.0);
+        _card.transform = CGAffineTransformMakeScale(startScale, startScale);
+        _card.layer.cornerRadius = MIN(SLCardCornerRadius(), 14.0) / MAX(0.05, startScale);
+        self.alpha = 0.0;
         [self syncChromeFrame];
         BOOL vertHandle = (SLDisplayRotationMode() != 0 && !_videoLandscape);
         [_chrome playRevealFromSide:vertHandle ? !_handleOnLeft : _handleAtBottom vertical:vertHandle];
-        [UIView animateWithDuration:0.28 delay:0
-             usingSpringWithDamping:0.82 initialSpringVelocity:0
+        [UIView animateWithDuration:0.40 delay:0
+             usingSpringWithDamping:0.80 initialSpringVelocity:0.18
                             options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                          animations:^{
             self.alpha = 1.0;
+            _card.center = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f));
+            _card.transform = CGAffineTransformMakeScale(openScale, openScale);
+            _card.layer.cornerRadius = SLCardCornerRadius();
+            [self syncChromeFrame];
+        } completion:^(BOOL finished) {
+            (void)finished;
+            [self syncChromeFrame];
+        }];
+        SLLog(@"[window] 开窗动画 ② 全屏缩回（逆放大） 起始=%.0f%% 目标=%@ 槽=%ld",
+              startScale / MAX(0.05, openScale) * 100.0, NSStringFromCGRect(f), (long)_slot);
+    } else if (_openHasOrigin) {
+        // v0.1.127 ①：从手势起点（扇形选中图标 / 弹窗选中行）弹性弹出到浮卡落位
+        CGPoint o = _openOrigin;
+        CGSize scr = [self slScreenSize];
+        o.x = MAX(0.0, MIN(scr.width, o.x));
+        o.y = MAX(0.0, MIN(scr.height, o.y));
+        _card.center = o;
+        _card.transform = CGAffineTransformMakeScale(openScale * 0.26, openScale * 0.26);
+        self.alpha = 0.0;
+        [self syncChromeFrame];
+        BOOL vertHandle = (SLDisplayRotationMode() != 0 && !_videoLandscape);
+        [_chrome playRevealFromSide:vertHandle ? !_handleOnLeft : _handleAtBottom vertical:vertHandle];
+        [UIView animateWithDuration:0.38 delay:0
+             usingSpringWithDamping:0.72 initialSpringVelocity:0.35
+                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                         animations:^{
+            self.alpha = 1.0;
+            _card.center = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f));
             _card.transform = CGAffineTransformMakeScale(openScale, openScale);
             [self syncChromeFrame];
-        } completion:nil];
+        } completion:^(BOOL finished) {
+            (void)finished;
+            [self syncChromeFrame];
+        }];
+        SLLog(@"[window] 开窗动画 ① 手势起点弹出 起点=(%.0f,%.0f) ⇒ 目标=%@ 槽=%ld",
+              o.x, o.y, NSStringFromCGRect(f), (long)_slot);
+    } else {
+        // v0.1.127 ③：通用弹性入场（上移 14pt + 0.82 倍 ⇒ 带回弹过冲落位）
+        _card.center = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f) - 14.0);
+        _card.transform = CGAffineTransformMakeScale(openScale * 0.82, openScale * 0.82);
+        [self syncChromeFrame];
+        BOOL vertHandle = (SLDisplayRotationMode() != 0 && !_videoLandscape);
+        [_chrome playRevealFromSide:vertHandle ? !_handleOnLeft : _handleAtBottom vertical:vertHandle];
+        [UIView animateWithDuration:0.34 delay:0
+             usingSpringWithDamping:0.72 initialSpringVelocity:0.30
+                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                         animations:^{
+            self.alpha = 1.0;
+            _card.center = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f));
+            _card.transform = CGAffineTransformMakeScale(openScale, openScale);
+            [self syncChromeFrame];
+        } completion:^(BOOL finished) {
+            (void)finished;
+            [self syncChromeFrame];
+        }];
+        SLLog(@"[window] 开窗动画 ③ 通用弹性入场 目标=%@ 槽=%ld", NSStringFromCGRect(f), (long)_slot);
     }
 
     // v0.1.5：自动吸附不再从 open 起算 0.45s（冷启动首批 layer 要约 4s，旧版会把黑卡先吸到右下角）。
@@ -5162,6 +5253,14 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         stack.autoresizingMask = UIViewAutoresizingNone;
         [container addSubview:stack];
         _mountedSceneStack = stack;
+        // v0.1.127 ④：内容装入 ⇒ 画布轻淡入 0.20s，消除空卡「正在打开…」到内容的突兀切换
+        _card.sceneContainer.alpha = 0.0;
+        [UIView animateWithDuration:0.20 delay:0.0
+                              options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction)
+                         animations:^{
+            _card.sceneContainer.alpha = 1.0;
+        } completion:nil];
+        SLLog(@"[window] 内容淡入 槽=%ld", (long)_slot);
     }
     if (keyboardStack != _mountedKeyboardStack || (keyboardStack && keyboardStack.superview != container)) {
         [_mountedKeyboardStack removeFromSuperview];
