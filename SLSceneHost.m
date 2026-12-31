@@ -608,6 +608,9 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     BOOL _noBaselineLogged;
     // v0.1.143：手动退出横屏「只写契约、等 App 自己回竖屏」的等待标记（0.45s 超时兜底）
     BOOL _pendingPortraitExit;
+    // v0.1.144：竖→横 方向变化的「待确认」状态（防把 Slip 自己写进去的契约回声当用户全屏）
+    UIInterfaceOrientation _pendingLandscapeOrientation;
+    CFAbsoluteTime _pendingLandscapeSince;
 }
 
 - (instancetype)init {
@@ -1167,7 +1170,32 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
         }
     }
     UIInterfaceOrientation o = SLHostedClientOrientationEx(_scene, !_manualPortraitSticky && _sawPortraitMask);
+    // v0.1.144：竖→横 要先「复看一次」确认（0.17s 后仍是横屏才认）。
+    // v0.1.143 日志实证（哔哩哔哩）：手动退出横屏后 `effective` 每 ~0.25s 在 1↔3 之间来回翻
+    // （`方向三元组 变化时 effective=1 preferred=0 mask=8` / `effective=3 preferred=0 mask=8`），
+    // 浮窗跟着横↔竖抖了 40 秒（20:15:55.891 → 20:16:36.339 上百次）。那是 Slip 自己写进 settings
+    // 的契约被 App 回声成 effective，不是用户真去点全屏；一次回声就切横屏会把状态机带进死循环。
+    if (!UIInterfaceOrientationIsLandscape(o)) {
+        _pendingLandscapeOrientation = UIInterfaceOrientationUnknown;
+    }
     if (SLOrientationIsConcrete(o) && o != _lastClientOrientation) {
+        if (UIInterfaceOrientationIsLandscape(o) && _lastClientOrientation == UIInterfaceOrientationPortrait) {
+            CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+            if (_pendingLandscapeOrientation != o) {
+                _pendingLandscapeOrientation = o;
+                _pendingLandscapeSince = now;
+                SLLog(@"[host] 竖→横 待确认 ⇒ %ld（0.17s 后再看一次，仍是横屏才切；防契约回声打乒乓）gen=%lu",
+                      (long)o, (unsigned long)gen);
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.17 * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{
+                    [self observeHostedOrientationForGeneration:gen];
+                });
+                return;
+            }
+            if (now - _pendingLandscapeSince < 0.17) return;
+            _pendingLandscapeOrientation = UIInterfaceOrientationUnknown;
+            SLLog(@"[host] 竖→横 确认 ⇒ %ld（复看仍是横屏）gen=%lu", (long)o, (unsigned long)gen);
+        }
         _lastClientOrientation = o;
         SLLog(@"[host] 托管 App 方向变化 ⇒ %ld bundle=%@ gen=%lu（系统不变）",
               (long)o, _activeBundleId ?: @"?", (unsigned long)gen);
@@ -1193,6 +1221,10 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
 - (void)reconcileHostedSettingsForScene:(id)scene {
     if (!scene || scene != _scene) return;
     if (_state != SLHostStateLive || !_hostedLandscape || !SLOrientationIsConcrete(_hostedOrientation)) return;
+    // v0.1.144：手动退出横屏「只写了竖屏契约、还在等 App 回竖屏」期间绝不能再把 3 写回去 ——
+    // v0.1.143 日志实证：`只用竖屏契约` 4ms 后就来一条 `定向校正 interface=1→3`（4 次全中），
+    // 抖音被这条多余的横屏契约打断退出全屏（视频黑/进度条停），哔哩哔哩则被它带进 1↔3 乒乓。
+    if (_pendingPortraitExit) return;
     // v0.1.134：安全闸从「累计 24 次」改成「连续漂移 60 次」——原来额度在长视频播放期间就用光了，
     // 之后 settings 再被覆回竖屏就再没人拉回（表现为：浮窗横着、App 内容竖着）。无漂移即清零。
     if (_reconcileStreak >= 60) {
