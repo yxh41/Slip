@@ -560,9 +560,9 @@ static CGPathRef SLCreateRoundedRectPath(CGRect rect, CGFloat radius) {
 - (void)setLifted:(BOOL)lifted {
     if (!_line) return;
     CGFloat thin = lifted ? 1.14 : 1.0;
-    CGFloat long = lifted ? 1.30 : 1.0;
-    CGAffineTransform tf = _vertical ? CGAffineTransformMakeScale(long, thin)
-                                     : CGAffineTransformMakeScale(thin, long);
+    CGFloat longSide = lifted ? 1.30 : 1.0;
+    CGAffineTransform tf = _vertical ? CGAffineTransformMakeScale(longSide, thin)
+                                     : CGAffineTransformMakeScale(thin, longSide);
     if (!lifted) tf = CGAffineTransformIdentity;
     [UIView animateWithDuration:lifted ? 0.14 : 0.26
                           delay:0
