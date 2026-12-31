@@ -955,7 +955,13 @@ static BOOL SLSlHomeSwipeHotAtPoint(CGPoint p, CGRect *cardOut, BOOL *cardKnownO
         return NO;
     }
     BOOL hot = [SLWindow cardRectTouchesTopRightDockHint:card];
-    BOOL splitHot = [SLWindow cardRectTouchesSplitDockHint:card];   // v0.1.153：左上角分屏占位
+    BOOL splitHot = [SLWindow cardRectTouchesSplitDockHint:card];   // v0.1.153/154：上半屏分屏占位
+    if (hot && splitHot) {
+        // v0.1.154：上半屏大占位与右上角小占位可能同时被碰到 ⇒ 按卡片中心偏向裁决（偏右悬挂，偏左/居中分屏）
+        CGSize scr = [UIScreen mainScreen].bounds.size;
+        if (CGRectGetMidX(card) > scr.width * 0.55) splitHot = NO;
+        else hot = NO;
+    }
     if (splitHotOut) *splitHotOut = splitHot;
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     // v0.1.68：限频留痕（接触态变化或每 0.25s），便于核对每一帧的卡片矩形

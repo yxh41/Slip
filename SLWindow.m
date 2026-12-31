@@ -887,8 +887,9 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     if (self) {
         _forSplit = forSplit;
         self.userInteractionEnabled = NO;
-        self.backgroundColor = [UIColor colorWithWhite:0.42 alpha:0.55];
-        self.layer.cornerRadius = 18.0;
+        self.backgroundColor = forSplit ? [UIColor colorWithWhite:0.30 alpha:0.22]
+                                        : [UIColor colorWithWhite:0.42 alpha:0.55];
+        self.layer.cornerRadius = forSplit ? 30.0 : 18.0;
         self.layer.cornerCurve = kCACornerCurveContinuous;
         self.layer.masksToBounds = YES;
         // 虚线描边（拖入目标区的视觉暗示）
@@ -914,7 +915,7 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
         _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
         _titleLabel.text = forSplit ? @"拖至此处分屏" : @"拖至此处小窗";
         _titleLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.92];
-        _titleLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightMedium];
+        _titleLabel.font = [UIFont systemFontOfSize:(forSplit ? 15.0 : 11.0) weight:UIFontWeightMedium];
         _titleLabel.textAlignment = NSTextAlignmentCenter;
         _titleLabel.numberOfLines = 3;
         [self addSubview:_titleLabel];
@@ -926,22 +927,29 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     [super layoutSubviews];
     CGFloat w = self.bounds.size.width, h = self.bounds.size.height;
     _dashLayer.frame = self.bounds;
-    UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(self.bounds, 2.0, 2.0) cornerRadius:16.0];
+    // v0.1.154：分屏占位框是「上半屏槽位形状」，圆角/图标/字号都按大卡片来
+    UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(self.bounds, 2.0, 2.0)
+                                                   cornerRadius:(_forSplit ? 28.0 : 16.0)];
     _dashLayer.path = path.CGPath;
-    CGFloat iconSide = 22.0;
-    _iconView.frame = CGRectMake(round((w - iconSide) / 2.0), round(h * 0.26), iconSide, iconSide);
-    _titleLabel.frame = CGRectMake(4.0, CGRectGetMaxY(_iconView.frame) + 8.0, w - 8.0, 44.0);
+    CGFloat iconSide = _forSplit ? 34.0 : 22.0;
+    if (_forSplit) {
+        _iconView.frame = CGRectMake(round((w - iconSide) / 2.0), round(h * 0.36), iconSide, iconSide);
+        _titleLabel.frame = CGRectMake(12.0, CGRectGetMaxY(_iconView.frame) + 12.0, w - 24.0, 32.0);
+    } else {
+        _iconView.frame = CGRectMake(round((w - iconSide) / 2.0), round(h * 0.26), iconSide, iconSide);
+        _titleLabel.frame = CGRectMake(4.0, CGRectGetMaxY(_iconView.frame) + 8.0, w - 8.0, 44.0);
+    }
 }
 
 - (void)setHot:(BOOL)hot {
     if (_hot == hot) return;
     _hot = hot;
     if (_forSplit) {
-        // v0.1.153：左上角分屏占位 —— 碰到时蓝紫底 + 高亮虚线 +「松手分屏」
-        self.backgroundColor = hot ? [UIColor colorWithRed:0.34 green:0.44 blue:0.86 alpha:0.82]
-                                    : [UIColor colorWithWhite:0.42 alpha:0.55];
+        // v0.1.154：上半屏分屏占位 —— 碰到时蓝紫半透明高亮 + 高亮虚线 +「松手分屏」
+        self.backgroundColor = hot ? [UIColor colorWithRed:0.30 green:0.44 blue:0.90 alpha:0.44]
+                                    : [UIColor colorWithWhite:0.30 alpha:0.22];
         _dashLayer.strokeColor = hot ? [UIColor colorWithRed:0.78 green:0.86 blue:1.0 alpha:0.95].CGColor
-                                     : [UIColor colorWithWhite:1.0 alpha:0.42].CGColor;
+                                     : [UIColor colorWithWhite:1.0 alpha:0.45].CGColor;
         _titleLabel.text = hot ? @"松手分屏" : @"拖至此处分屏";
     } else {
         self.backgroundColor = hot ? [UIColor colorWithWhite:0.56 alpha:0.78] : [UIColor colorWithWhite:0.42 alpha:0.55];
@@ -969,6 +977,10 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
 static SLDockHintWindow *sSLTopRightHintWindow = nil;
 static SLDockHintView *sSLTopRightHintView = nil;
 static BOOL sSLTopRightHintShown = NO;
+
+// 分屏占位要用「上半屏槽位」的几何，下面两个函数在本文件后面定义，先声明
+static CGFloat SLSplitTopInsetForScreen(CGSize screen);
+static void SLSplitSolveLayout(CGSize screen, CGFloat ratio, CGRect *outTop, CGRect *outBottom, CGRect *outSeam);
 
 static CGRect SLTopRightHintFrameForBounds(CGRect bounds) {
     CGFloat dw = round(SLDockedWidth() * SLDockedScale);
@@ -1013,10 +1025,11 @@ static SLDockHintView *sSLSplitHintView = nil;
 static BOOL sSLSplitHintShown = NO;
 
 static CGRect SLSplitHintFrameForBounds(CGRect bounds) {
-    // 与右上角悬挂占位对称：宽/高、上下边距一致，贴逻辑屏左上角
-    CGRect tr = SLTopRightHintFrameForBounds(bounds);
-    return CGRectMake(CGRectGetMinX(bounds) + SLDockSideMargin() - 6.0,
-                      tr.origin.y, tr.size.width, tr.size.height);
+    // v0.1.154：直接按「比例 0.50 的上半屏槽位」画占位框（宽铺满、高为上半槽），
+    // 与实际触发后的上半屏卡片几何完全一致，而不是右上角悬挂那种小角标。
+    CGRect top = CGRectZero, bot = CGRectZero, seam = CGRectZero;
+    SLSplitSolveLayout(bounds.size, 0.5, &top, &bot, &seam);
+    return top;
 }
 
 static void SLEnsureSplitHintWindow(void) {
@@ -1247,9 +1260,15 @@ static void SLSplitSetRatio(CGFloat r) {
     sSLSplitRatioCache = r;
 }
 
-/// 顶部让位：竖屏取状态栏/灵动岛底 + 6pt（取不到用 54pt）；逻辑横屏（844x390）只留 8pt
+/// 顶部让位：竖屏取状态栏/灵动岛底 + 6pt（取不到用 54pt）；逻辑横屏（844x390）只留 8pt。
+/// v0.1.154：按逻辑屏尺寸缓存 —— 接缝拖动每帧都会调求解器，不再每次遍历 connectedScenes 读 statusBarFrame。
+static CGSize sSLSplitTopInsetScreen = { 0.0, 0.0 };
+static CGFloat sSLSplitTopInsetCache = -1.0;
 static CGFloat SLSplitTopInsetForScreen(CGSize screen) {
     if (screen.width > screen.height + 1.0) return 8.0;
+    if (sSLSplitTopInsetCache >= 0.0 && CGSizeEqualToSize(sSLSplitTopInsetScreen, screen)) {
+        return sSLSplitTopInsetCache;
+    }
     CGFloat top = 54.0;
     @try {
         UIWindowScene *fallback = nil;
@@ -1265,6 +1284,8 @@ static CGFloat SLSplitTopInsetForScreen(CGSize screen) {
             if (h >= 20.0 && h <= 120.0) top = h + 6.0;
         }
     } @catch (NSException *e) {}
+    sSLSplitTopInsetScreen = screen;
+    sSLSplitTopInsetCache = top;
     return top;
 }
 
@@ -2137,14 +2158,16 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     return sSLSplitHintView.frame;
 }
 
-/// 上滑缩小的系统 App 卡片碰到左上角分屏占位框 ⇒ 就绪（高亮「松手分屏」），判定门槛同右上角。
+/// 上滑缩小的系统 App 卡片碰到「上半屏分屏占位」⇒ 就绪（高亮「松手分屏」）。
+/// v0.1.154：占位框已是上半屏大矩形，改用「卡片高度已缩到 ≤72% 屏高 且与上半槽相交」，
+/// 避免悬停刚确认（卡片 87% 屏高、天然覆盖上半槽）就误判就绪。
 + (BOOL)cardRectTouchesSplitDockHint:(CGRect)cardRect {
     if (CGRectIsEmpty(cardRect) || CGRectIsNull(cardRect)) return NO;
     CGRect hint = [self splitDockHintFrameInScreen];
     if (CGRectIsEmpty(hint) || CGRectIsNull(hint)) return NO;
     CGSize screen = [UIScreen mainScreen].bounds.size;
-    if (screen.width < 1.0) return NO;
-    if (CGRectGetWidth(cardRect) > screen.width * 0.60) return NO;
+    if (screen.height < 1.0) return NO;
+    if (CGRectGetHeight(cardRect) > screen.height * 0.72) return NO;
     return CGRectIntersectsRect(cardRect, CGRectInset(hint, -8.0, -8.0));
 }
 
@@ -2280,10 +2303,16 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
 }
 
 /// v0.1.36（P0-3）：按活跃槽刷两窗层级（活跃 1001.2 > 非活跃 1001.0；选择器/设置页 1002 仍在上面）。
+/// v0.1.154：正在「全屏输入」的窗固定提到 1001.3（仍低于选择器 1002）——分屏里某扇弹键盘时，
+/// 另一扇（尤其下面那扇）即使被点到、成了活跃槽，也绝不能盖在键盘全屏窗上面。
 + (void)refreshWindowLevels {
     for (NSInteger i = 0; i < SLMaxWindows; i++) {
         SLWindow *w = [self windowForSlot:i];
-        w.windowLevel = UIWindowLevelStatusBar + ((i == sSLActiveSlot) ? SLWindowLevelActive : SLWindowLevelIdle);
+        CGFloat lv = UIWindowLevelStatusBar + ((i == sSLActiveSlot) ? SLWindowLevelActive : SLWindowLevelIdle);
+        if (w && w->_open && !w->_closing && w->_keyboardFullscreen) {
+            lv = UIWindowLevelStatusBar + SLWindowLevelActive + 1.0;
+        }
+        w.windowLevel = lv;
     }
 }
 
@@ -3489,6 +3518,11 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
 
 /// v0.1.36（P0-3）：把本窗置为活跃窗（层级 1001.2，另一窗回 1001.0）。
 - (void)activateWindowSlot {
+    // v0.1.154：另一扇正在全屏输入 ⇒ 不切活跃槽、不抢层级，防止把它的键盘挡住
+    for (NSInteger i = 0; i < SLMaxWindows; i++) {
+        SLWindow *o = [SLWindow windowForSlot:i];
+        if (o && o != self && o->_open && !o->_closing && o->_keyboardFullscreen) return;
+    }
     if (sSLActiveSlot == _slot) return;
     sSLActiveSlot = _slot;
     [SLWindow refreshWindowLevels];
@@ -5326,6 +5360,9 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         _keyboardDesired = YES;
         _keyboardFullscreen = YES;
         _kbLandscapeZoom = YES;
+        [self activateWindowSlot];
+        [self makeKeyAndVisible];
+        [SLWindow refreshWindowLevels];
         [self syncChromeFrame];
         CGRect focus = [self keyboardLandscapeFocusRect];
         CGRect target = [self keyboardLandscapeZoomFrame];
@@ -5382,6 +5419,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         if (seq != self->_keyboardSeq || !self->_open || self->_closing) return;
         self->_keyboardFullscreen = NO;
         self->_kbHasPrevFrame = NO;
+        [SLWindow refreshWindowLevels];
         [self syncChromeFrame];
         SLLog(@"[window] 键盘过渡完成 ⇒ 真横屏浮卡恢复 可视=%.0fx%.0f 槽=%ld",
               target.size.width, target.size.height, (long)self->_slot);
@@ -5456,6 +5494,10 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
 
     if (expand) {
         _keyboardFullscreen = YES;
+        // v0.1.154：全屏输入窗压到另一扇之上并置 key —— 分屏里弹键盘时，下面那扇不能再挡住键盘
+        [self activateWindowSlot];
+        [self makeKeyAndVisible];
+        [SLWindow refreshWindowLevels];
         [self syncChromeFrame];   // 立即隐藏把手/圆弧/收纳条/交互盾，放开宿主与键盘交互
     }
     SLLog(@"[window] 键盘 %@ ⇒ %@（弹簧过渡 刚度200 阻尼26） 槽=%ld",
@@ -5518,6 +5560,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         if (!ss || seq != ss->_keyboardSeq || !ss->_open || ss->_closing) return;
         if (!expand) {
             ss->_keyboardFullscreen = NO;
+            [SLWindow refreshWindowLevels];   // v0.1.154：退出全屏输入 ⇒ 恢复按活跃槽分层的常态
             [ss syncChromeFrame];
             SLLog(@"[window] 键盘过渡完成 ⇒ 居中浮卡 可视=%.0fx%.0f 槽=%ld",
                   target.size.width, target.size.height, (long)ss->_slot);
@@ -5910,6 +5953,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         for (NSInteger slot = 0; slot < SLMaxWindows; slot++) {
             SLWindow *w = [self windowForSlot:slot];
             if (!w || !w->_splitActive) continue;
+            w->_card.alpha = 1.0;   // v0.1.154：清掉关闭区变暗残留
             SLWindowState ps = w->_preSplitState;
             w->_splitActive = NO;
             w->_splitSlot = -1;
@@ -5992,12 +6036,18 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
             // v0.1.152：**拖动中不换画布**（换一次画布＝两份 App 全量重排，是 v0.1.151 拖动卡顿的根因），
             // 拖动时只把卡片非等比拉伸铺满槽位；松手后这里才补一次画布并回到等比落位（不拉伸）。
             CGSize cv = SLSplitCanvasForSlot(slotRect, SLSceneCanvasSize());
+            CGSize cur = [w->_card canvasSize];
             BOOL allow = !sSLSplitSeamDragged;
+            // v0.1.154：微调比例（目标画布高差 <12pt）不换画布 —— 省掉两份 App 同步重排，
+            // 卡片只带 ≤3% 的极轻微拉伸，手感比「松手突然全部重排一次」更自然。
+            if (allow && fabs(cur.width - cv.width) < 0.5 && fabs(cur.height - cv.height) < 12.0) {
+                allow = NO;
+            }
             if (allow) {
                 if (w->_session) [w->_session setSplitCanvas:cv];
                 pushed = YES;
+                cur = [w->_card canvasSize];
             }
-            CGSize cur = [w->_card canvasSize];
             BOOL canvasOK = (fabs(cur.width - cv.width) < 0.5 && fabs(cur.height - cv.height) < 0.5);
             if (animated && canvasOK) {
                 [UIView animateWithDuration:0.25 delay:0.0
@@ -6012,8 +6062,9 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
                 [w applyCardVisualFrameStretch:slotRect];
             }
         }
-        if (pushed) sSLSplitCanvasStale = NO;
-        else sSLSplitCanvasStale = YES;   // 拖动中没换画布 ⇒ 松手后补一次
+        // v0.1.154：只有拖动中才欠画布；松手后无论是补了画布还是微小调整接受拉伸，都不再欠
+        sSLSplitCanvasStale = sSLSplitSeamDragged;
+        (void)pushed;
         sSLSplitAppliedRatio = ratio;
         sSLSplitAppliedScreen = scr;
         sSLSplitAppliedTop = topR;
@@ -6140,6 +6191,17 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     return SLSplitEnabledSetting();
 }
 
+/// v0.1.154：进入/离开关闭区时给待关那扇窗轻微变暗 + 轻震动反馈（松手即关更自然）
++ (void)sl_splitUpdateCloseVisual:(NSInteger)intent {
+    for (NSInteger slot = 0; slot < SLMaxWindows; slot++) {
+        SLWindow *w = [self windowForSlot:slot];
+        if (!w || !w->_open || w->_closing || !w->_splitActive) continue;
+        BOOL doomed = (intent != 0 && w->_splitSlot == (intent == 1 ? 0 : 1));
+        CGFloat a = doomed ? 0.72 : 1.0;
+        if (fabs(w->_card.alpha - a) > 0.01) w->_card.alpha = a;
+    }
+}
+
 /// 接缝拖动：按手指的逻辑 y 反解比例（0.30~0.70，0.01 步进），立即重排两窗。
 /// 因为是「位置→比例」的绝对映射，全局通道与本地 pan 各调一次也不会叠加位移。
 /// v0.1.152：拖过头上/下界 ⇒ 进入「关闭区」（白条变红，松手就关掉那一扇窗）。
@@ -6156,9 +6218,14 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     else if (raw >= SLSplitCloseGateBottom) intent = 2;
     if (intent != sSLSplitCloseIntent) {
         sSLSplitCloseIntent = intent;
+        [self sl_splitUpdateCloseVisual:intent];
         if (intent == 0) SLLog(@"[split] 接缝离开关闭区（松手只改比例） 比例=%.2f", raw);
-        else SLLog(@"[split] 接缝进入关闭区 ⇒ 松手%@ 比例=%.2f",
-                   intent == 1 ? @"关掉上面那扇" : @"关掉下面那扇", raw);
+        else {
+            SLLog(@"[split] 接缝进入关闭区 ⇒ 松手%@ 比例=%.2f",
+                  intent == 1 ? @"关掉上面那扇" : @"关掉下面那扇", raw);
+            UIImpactFeedbackGenerator *fb = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+            [fb impactOccurred];
+        }
     }
     CGFloat r = raw;
     if (r < SLSplitRatioMin) r = SLSplitRatioMin;
@@ -6180,6 +6247,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     sSLSplitSeamDragged = NO;   // 松手 ⇒ 允许补画布（拖动中是不换画布的）
     NSInteger intent = sSLSplitCloseIntent;
     sSLSplitCloseIntent = 0;
+    [self sl_splitUpdateCloseVisual:0];
     if (intent != 0) {
         SLWindow *victim = nil;
         for (NSInteger slot = 0; slot < SLMaxWindows; slot++) {
