@@ -868,6 +868,8 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
 @interface SLDockHintView : UIView
 - (instancetype)initWithFrame:(CGRect)frame forSplit:(BOOL)forSplit;
 - (void)setHot:(BOOL)hot;
+- (BOOL)expanded;
+- (void)setExpanded:(BOOL)expanded;   // v0.1.155：分屏占位「小角标 → 上半屏大槽」两态
 @end
 
 @implementation SLDockHintView {
@@ -876,6 +878,7 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     CAShapeLayer *_dashLayer;
     BOOL _hot;
     BOOL _forSplit;
+    BOOL _expanded;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -887,9 +890,10 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     if (self) {
         _forSplit = forSplit;
         self.userInteractionEnabled = NO;
-        self.backgroundColor = forSplit ? [UIColor colorWithWhite:0.30 alpha:0.22]
+        // v0.1.155：初始与右上角悬挂同款小角标；向左碰到后才展开成上半屏大槽样式
+        self.backgroundColor = forSplit ? [UIColor colorWithWhite:0.32 alpha:0.48]
                                         : [UIColor colorWithWhite:0.42 alpha:0.55];
-        self.layer.cornerRadius = forSplit ? 30.0 : 18.0;
+        self.layer.cornerRadius = 18.0;
         self.layer.cornerCurve = kCACornerCurveContinuous;
         self.layer.masksToBounds = YES;
         // 虚线描边（拖入目标区的视觉暗示）
@@ -905,7 +909,7 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
         if (forSplit) iconName = @"square.split.2x1";
         UIImage *icon = [UIImage systemImageNamed:iconName];
         if (!icon) icon = [UIImage systemImageNamed:forSplit ? @"rectangle.split.1x2" : @"rectangle.portrait"];
-        UIColor *iconTint = forSplit ? [UIColor colorWithRed:0.72 green:0.80 blue:1.0 alpha:0.95]
+        UIColor *iconTint = forSplit ? [UIColor colorWithRed:0.78 green:0.85 blue:1.0 alpha:0.95]
                                      : [UIColor colorWithWhite:1.0 alpha:0.88];
         _iconView = [[UIImageView alloc] initWithImage:[icon imageWithTintColor:iconTint
                                                               renderingMode:UIImageRenderingModeAlwaysOriginal]];
@@ -913,9 +917,9 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
         [self addSubview:_iconView];
 
         _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-        _titleLabel.text = forSplit ? @"拖至此处分屏" : @"拖至此处小窗";
+        _titleLabel.text = forSplit ? @"向左分屏" : @"拖至此处小窗";
         _titleLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.92];
-        _titleLabel.font = [UIFont systemFontOfSize:(forSplit ? 15.0 : 11.0) weight:UIFontWeightMedium];
+        _titleLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightMedium];
         _titleLabel.textAlignment = NSTextAlignmentCenter;
         _titleLabel.numberOfLines = 3;
         [self addSubview:_titleLabel];
@@ -926,13 +930,15 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat w = self.bounds.size.width, h = self.bounds.size.height;
+    BOOL big = _forSplit && _expanded;   // v0.1.155：展开态才用大卡片样式
     _dashLayer.frame = self.bounds;
-    // v0.1.154：分屏占位框是「上半屏槽位形状」，圆角/图标/字号都按大卡片来
     UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(self.bounds, 2.0, 2.0)
-                                                   cornerRadius:(_forSplit ? 28.0 : 16.0)];
+                                                   cornerRadius:(big ? 28.0 : 16.0)];
     _dashLayer.path = path.CGPath;
-    CGFloat iconSide = _forSplit ? 34.0 : 22.0;
-    if (_forSplit) {
+    self.layer.cornerRadius = big ? 30.0 : 18.0;
+    CGFloat iconSide = big ? 34.0 : 22.0;
+    _titleLabel.font = [UIFont systemFontOfSize:(big ? 15.0 : 11.0) weight:UIFontWeightMedium];
+    if (big) {
         _iconView.frame = CGRectMake(round((w - iconSide) / 2.0), round(h * 0.36), iconSide, iconSide);
         _titleLabel.frame = CGRectMake(12.0, CGRectGetMaxY(_iconView.frame) + 12.0, w - 24.0, 32.0);
     } else {
@@ -941,21 +947,43 @@ static BOOL SLFramesNearlyEqual(CGRect a, CGRect b) {
     }
 }
 
+- (void)sl_applyHintStyle {
+    BOOL big = _forSplit && _expanded;
+    if (!_forSplit) {
+        self.backgroundColor = _hot ? [UIColor colorWithWhite:0.56 alpha:0.78] : [UIColor colorWithWhite:0.42 alpha:0.55];
+        _dashLayer.strokeColor = [UIColor colorWithWhite:1.0 alpha:(_hot ? 0.85 : 0.42)].CGColor;
+        _titleLabel.text = _hot ? @"松手悬挂" : @"拖至此处小窗";
+        return;
+    }
+    if (big) {
+        // v0.1.155：展开成上半屏大槽预览 —— 蓝紫半透明高亮 +「松手分屏」
+        self.backgroundColor = _hot ? [UIColor colorWithRed:0.30 green:0.44 blue:0.90 alpha:0.44]
+                                    : [UIColor colorWithWhite:0.30 alpha:0.22];
+        _dashLayer.strokeColor = _hot ? [UIColor colorWithRed:0.78 green:0.86 blue:1.0 alpha:0.95].CGColor
+                                     : [UIColor colorWithWhite:1.0 alpha:0.45].CGColor;
+        _titleLabel.text = _hot ? @"松手分屏" : @"拖至此处分屏";
+    } else {
+        // v0.1.155：与右上角悬挂同款小角标，蓝紫点缀提示这是分屏入口
+        self.backgroundColor = _hot ? [UIColor colorWithRed:0.30 green:0.44 blue:0.90 alpha:0.66]
+                                    : [UIColor colorWithWhite:0.32 alpha:0.48];
+        _dashLayer.strokeColor = [UIColor colorWithWhite:1.0 alpha:(_hot ? 0.90 : 0.42)].CGColor;
+        _titleLabel.text = _hot ? @"松手分屏" : @"向左分屏";
+    }
+}
+
+- (BOOL)expanded { return _expanded; }
+
+- (void)setExpanded:(BOOL)expanded {
+    if (_expanded == expanded) return;
+    _expanded = expanded;
+    [self sl_applyHintStyle];
+    [self setNeedsLayout];
+}
+
 - (void)setHot:(BOOL)hot {
     if (_hot == hot) return;
     _hot = hot;
-    if (_forSplit) {
-        // v0.1.154：上半屏分屏占位 —— 碰到时蓝紫半透明高亮 + 高亮虚线 +「松手分屏」
-        self.backgroundColor = hot ? [UIColor colorWithRed:0.30 green:0.44 blue:0.90 alpha:0.44]
-                                    : [UIColor colorWithWhite:0.30 alpha:0.22];
-        _dashLayer.strokeColor = hot ? [UIColor colorWithRed:0.78 green:0.86 blue:1.0 alpha:0.95].CGColor
-                                     : [UIColor colorWithWhite:1.0 alpha:0.45].CGColor;
-        _titleLabel.text = hot ? @"松手分屏" : @"拖至此处分屏";
-    } else {
-        self.backgroundColor = hot ? [UIColor colorWithWhite:0.56 alpha:0.78] : [UIColor colorWithWhite:0.42 alpha:0.55];
-        _dashLayer.strokeColor = [UIColor colorWithWhite:1.0 alpha:(hot ? 0.85 : 0.42)].CGColor;
-        _titleLabel.text = hot ? @"松手悬挂" : @"拖至此处小窗";
-    }
+    [self sl_applyHintStyle];
     [UIView animateWithDuration:0.16 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                      animations:^{
         self.transform = hot ? CGAffineTransformMakeScale(1.06, 1.06) : CGAffineTransformIdentity;
@@ -1024,12 +1052,23 @@ static SLDockHintWindow *sSLSplitHintWindow = nil;
 static SLDockHintView *sSLSplitHintView = nil;
 static BOOL sSLSplitHintShown = NO;
 
-static CGRect SLSplitHintFrameForBounds(CGRect bounds) {
-    // v0.1.154：直接按「比例 0.50 的上半屏槽位」画占位框（宽铺满、高为上半槽），
-    // 与实际触发后的上半屏卡片几何完全一致，而不是右上角悬挂那种小角标。
+static CGRect SLSplitHintSmallFrameForBounds(CGRect bounds) {
+    // v0.1.155：默认与右上角悬挂占位同尺寸、同边距的小角标（左上角镜像）
+    CGFloat dw = round(SLDockedWidth() * SLDockedScale);
+    CGFloat dh = round(dw * (844.0 / 390.0));
+    CGRect d = CGRectMake(SLDockSideMargin(), SLDockTopGap(), dw, dh);
+    return CGRectInset(d, -6.0, -6.0);
+}
+
+static CGRect SLSplitHintExpandedFrameForBounds(CGRect bounds) {
+    // v0.1.154/155：向左碰到小角标后展开成「比例 0.50 的上半屏槽位」预览
     CGRect top = CGRectZero, bot = CGRectZero, seam = CGRectZero;
     SLSplitSolveLayout(bounds.size, 0.5, &top, &bot, &seam);
     return top;
+}
+
+static CGRect SLSplitHintFrameForBounds(CGRect bounds) {
+    return SLSplitHintSmallFrameForBounds(bounds);
 }
 
 static void SLEnsureSplitHintWindow(void) {
@@ -1222,8 +1261,9 @@ static CGRect sSLSplitAppliedBottom = { { 0.0, 0.0 }, { 0.0, 0.0 } };   // 上�
 static BOOL sSLSplitCanvasStale = NO;        // 拖动中没换画布 ⇒ 松手后要补一次画布再等比落位
 static NSInteger sSLSplitCloseIntent = 0;    // 拖动中的关闭意图：0 无 / 1 关上面那扇 / 2 关下面那扇
 static BOOL sSLSplitSeamBarHot = NO;         // 白条当前是否处于「变红＝松手关窗」态
-static const CGFloat SLSplitCloseGateTop = 0.22;      // 比例拖到比这个还小 ⇒ 进入「关上面那扇」区
-static const CGFloat SLSplitCloseGateBottom = 0.78;   // 比例拖到比这个还大 ⇒ 进入「关下面那扇」区
+// v0.1.155：关窗门槛从 0.22/0.78 收得更远（超出 0.30~0.70 正常区后还要再滑约 150pt），防误关
+static const CGFloat SLSplitCloseGateTop = 0.10;      // 比例拖到比这个还小 ⇒ 进入「关上面那扇」区
+static const CGFloat SLSplitCloseGateBottom = 0.90;   // 比例拖到比这个还大 ⇒ 进入「关下面那扇」区
 static BOOL sSLSplitPending = NO;            // 分屏占位中（上半屏已放 App，下方等选第 2 个）
 static NSInteger sSLSplitPendingSlot = -1;   // 占位那扇窗的槽位
 static BOOL sSLSplitSession = NO;            // 本次分屏由上滑停顿发起（只有它才允许进两窗上下分屏）
@@ -2133,15 +2173,35 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     sSLSplitHintWindow.hidden = !show;
     sSLSplitHintView.hidden = !show;
     if (show) {
+        // v0.1.155：初始小角标，卡片向左碰到后才弹性展开成上半屏大槽预览
+        BOOL wasExpanded = sSLSplitHintView.expanded;
+        [sSLSplitHintView setExpanded:hot];
         [sSLSplitHintView setHot:hot];
+        CGRect hostBounds = sSLSplitHintView.superview
+            ? sSLSplitHintView.superview.bounds : [UIScreen mainScreen].bounds;
+        CGRect want = hot ? SLSplitHintExpandedFrameForBounds(hostBounds)
+                          : SLSplitHintSmallFrameForBounds(hostBounds);
+        if (!CGRectEqualToRect(sSLSplitHintView.frame, want)) {
+            [UIView animateWithDuration:0.26 delay:0.0
+                                options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut
+                             animations:^{ sSLSplitHintView.frame = want; } completion:nil];
+        }
+        if (wasExpanded != hot) {
+            SLLog(@"[window] 上滑停驻 左上角分屏占位框 %@ 区=(%.0f,%.0f;%.0fx%.0f)",
+                  hot ? @"向左碰到 ⇒ 展开上半屏槽位预览" : @"离开 ⇒ 收回小角标",
+                  want.origin.x, want.origin.y, want.size.width, want.size.height);
+        }
         if (!sSLSplitHintShown) {
             sSLSplitHintShown = YES;
-            CGRect hf = sSLSplitHintView.frame;
-            SLLog(@"[window] 上滑停驻 左上角分屏占位框 显示 区=(%.0f,%.0f;%.0fx%.0f) 卡片碰到即就绪，松手进分屏",
+            CGRect hf = SLSplitHintSmallFrameForBounds(hostBounds);
+            SLLog(@"[window] 上滑停驻 左上角分屏占位框 显示 区=(%.0f,%.0f;%.0fx%.0f) 向左碰到后展开上半屏槽位",
                   hf.origin.x, hf.origin.y, hf.size.width, hf.size.height);
         }
     } else {
         [sSLSplitHintView setHot:NO];
+        [sSLSplitHintView setExpanded:NO];
+        sSLSplitHintView.frame = SLSplitHintSmallFrameForBounds(
+            sSLSplitHintView.superview ? sSLSplitHintView.superview.bounds : [UIScreen mainScreen].bounds);
         if (sSLSplitHintShown) {
             sSLSplitHintShown = NO;
             SLLog(@"[window] 上滑停驻 左上角分屏占位框 隐藏");
@@ -2159,16 +2219,17 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     return sSLSplitHintView.frame;
 }
 
-/// 上滑缩小的系统 App 卡片碰到「上半屏分屏占位」⇒ 就绪（高亮「松手分屏」）。
-/// v0.1.154：占位框已是上半屏大矩形，改用「卡片高度已缩到 ≤72% 屏高 且与上半槽相交」，
-/// 避免悬停刚确认（卡片 87% 屏高、天然覆盖上半槽）就误判就绪。
+/// 卡片向左碰到小角标（或已展开的上半屏槽）⇒ 就绪（高亮「松手分屏」）。
+/// v0.1.155：加「卡片中心偏左 <46% 屏宽 且高 ≤80% 屏高」门槛 —— 悬停确认时卡片天然压住左上角
+/// 小角标，但中心仍居中、高度约 84%，只有真正向左拖才展开。
 + (BOOL)cardRectTouchesSplitDockHint:(CGRect)cardRect {
     if (CGRectIsEmpty(cardRect) || CGRectIsNull(cardRect)) return NO;
     CGRect hint = [self splitDockHintFrameInScreen];
     if (CGRectIsEmpty(hint) || CGRectIsNull(hint)) return NO;
     CGSize screen = [UIScreen mainScreen].bounds.size;
-    if (screen.height < 1.0) return NO;
-    if (CGRectGetHeight(cardRect) > screen.height * 0.72) return NO;
+    if (screen.width < 1.0 || screen.height < 1.0) return NO;
+    if (CGRectGetMidX(cardRect) > screen.width * 0.46) return NO;
+    if (CGRectGetHeight(cardRect) > screen.height * 0.80) return NO;
     return CGRectIntersectsRect(cardRect, CGRectInset(hint, -8.0, -8.0));
 }
 
@@ -3498,6 +3559,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
 
 /// 把卡片摆到目标视觉矩形：卡片逻辑 bounds 不变，只改 center + 等比 transform（内容随之缩放）。
 - (void)applyCardVisualFrame:(CGRect)frame {
+    if (_card.layer.mask) _card.layer.mask = nil;   // v0.1.155：退出拖动裁剪
     CGSize b = _card.bounds.size;
     CGFloat scale = b.width > 0 ? frame.size.width / b.width : 1.0;
     _card.center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
@@ -3505,13 +3567,28 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     [self syncChromeFrame];
 }
 
-/// v0.1.152：分屏拖动中的「铺满槽位」—— 按槽位矩形**非等比**缩放卡片（不换画布 ⇒ App 不用重排，
-/// 这就是 v0.1.151 拖动掉帧的根因）；松手后补一次画布再回到等比落位（不拉伸）。
+/// v0.1.152/155：分屏拖动中的「铺满槽位」——不换画布（换画布＝两份 App 全量重排，是 v0.1.151 拖动卡顿根因）。
+/// v0.1.155：**不再非等比拉伸内容**；改为等比 cover 缩放 + 圆角矩形 mask 把可见区域裁到槽位，
+/// 拖动时 App 内容始终不缩放变形、顶部对齐，只有可见取景框在动；松手后补一次画布重排到精确尺寸。
 - (void)applyCardVisualFrameStretch:(CGRect)frame {
     CGSize b = _card.bounds.size;
     if (b.width < 1.0 || b.height < 1.0 || frame.size.width < 1.0 || frame.size.height < 1.0) return;
-    _card.center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
-    _card.transform = CGAffineTransformMakeScale(frame.size.width / b.width, frame.size.height / b.height);
+    CGFloat s = MAX(frame.size.width / b.width, frame.size.height / b.height);
+    // 顶部对齐 + 水平居中：App 顶栏始终贴着槽位顶部
+    _card.center = CGPointMake(CGRectGetMidX(frame),
+                               frame.origin.y + b.height * s / 2.0);
+    _card.transform = CGAffineTransformMakeScale(s, s);
+    CAShapeLayer *mask = (CAShapeLayer *)_card.layer.mask;
+    if (![mask isKindOfClass:[CAShapeLayer class]]) {
+        mask = [CAShapeLayer layer];
+        _card.layer.mask = mask;
+    }
+    mask.frame = _card.bounds;
+    CGFloat radius = _card.layer.cornerRadius / MAX(0.01, s);
+    CGRect visible = CGRectMake((b.width - frame.size.width / s) / 2.0, 0.0,
+                                frame.size.width / s, frame.size.height / s);
+    UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:visible cornerRadius:radius];
+    mask.path = path.CGPath;
     [self syncChromeFrame];
 }
 
@@ -5457,8 +5534,24 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         sSLSplitSuspended = YES;
         if (sSLSplitSeamView) sSLSplitSeamView.hidden = YES;
         if (_session) [_session setSplitCanvas:CGSizeZero];
-        [self applyCardVisualFrame:[self floatFrame]];
-        SLLog(@"[split] 分屏中弹键盘 ⇒ 本窗退出分屏画布，改走全屏输入 槽=%ld", (long)_slot);
+        // v0.1.155：不再瞬间跳回浮卡位 —— 从当前分屏视觉矩形直接弹簧铺满全屏
+        if (_card.layer.mask) _card.layer.mask = nil;
+        _splitCardFrame = CGRectZero;
+        SLLog(@"[split] 分屏中弹键盘 ⇒ 本窗退出分屏画布，从当前槽位直接铺满全屏 槽=%ld", (long)_slot);
+    }
+    // v0.1.155：键盘收起时若分屏会话还在，先切回分屏短画布，让弹簧一步回到原分屏槽位
+    // （不再「先缩成浮卡 → 再跳回分屏」两段动画；此时键盘已不可见，换画布不会压住键盘）
+    if (!expand && sSLSplitSuspended && sSLSplitSession) {
+        CGRect t = CGRectZero, b = CGRectZero, sm = CGRectZero;
+        SLSplitSolveLayout([self slScreenSize], SLSplitCurrentRatio(), &t, &b, &sm);
+        CGRect slot = (_slot == 0) ? t : b;
+        CGSize cv = SLSplitCanvasForSlot(slot.size, SLSceneCanvasSize());
+        [_card sl_setCanvasSize:cv];
+        [self sl_splitPrepareFloatForLayout];
+        _splitSlot = _slot;
+        _splitCardFrame = slot;
+        if (_session) [_session setSplitCanvas:cv];
+        SLLog(@"[split] 键盘收起 ⇒ 直接弹簧回分屏槽位 槽=%ld 画布=%.0fx%.0f", (long)_slot, cv.width, cv.height);
     }
     // 真横屏放大态：进入/退出都走专用过渡
     if (_kbLandscapeZoom || wantLandscapeZoom) {
@@ -5486,8 +5579,9 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     [cardLayer removeAllAnimations];
     [clipLayer removeAllAnimations];
 
-    // 2) 目标几何与圆角
-    CGRect target = expand ? [self slScreenBounds] : [self floatFrame];
+    // 2) 目标几何与圆角（v0.1.155：收起时一步回到分屏槽位，不再绕浮卡）
+    CGRect target = expand ? [self slScreenBounds]
+                           : (_splitActive && !CGRectIsEmpty(_splitCardFrame) ? _splitCardFrame : [self floatFrame]);
     CGFloat targetRadius = expand ? 0.0 : SLCardCornerRadius();
     CGPoint targetCenter = CGPointMake(CGRectGetMidX(target), CGRectGetMidY(target));
     CGFloat scale = (cardBounds.size.width > 0.0) ? target.size.width / cardBounds.size.width : 1.0;
@@ -6295,6 +6389,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     _autoDockPending = NO;
     _autoDockSeq++;
     if (_state == SLWindowStateStowed) _card.hidden = NO;
+    if (_card.layer.mask) _card.layer.mask = nil;   // v0.1.155：清掉拖动中的等比裁剪 mask
     _state = SLWindowStateFloat;
     _splitActive = YES;
 }
