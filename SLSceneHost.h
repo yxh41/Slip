@@ -42,6 +42,9 @@
 /// 直到 App 真的回到只竖屏界面并稳定 1.5s）。哔哩哔哩退出全屏后 mask 长期停在 8，
 /// 靠 12s 宽限期不够 —— 一过期浮窗就被弹回横屏宽条。
 - (void)noteManualPortraitChoice;
+/// v0.1.143：手动「退出横屏」第一步 —— 只写竖屏契约、不切画布，
+/// 等 App 自己报竖屏后走和 App 自带退出全屏同一条路；0.45s 超时兜底。
+- (void)requestHostedPortraitExit;
 - (void)close;
 /// v0.1.70：同名 App 全屏去重关窗专用 —— 只解除保护并释放 presenter/宿主视图，
 /// 不把 scene 改回后台（此时系统已把同名 App 全屏激活，改后台会黑屏）。

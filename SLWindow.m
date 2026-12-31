@@ -5177,7 +5177,17 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     } else {
         SLNoteManualPortraitChoice();
     }
-    [self sl_setVideoLandscape:NO orientation:UIInterfaceOrientationPortrait];
+    // v0.1.143：用户实测「App 自带的退出全屏没问题，Slip 的退出横屏有问题」——
+    // 差别在顺序：Slip 的按钮是同一帧里既写竖屏契约、又把宿主视图改成 390x844，
+    // 抖音还没跑完自己的退出全屏就被迫按竖屏重排（视频黑、进度条停，B 站更是布局错位）。
+    // 现在改成**只写竖屏契约，让 App 自己回竖屏**，再走和 App 自带退出完全同一条路
+    // （App 报 `方向变化 ⇒ 1` → 窗口回调 → sl_setVideoLandscape:NO）；
+    // 0.45s 内 App 没报竖屏（B 站那种不退全屏的）由会话超时兜底强切。
+    if ([_session respondsToSelector:@selector(requestHostedPortraitExit)]) {
+        [_session requestHostedPortraitExit];
+    } else {
+        [self sl_setVideoLandscape:NO orientation:UIInterfaceOrientationPortrait];
+    }
 }
 
 /// v0.1.136：手动「画面转 90°」兜底 —— App 没跟着转横屏（浮窗横、内容竖）时，

@@ -606,6 +606,8 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     // v0.1.141：竖屏基线 —— 本会话见过「只竖屏」mask 之后才认「唯一 mask」兜底判横屏
     BOOL _sawPortraitMask;
     BOOL _noBaselineLogged;
+    // v0.1.143：手动退出横屏「只写契约、等 App 自己回竖屏」的等待标记（0.45s 超时兜底）
+    BOOL _pendingPortraitExit;
 }
 
 - (instancetype)init {
@@ -649,6 +651,7 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     _kvoGateLogged = NO;
     _sawPortraitMask = NO;   // v0.1.141：新会话重新攒竖屏基线
     _noBaselineLogged = NO;
+    _pendingPortraitExit = NO;   // v0.1.143
     [self invalidatePresenter];
     SLLog(@"[host] open bundle=%@ gen=%lu", bundleId, (unsigned long)gen);
 
@@ -1372,16 +1375,29 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
     });
 }
 
-/// v0.1.142：退出横屏后的「竖屏重排踢」——只在本会话处于竖屏 + 竖屏锁定窗口内才踢，
-/// 目的：给远端 App 一次真实尺寸变化，让它把退出全屏后的布局/视频层重新跑一遍
-/// （抖音退出全屏后视频黑、进度条停；哔哩哔哩退出后 App 里的全屏按钮点不动）。
-- (void)kickHostedPortraitRelayoutForGeneration:(NSUInteger)gen {
-    if (gen != _generation || _state != SLHostStateLive || !_scene || !_currentSceneStack) return;
-    if (_hostedLandscape) return;
-    if (!_manualPortraitSticky) return;   // 锁定窗口外不踢（避免被 App 报 mask=8 反推回横屏）
-    SLLog(@"[host] 退出横屏 竖屏重排踢（先翻 844x390 再回 390x844，给 App 补一次真尺寸重排）gen=%lu",
-          (unsigned long)gen);
-    [self kickHostedCanvasLayoutForGeneration:gen landscape:NO];
+/// v0.1.143：手动「退出横屏」第一步 —— **只把竖屏契约写给 App，不切画布**，
+/// 等 App 自己回竖屏（它报 `方向变化 ⇒ 1` 时窗口会走和 App 自带退出完全同一条路）；
+/// 0.45s 内 App 没回竖屏（哔哩哔哩那种不退全屏播放器的）就超时兜底，直接通知窗口切竖屏。
+- (void)requestHostedPortraitExit {
+    if (_state != SLHostStateLive || !_scene || !_hostedLandscape) return;
+    _pendingPortraitExit = YES;
+    SLLog(@"[host] 只手写竖屏契约（不切画布）⇒ 等 App 自己回竖屏，最多等 0.45s gen=%lu",
+          (unsigned long)_generation);
+    SLUpdateSceneSettings(_scene, YES, UIInterfaceOrientationPortrait);
+    NSUInteger gen = _generation;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (gen != _generation || !_pendingPortraitExit) return;
+        _pendingPortraitExit = NO;
+        if (_state != SLHostStateLive || !_hostedLandscape) return;
+        SLLog(@"[host] 手动退出横屏 0.45s 超时（App 没自己回竖屏）⇒ 兜底通知窗口切竖屏 gen=%lu",
+              (unsigned long)gen);
+        id<SLSceneHostDelegate> d = self.delegate;
+        if ([d respondsToSelector:@selector(sceneHost:didObserveHostedOrientation:bundleId:generation:)]) {
+            [d sceneHost:self didObserveHostedOrientation:UIInterfaceOrientationPortrait
+                bundleId:_activeBundleId generation:gen];
+        }
+    });
 }
 
 /// 手动循环：原样 ⇒ 顺时针 90° ⇒ 逆时针 90° ⇒ 原样
@@ -1406,6 +1422,7 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
     if (!landscape) orientation = UIInterfaceOrientationPortrait;
     BOOL changed = (landscape != _hostedLandscape) || (orientation != _hostedOrientation);
     if (!_scene || !changed) return;
+    _pendingPortraitExit = NO;   // v0.1.143：真开始切画布了，超时兜底取消
     // v0.1.138：从「旋转显示」状态切画布时，先在**当前画布**上把 transform 摘掉，
     // 下一轮 runloop 再改画布尺寸。v0.1.137 真机日志：旋转着退出横屏时主线程卡了 1.76s
     // （26.363 退出 → 28.123 才有下一条日志，0.35s 收尾块也拖到 28.139）——
@@ -1471,18 +1488,6 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
     } else {
         SLLog(@"[host] 退出横屏 不踢画布重排（避免把 App 又推回横屏）gen=%lu",
               (unsigned long)_generation);
-        // v0.1.142：退出横屏后 0.5s / 1.1s 各给一次「竖屏重排踢」（真尺寸变化再摆回）。
-        // v0.1.141 日志（19:28:51.527 抖音退出）：App 确实被 orientation=1 拉回竖屏了（10ms 后
-        // mask 就变 2 `mask 只允许竖屏 ⇒ 1`），但用户看到的是视频黑、文字在、进度条停 ——
-        // 与 v0.1.137 进横屏「画面不转」同一类问题：缺一次真实 size 变化让远端重新布局/重挂视频层。
-        // 这里只在「竖屏锁定」窗口内踢（sticky 挡着，就算 App 又报 mask=8 也不会被判回横屏）。
-        for (NSNumber *delay in @[ @0.50, @1.10 ]) {
-            NSUInteger kGen = _generation;
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
-                           dispatch_get_main_queue(), ^{
-                [self kickHostedPortraitRelayoutForGeneration:kGen];
-            });
-        }
     }
 
     CGRect canvasFrame = SLHostedCanvasFrame(landscape);

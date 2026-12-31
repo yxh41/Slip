@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.142）
+# 轻窗 Slip（PoC · v0.1.143）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -87,6 +87,14 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 `mszhangopopop/gracesplit`（收纳条形态）。
 
 ## 逐版记录
+
+- **v0.1.143**：手动「退出横屏」改成**只写竖屏契约、让 App 自己回竖屏**（和 App 自带退出全屏同一条路）
+  - **用户实测关键线索**：「用 App 自带的（退出全屏）就没问题，确实是用你提供的退出全屏这按钮有问题」—— 说明不是 App 的退出全屏流程本身有毛病，而是 **Slip 按钮和它在「时序」上的差别**。
+  - **v0.1.142 日志实证**：`19:54:50.731` 点 Slip「退出横屏」后，Slip 在**同一帧**里既写了 `orientation=1`（竖屏契约）又立刻把宿主视图改成 `390x844`（`sl_setVideoLandscape:NO` → `setHostedLandscape:NO`），随后 v0.1.142 还在 `0.50s / 1.10s` 踢了两次竖屏重排（`退出横屏 竖屏重排踢` 命中 4 次、`画布重排踢 … 横=0` 各 2 次）——但用户反馈**仍然黑屏/卡住**，代理到 App 侧就是：App 自己的退出全屏动画还没跑完，窗口已经按竖屏尺寸重排了两次，播放器的渲染面被反复拆建，抖音卡在转场中间态、B 站布局错位（全屏按钮点不动）。
+  - **改法**：新增 `SLSceneSession -requestHostedPortraitExit` —— 手动退出横屏**第一步只做一件事**：`SLUpdateSceneSettings(_scene, YES, UIInterfaceOrientationPortrait)`（把竖屏契约写给 App），**不切画布、不踢重排**；等 App 自己回竖屏后由既有的 `observeHostedOrientationForGeneration:` 报 `方向变化 ⇒ 1` → 窗口 `sceneHost:didObserveHostedOrientation:` → `sl_setVideoLandscape:NO`，即 **App 自带退出全屏走的那条路**。0.45s 内 App 没自己回竖屏（哔哩哔哩停在全屏播放器里不退出）就超时兜底，直接通知窗口切竖屏（`_pendingPortraitExit`；`setHostedLandscape:`/`openBundleId:` 会清掉它）。
+  - **同时删除 v0.1.142 的「竖屏重排踢」**（`kickHostedPortraitRelayoutForGeneration:` 及其 0.5s/1.1s 调度）—— 用户实测无效，正是它在退出时反复改宿主尺寸。
+  - 日志 `[host] 只手写竖屏契约（不切画布）⇒ 等 App 自己回竖屏，最多等 0.45s gen=%lu`、`[host] 手动退出横屏 0.45s 超时（App 没自己回竖屏）⇒ 兜底通知窗口切竖屏 gen=%lu`。
+  - **验收**：抖音全屏 → 点 Slip「退出横屏」⇒ 日志先 `只手写竖屏契约（不切画布）`，随后（App 自报）`方向变化 ⇒ 1` + `托管 App 方向上报 横=否`，竖卡里视频继续播、进度条在走（不再黑屏停住、不再出现 `画布重排踢`）；哔哩哔哩全屏 → 点「退出横屏」⇒ 若 0.45s 内它没自报竖屏则出现 `0.45s 超时 … 兜底通知窗口切竖屏`，之后 App 内全屏按钮应可点。
 
 - **v0.1.142**：退出横屏后补一次「竖屏重排踢」（视频黑 / 进度条停 / B 站全屏按钮点不动 —— 缺一次真实尺寸重排）
   - **v0.1.141 日志实证（抖音）**：`19:28:51.527` 手动退出 → `51.530` 写 `orientation=1` → `51.540` 抖音就已经 `mask 只允许竖屏 ⇒ 1（mask=2）`，即 **App 10ms 内就回到了竖屏 feed**；但用户看到的是**视频黑、文字在、进度条停** —— 播放器卡在退出全屏转场中间态，缺一次真实尺寸变化让它重排/重挂视频层（和 v0.1.137 进横屏时「画面不转」是同一类问题，那次是靠「画布重排踢」解决的）。
