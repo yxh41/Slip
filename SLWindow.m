@@ -3194,7 +3194,13 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     _cornerGripR.hidden = YES;
     _cornerGripL.hidden = YES;
     _stowBar.hidden = YES;
-    _autoDockPending = (startState == SLWindowStateFloat) && !hintOpen;
+    // v0.1.125：底角手势触发的浮窗停在手势起点（真横屏贴左），不再 0.45s 后自动吸附右下角
+    BOOL gestureOpen = _openFromGesture;
+    _autoDockPending = (startState == SLWindowStateFloat) && !hintOpen && !gestureOpen;
+    if (gestureOpen && startState == SLWindowStateFloat && !hintOpen) {
+        SLLog(@"[window] 底角手势触发 ⇒ 不自动吸附（停留浮卡 %@） 槽=%ld",
+              SLDisplayRotationMode() != 0 ? @"贴左" : @"居中", (long)_slot);
+    }
     _autoDockSeq++;
     _loggedContentScale = NO;
     // v0.1.32（D3）：清掉上一次拉伸残留，开窗尺寸按设置 cardScale 生效
@@ -3328,6 +3334,11 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
 - (void)scheduleAutoDockIfPending {
     if (!_autoDockPending || !_open || _closing) return;
     _autoDockPending = NO;
+    // v0.1.125：底角手势触发的浮窗不自动吸附（兜底守卫，开窗处已不置 pending）
+    if (_openFromGesture) {
+        SLLog(@"[window] 底角手势触发 ⇒ 跳过自动吸附 槽=%ld", (long)_slot);
+        return;
+    }
     // v0.1.30 D2：自动吸附可在设置页关闭 ⇒ 开窗后停留在居中浮卡
     if (!SLSettingBool(@"autoDock", YES)) {
         SLLog(@"[window] 自动吸附已关 ⇒ 停留浮卡 槽=%ld", (long)_slot);
@@ -4511,6 +4522,22 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
               c.x, c.y, _dragVisualSize.width, (long)_slot);
         return;
     }
+    // v0.1.125：点按把手横条/竖条 ⇒ 悬挂。真机点按难免 5~10pt 抖动，系统通道一过 5pt 就进拖动，
+    // 松手只停原地（看着像点按没反应）。短时、小位移的松手按点按处理（浮卡 ⇒ 右下挂靠/悬挂；
+    // 连点两下仍按双击关闭）。
+    if (state == UIGestureRecognizerStateEnded && _swipeMorphMode == 0) {
+        CFTimeInterval held = CFAbsoluteTimeGetCurrent() - _grabPanBeganAt;
+        if (hypot(t.x, t.y) < 12.0 && held < 0.35) {
+            if (_dragVisualSize.width > 1.0 && _dragVisualSize.height > 1.0) {
+                _card.center = _dragStartCenter;
+                [self syncChromeFrame];
+            }
+            SLLog(@"[window] 把手短按松手 ⇒ 按点按处理 位移=%.1f 时长=%.2fs 槽=%ld",
+                  hypot(t.x, t.y), held, (long)_slot);
+            [self sl_handleGrabberTapAtPoint:p];
+            return;
+        }
+    }
     // v0.1.73：跟手变形中松手 ⇒ 达阈值完成关闭/全屏，否则弹簧弹回浮卡
     if (_swipeMorphMode != 0) {
         [self sl_swipeMorphFinish:t velocity:v cancelled:(state == UIGestureRecognizerStateCancelled)];
@@ -5252,7 +5279,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     }
     BOOL isMore = fan.selectedIsMore;
     NSString *bid = fan.selectedBundleId;
-    if (isMore) SLLog(@"[radial] 松手 ⇒ 更多（应用选择器）");
+    if (isMore) SLLog(@"[radial] 松手 ⇒ 更多（弹窗选择）");
     else SLLog(@"[radial] 松手 ⇒ 打开小窗 %@", bid);
     [fan retract];   // v0.1.119：松手打开不震动（只在触发与滑选时震）
     [self commitBundleId:bid isMore:isMore];

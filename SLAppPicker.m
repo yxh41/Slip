@@ -17,7 +17,7 @@
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"轻窗 · 选择应用";
+    self.title = @"选择应用";
     self.tableView.rowHeight = 56.0;
     self.tableView.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
 
@@ -148,10 +148,75 @@
     NSDictionary *app = [self appForIndexPath:indexPath];
     if (!app) return;
     NSString *bid = app[@"bid"];
-    SLLog(@"[picker] 选中 %@ (%@)", app[@"name"], bid);
+    SLLog(@"[picker] 弹窗选中 %@ (%@)", app[@"name"], bid);
     SLRememberTarget(bid);
     [[SLAppPicker shared] hide];
-    [SLWindow openOrFocusBundleId:bid];
+    // v0.1.125：从底角手势「更多」弹窗选中 ⇒ 按手势触发打开（真横屏贴左、不自动吸附）
+    [SLWindow openOrFocusBundleId:bid fromCornerGesture:YES];
+}
+
+@end
+
+#pragma mark - 弹窗容器（v0.1.125）
+
+/// 居中弹窗容器：根视图套逻辑画布（真横屏 844×390 自动旋转），
+/// 点弹窗外遮罩关闭；弹窗本身是圆角卡片，内含应用列表导航控制器。
+@interface SLAppPickerPopupController : UIViewController <UIGestureRecognizerDelegate>
+@property (nonatomic, strong) UINavigationController *nav;
+@property (nonatomic, strong) UIView *panel;
+@property (nonatomic, copy) void (^onBackdropTap)(void);
+- (void)layoutPopup;
+@end
+
+@implementation SLAppPickerPopupController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.45];
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(backdropTapped:)];
+    tap.delegate = self;
+    [self.view addGestureRecognizer:tap];
+    [self layoutPopup];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    UIView *win = self.view.window;
+    CGSize ws = win ? win.bounds.size : SLDisplayPortraitSize();
+    SLApplyDisplayLogicalOrientation(self.view, ws);
+    [self layoutPopup];
+}
+
+- (void)layoutPopup {
+    if (!self.nav || !self.panel) return;
+    CGSize cs = self.view.bounds.size;
+    if (cs.width < 1.0 || cs.height < 1.0) return;
+    CGFloat w = MIN(cs.width - 36.0, 420.0);
+    CGFloat h = MIN(cs.height - 72.0, 580.0);
+    w = MAX(w, 220.0);
+    h = MAX(h, 200.0);
+    CGRect r = CGRectMake(round((cs.width - w) / 2.0), round((cs.height - h) / 2.0), round(w), round(h));
+    // 用 bounds+center 定位（弹出入场动画期间 panel 上有缩放 transform，直接设 frame 会错位）
+    CGSize bs = CGSizeMake(round(w), round(h));
+    CGPoint ctr = CGPointMake(CGRectGetMidX(r), CGRectGetMidY(r));
+    if (!CGSizeEqualToSize(self.panel.bounds.size, bs)) {
+        self.panel.bounds = (CGRect){ CGPointZero, bs };
+    }
+    if (!CGPointEqualToPoint(self.panel.center, ctr)) self.panel.center = ctr;
+    if (!CGRectEqualToRect(self.nav.view.frame, self.panel.bounds)) {
+        self.nav.view.frame = self.panel.bounds;
+    }
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch {
+    if (!self.panel) return YES;
+    CGPoint p = [touch locationInView:self.view];
+    return !CGRectContainsPoint(self.panel.frame, p);
+}
+
+- (void)backdropTapped:(UITapGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateEnded) return;
+    if (self.onBackdropTap) self.onBackdropTap();
 }
 
 @end
@@ -161,6 +226,8 @@
 @implementation SLAppPicker {
     UIWindow *_window;
     SLAppPickerController *_controller;
+    UINavigationController *_nav;
+    SLAppPickerPopupController *_popup;
     UIWindow *_previousKeyWindow;
 }
 
@@ -169,6 +236,10 @@
     static dispatch_once_t once;
     dispatch_once(&once, ^{ s = [[SLAppPicker alloc] init]; });
     return s;
+}
+
+- (BOOL)isShowing {
+    return _window != nil && !_window.hidden;
 }
 
 - (void)show {
@@ -184,31 +255,72 @@
     _window.frame = scene ? scene.coordinateSpace.bounds : [UIScreen mainScreen].bounds;
     // 高于 Slip 卡片窗口（StatusBar+1=1001），低于控制中心 1080
     _window.windowLevel = UIWindowLevelStatusBar + 2.0;
-    _window.backgroundColor = [UIColor systemBackgroundColor];
+    _window.backgroundColor = [UIColor clearColor];
 
     _controller = [[SLAppPickerController alloc] initWithStyle:UITableViewStylePlain];
-    UINavigationController *nav = SLCreateStageNavigationController(_controller);   // v0.1.122：逻辑画布导航控制器
-    _window.rootViewController = nav;
-    // v0.1.122：真横屏时全屏页面按逻辑画布（844×390）旋转铺满
-    SLApplyDisplayLogicalOrientation(nav.view, scene ? scene.coordinateSpace.bounds.size : SLDisplayPortraitSize());
+    _nav = [[UINavigationController alloc] initWithRootViewController:_controller];
+    _nav.view.backgroundColor = [UIColor systemBackgroundColor];
+    _nav.view.layer.cornerRadius = 20.0;
+    _nav.view.layer.cornerCurve = kCACornerCurveContinuous;
+    _nav.view.layer.masksToBounds = YES;
+
+    SLAppPickerPopupController *popup = [[SLAppPickerPopupController alloc] initWithNibName:nil bundle:nil];
+    popup.nav = _nav;
+    UIView *panel = [[UIView alloc] initWithFrame:CGRectZero];
+    panel.backgroundColor = [UIColor clearColor];
+    panel.layer.shadowColor = [UIColor blackColor].CGColor;
+    panel.layer.shadowOpacity = 0.30;
+    panel.layer.shadowRadius = 24.0;
+    panel.layer.shadowOffset = CGSizeMake(0.0, 10.0);
+    panel.layer.masksToBounds = NO;
+    popup.panel = panel;
+    UIView *root = popup.view;   // 触发 loadView/viewDidLoad（挂遮罩点按手势）
+    [root addSubview:panel];
+    [panel addSubview:_nav.view];
+    __weak SLAppPicker *weakSelf = self;
+    popup.onBackdropTap = ^{
+        SLAppPicker *strongSelf = weakSelf;
+        if (strongSelf) [strongSelf hide];
+    };
+    _popup = popup;
+    _window.rootViewController = popup;
 
     UIWindow *prev = _window.isKeyWindow ? nil : (scene.keyWindow ?: [UIApplication sharedApplication].keyWindow);
     _previousKeyWindow = (prev && prev != _window) ? prev : nil;
     [_window makeKeyAndVisible];
-    SLLog(@"[picker] 显示 apps=%lu 收藏=%lu", (unsigned long)_controller.allApps.count,
-          (unsigned long)_controller.favorites.count);
+    [root setNeedsLayout];
+    [root layoutIfNeeded];
+    [popup layoutPopup];
+
+    panel.alpha = 0.0;
+    panel.transform = CGAffineTransformMakeScale(0.92, 0.92);
+    [UIView animateWithDuration:0.20 delay:0.0 options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction)
+                     animations:^{
+        panel.alpha = 1.0;
+        panel.transform = CGAffineTransformIdentity;
+    } completion:nil];
+
+    CGSize cs = root.bounds.size;
+    SLLog(@"[picker] 弹窗选择 显示 apps=%lu 收藏=%lu 逻辑屏=%.0fx%.0f 弹窗=%@",
+          (unsigned long)_controller.allApps.count, (unsigned long)_controller.favorites.count,
+          cs.width, cs.height, NSStringFromCGRect(panel.frame));
 }
 
 - (void)hide {
     if (!_window) return;
     [_controller.searchBar resignFirstResponder];
-    _window.hidden = YES;
+    [_popup.view endEditing:YES];
     UIWindow *prev = _previousKeyWindow;
     _previousKeyWindow = nil;
-    if (prev) [prev makeKeyWindow];
+    _popup.onBackdropTap = nil;
+    _window.hidden = YES;
+    _window.rootViewController = nil;
     _window = nil;
+    _popup = nil;
+    _nav = nil;
     _controller = nil;
-    SLLog(@"[picker] 关闭");
+    if (prev) [prev makeKeyWindow];
+    SLLog(@"[picker] 弹窗关闭");
 }
 
 @end

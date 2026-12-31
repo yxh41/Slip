@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.124）
+# 轻窗 Slip（PoC · v0.1.125）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -87,6 +87,12 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 `mszhangopopop/gracesplit`（收纳条形态）。
 
 ## 逐版记录
+
+- **v0.1.125**：点按把手悬挂 / 底角手势浮窗不自动吸附 / 扇形「更多」改弹窗选择
+  - **① 点按把手横条（真横屏为侧边竖条）⇒ 悬挂**：`sl_handleGrabberPanPhase` 松手时新增短按判定——位移 < 12pt 且自起手 < 0.35s 的松手按点按处理（先把卡片归位到拖动起点再走 `sl_handleGrabberTapAtPoint:`：浮卡 ⇒ 右下挂靠/悬挂，连续两下仍按双击关闭）。真机点按手指常有 5~10pt 抖动，系统通道一过 5pt 就进拖动，松手只停原地、看着像点按没反应；现在抖动也能稳定触发悬挂。日志 `[window] 把手短按松手 ⇒ 按点按处理 位移=%.1f 时长=%.2fs 槽=%ld`。
+  - **② 底角手势触发的浮窗不再自动吸附**：`sl_openWithBundleId:` 里 `_autoDockPending` 增加 `!_openFromGesture` 条件（真横屏贴左浮卡停在手势起点），`scheduleAutoDockIfPending` 也加手势守卫兜底；其它入口（普通/设置默认目标）的 0.45s 自动吸附不变。日志 `[window] 底角手势触发 ⇒ 不自动吸附（停留浮卡 贴左/居中） 槽=%ld`。
+  - **③ 底角扇形「更多」由全屏应用选择器改成居中弹窗选择**：`SLAppPicker` 改为弹窗形态——根控制器 `SLAppPickerPopupController` 套逻辑画布（真横屏 844×390 自动旋转）、半透明遮罩 + 居中圆角卡片（竖屏 350×580、横屏 420×310 上限内自适应）内嵌导航控制器与应用列表（收藏/搜索/全部应用/设置入口不变）；点遮罩或取消关闭，选中 App 按手势触发打开（`openOrFocusBundleId:fromCornerGesture:YES` ⇒ 真横屏贴左、不自动吸附）。窗口层级仍为 StatusBar+2；`SLHomeDockOverlayWindowVisible` 兼容识别弹窗容器。日志 `[radial] 系统通道 松手 ⇒ 更多（弹窗选择）`、`[picker] 弹窗选择 显示 apps=… 收藏=… 逻辑屏=… 弹窗=…`、`[picker] 弹窗选中 …`、`[picker] 弹窗关闭`。
+  - **验收**：真横屏点按卡片左/右侧边竖条把手（不用精确零位移）⇒ 卡片悬挂到右下角；再点悬挂卡回到挂靠前位置；底角扇形选择 App 打开 ⇒ 浮卡贴左停留、不再 0.45s 后跳到右下；扇形滑到「更多」松手 ⇒ 出现居中弹窗列表，可搜索/收藏/选择 App，点遮罩关闭，选中后打开浮窗（贴左、不自动吸附）；竖屏下点按把手切形态、自动吸附与扇形行为与 v0.1.124 一致。
 
 - **v0.1.124**：真横屏四处修正 —— 底角浮卡避让灵动岛、悬挂点按回浮卡记原位置、弹键盘改浮窗整体放大、把手改左右侧边竖条
   - **① 底角手势浮卡贴左避开刘海/灵动岛（真横屏）**：`cornerGestureFloatFrame` 的 x 从固定 8 改为 `SLLandscapeLeftSafeInset() + 8`——真横屏下读 `UIWindowScene.statusBarManager.statusBarFrame` 的厚度（约 47~59pt，兜底 54）作为安全区宽度；安全区落在逻辑屏左侧（mode 3，画布 +90° 时逻辑左 = 物理顶部）时才避让，落在右侧（mode 4）左侧无需避让为 0；状态栏矩形若能映射成逻辑屏上的竖条则以其实际所在侧为准。日志 `[window] 真横屏 底角手势浮卡贴左(避开安全区 %.0f) 卡=…`。

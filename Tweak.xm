@@ -215,7 +215,7 @@ static void SLSlArcFinish(BOOL cancelled) {
     }
     BOOL isMore = fan.selectedIsMore;
     NSString *bid = fan.selectedBundleId;
-    if (isMore) SLLog(@"[radial] 系统通道 松手 ⇒ 更多（应用选择器）");
+    if (isMore) SLLog(@"[radial] 系统通道 松手 ⇒ 更多（弹窗选择）");
     else SLLog(@"[radial] 系统通道 松手 ⇒ 打开小窗 %@", bid);
     [fan retract];   // v0.1.119：松手打开不震动（只在触发与滑选时震）
     if (fan.commitHandler) {
@@ -238,6 +238,8 @@ static void SLSlEndDockTapSuppression(void);
 @implementation SLDockSystemGestureDelegate
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch {
     if (g != sSlDockSystemGesture) return NO;
+    // v0.1.125：应用选择器弹窗显示期间，系统手势通道整体让位（弹窗内点按/滚动不被浮窗控制区抢走）
+    if ([[SLAppPicker shared] isShowing]) return NO;
     // v0.1.122：真横屏时系统手势点在竖屏窗口坐标里，先转逻辑屏坐标再判浮窗控制区
     CGPoint p = SLDisplayLogicalPointFromWindowPoint([touch locationInView:nil]);
     BOOL dock = [SLWindow hasDockedTapAtPoint:p];
@@ -250,6 +252,7 @@ static void SLSlEndDockTapSuppression(void);
 }
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
     if (g != sSlDockSystemGesture) return NO;
+    if ([[SLAppPicker shared] isShowing]) return NO;
     CGPoint p = SLDisplayLogicalPointFromWindowPoint([g locationInView:nil]);
     BOOL dock = [SLWindow hasDockedTapAtPoint:p];
     BOOL ctrl = [SLWindow hasSlipControlAtPoint:p];
@@ -259,6 +262,7 @@ static void SLSlEndDockTapSuppression(void);
 }
 - (void)handleDockGesture:(UILongPressGestureRecognizer *)g {
     if (g != sSlDockSystemGesture) return;
+    if ([[SLAppPicker shared] isShowing]) return;
     CGPoint p = SLDisplayLogicalPointFromWindowPoint([g locationInView:nil]);
     if (g.state == UIGestureRecognizerStateBegan) {
         if ([SLWindow hasDockedTapAtPoint:p] && ![SLWindow hasSlipControlAtPoint:p]) {
@@ -465,6 +469,7 @@ static void SLSlRegisterHomeSwipeSystemGesture(void);
     if (event.type == UIEventTypeTouches) {
         for (UITouch *t in event.allTouches) {
             if (t.phase != UITouchPhaseBegan) continue;
+            if ([[SLAppPicker shared] isShowing]) continue;   // v0.1.125：弹窗期间不吞点击
             CGPoint p = SLDisplayLogicalPointFromWindowPoint([t locationInView:nil]);
             if (![SLWindow hasDockedTapAtPoint:p]) continue;
             sSlDockClaimedTouch = nil;
@@ -566,6 +571,8 @@ static BOOL SLHomeDockOverlayWindowVisible(void) {
     for (UIWindow *w in [UIApplication sharedApplication].windows) {
         if (w.hidden || w.windowLevel < UIWindowLevelStatusBar + 2.0) continue;
         UIViewController *root = w.rootViewController;
+        // v0.1.125：应用选择器改成弹窗容器（根控制器为 SLAppPickerPopupController）
+        if ([NSStringFromClass([root class]) isEqualToString:@"SLAppPickerPopupController"]) return YES;
         UINavigationController *nav = [root isKindOfClass:[UINavigationController class]]
             ? (UINavigationController *)root : nil;
         NSString *top = NSStringFromClass([nav.topViewController class]);
