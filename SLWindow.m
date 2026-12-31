@@ -5170,7 +5170,13 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     SLLog(@"[window] 手动退出横屏浮窗 槽=%ld", (long)_slot);
     // v0.1.139：告诉会话「这是用户手动要的竖屏」⇒ 12s 宽限期（App 还会继续报 mask=8，
     // 那期间只信 App 自报的 effective 竖屏，不信陈旧 mask，避免浮卡被弹回横屏宽条）。
-    SLNoteManualPortraitChoice();
+    // v0.1.140：再加「竖屏锁定」—— 哔哩哔哩退出全屏后 mask 一直停在 8（它还在全屏播放器里），
+    // 12s 一过「唯一 mask」兜底又会把浮窗弹回横屏；锁定要等 App 真的回只竖屏界面才解除。
+    if ([_session respondsToSelector:@selector(noteManualPortraitChoice)]) {
+        [_session noteManualPortraitChoice];
+    } else {
+        SLNoteManualPortraitChoice();
+    }
     [self sl_setVideoLandscape:NO orientation:UIInterfaceOrientationPortrait];
 }
 

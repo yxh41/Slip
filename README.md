@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.139）
+# 轻窗 Slip（PoC · v0.1.140）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -87,6 +87,18 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 `mszhangopopop/gracesplit`（收纳条形态）。
 
 ## 逐版记录
+
+- **v0.1.140**：抖音「layer KVO 绕过 presenter 闸」（闸的漏网口）＋ 哔哩哔哩手动退出横屏后被弹回（竖屏锁定）
+  - **① 抖音仍卡加载的真正原因（v0.1.139 日志实证）**：`18:46:07.750` 第二次开抖音，`07.755 presenter 未定 ⇒ 暂不发布`（闸生效），但 `07.839` 直接 `层签名变化 主=m|contextID:178962355` → `sceneStack 构造 main=1` → `07.844` 再一次 `main=2` + 两次 `已装入 sceneStack 主栈=重挂`。**v0.1.138 的闸只加在 `pollLayersForGeneration:` 里，而 `observeValueForKeyPath:`（layerManager.layers 的 KVO）是另一条直接调 `tryPublishFromLayersForGeneration:` 的路**，84ms 就把会话推成 `Live` ⇒ `acquirePresenterForGeneration` 永远放弃 presenter（0.10s 才起步）⇒ 退回拼层 + 重建重挂 ⇒ 卡加载。对照同一次开窗的另 4 次（18:45:02 / 18:46:18 / 18:47:47 / 18:48:01）都走到了 `presenter 宿主就绪 → 主=presenter`，全程只有 `主栈=复用`。**改法**：KVO 里补同一道闸（`!_presenterResolved && _presenterWaitPolls < 25` 就只记一条 `layer KVO 来早了` 直接 return，让 `pollLayers` 的 0.08s 重试链去发布）。
+  - **② 哔哩哔哩「还是一样」（v0.1.139 日志实证）**：`12s` 宽限期不够 —— B 站点全屏后 `supportedInterfaceOrientations` 会**一直是 8（只支持横屏）**，直到用户真的退出它的全屏播放器；而 Slip 的「退出横屏」只把浮窗变回竖卡，App 还在全屏播放器里 ⇒ mask 还是 8。宽限期一过，`唯一 mask 兜底 ⇒ 3` 又把浮窗弹回横屏宽条：`18:46:50.226`、`18:46:55.112`、`18:47:18.728` 三次（其中 50.226 → 50.234 相隔 8ms 又弹回竖屏，观感是横条闪一下）。
+  - **改法**：`SLHostedClientOrientation` 拆出 `Ex(scene, allowMaskFallback)`；会话加 **`_manualPortraitSticky` 竖屏锁定** —— 用户手动点「退出横屏」即锁定，锁定期间 `allowMaskFallback=NO`（不再认「唯一 mask」兜底，日志 `竖屏锁定 ⇒ 不信「唯一 mask」兜底 3`）；**只有当 App 真的回到「只允许竖屏」并稳定 1.5s** 才解除（`竖屏锁定解除 ⇒ App 已回只竖屏界面并稳定 1.5s`），此后 mask 再变 8 才是用户又点了全屏。新开窗/换 App 一律清零。12s 宽限期保留做双保险。
+  - 日志 `[host] layer KVO 来早了 ⇒ 同样等 presenter（KVO 侧不发布）gen=2`、`[host] 手动退出横屏 ⇒ 竖屏锁定（不再信「唯一 mask」兜底的横屏；App 回只竖屏界面并稳定 1.5s 后解除）gen=2`、`[host] 竖屏锁定 ⇒ 不信「唯一 mask」兜底 3（effective=1 preferred=0 mask=8）`。
+  - **③ 两个体感项的真正共因：退出横屏时的「画布重排踢」把 App 又推回横屏（v0.1.139 日志实证）**：
+    v0.1.137 起 `setHostedLandscape:` 不分进出、横竖切换后 0.5s / 1.2s 各踢一次——把宿主视图 frame 先翻成**反方向**尺寸（退出横屏时就是 844x390）下一轮 runloop 再翻回。在 presenter 路径下这等于直接告诉远端 App「窗口又变横了」：
+    · **抖音**：`18:45:18.247` 手动退出 → 踢在 `18.750` / `19.450` → `18:45:20.969` 抖音自己又 `托管 App 方向变化 ⇒ 3`（`mask=8 preferred=3`）→ 浮窗被弹回横屏。整段日志反复 8 轮（退出 → 2.7~10s 后自己又横），用户看到的就是「退出全屏卡着、又跳回全屏」；加上画面被来回翻尺寸，播放器重新起渲染面 = 那一圈「加载中」。
+    · **哔哩哔哩**：`18:46:38.033` 手动退出 → 踢在 `38.539` / `39.237` → 之后 `mask` 一直停在 **8（只支持横屏）**（41 分钟里只有 `50.234` 一瞬变 2）→ App 一直以为自己还在横屏全屏播放器里，**全屏按钮点不动**（App 内部状态错乱）。
+    · **改法**：`画布重排踢` **只在进横屏时做**，退出横屏一律不踢（退出本身就有 844x390→390x844 的真实尺寸变化，不需要再补），并打 `退出横屏 不踢画布重排（避免把 App 又推回横屏）`。
+  - **验收**：抖音开窗 ⇒ 日志必有 `presenter 宿主就绪` + `主=presenter`、**没有** `sceneStack 构造`、`主栈=重挂` 只在首装出现一次；抖音退出全屏不再卡加载/不用滑一下。哔哩哔哩退出横屏后日志出现 `竖屏锁定` 与 `退出横屏 不踢画布重排`，之后不论过多久都不再出现 `唯一 mask 兜底 ⇒ 3` 把浮窗弹回横屏、App 内全屏按钮恢复可点，直到 App 自己回到竖屏界面（出现 `竖屏锁定解除`）后再点全屏才重新横。
 
 - **v0.1.139**：旋转按钮一次跳两档（①）＋ 手动退出横屏后 App 还报「只能横屏」9 秒（④）
   - **① 双触发（v0.1.137 日志实证）**：`17:37:22.459` 一次按下 → `.470 顺时针 90°` → `.471 逆时针 90°`，写盘两次（`.471 记住画面旋转 ⇒ -1`）。根因：`sl_rotateCanvasTapped` 有**两条调用路** —— 全局控制通道（`globalControlEndedAtPoint:` 的 `kind == SLControlKindRotateCanvas` 分支）和 `_rotateCanvasButton` 的 `UIControlEventTouchUpInside` target-action 各调一次；「退出横屏」按钮同样是双路，但它 `if (!_videoLandscape) return;` 天然幂等，旋转没有这个保护。**改法**：在 `sl_rotateCanvasTapped` 里加 **0.30s 冷却**（`_lastRotateTapTime`），只认第一条，第二条记日志丢弃（两条路都保留，任一路失效仍可用）。

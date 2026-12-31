@@ -174,8 +174,18 @@ void SLNoteManualPortraitChoice(void) {
     SLLog(@"[host] 手动退出横屏 ⇒ 开竖屏宽限期 12s（期内 App 自报 effective 竖屏即判竖屏，不认陈旧 mask）");
 }
 
+/// v0.1.140：读 clientSettings 上报的 supportedInterfaceOrientations 位掩码（判断「只竖屏」用）。
+static NSUInteger SLHostedClientMask(FBScene *scene) {
+    id cs = nil;
+    if ([scene respondsToSelector:@selector(clientSettings)]) cs = [scene clientSettings];
+    if (!cs) cs = [scene valueForKey:@"_clientSettings"];
+    if (!cs) return 0;
+    return SLReadOrientationMask(cs, @"supportedInterfaceOrientations");
+}
+
 /// 读托管 App clientSettings 自己上报的方向：effective → preferred → 唯一 mask。
-static UIInterfaceOrientation SLHostedClientOrientation(FBScene *scene) {
+/// v0.1.140：拆成 Ex 版，`allowMaskFallback=NO` 时**不认**「唯一 mask」兜底（竖屏锁定期间用）。
+static UIInterfaceOrientation SLHostedClientOrientationEx(FBScene *scene, BOOL allowMaskFallback) {
     id cs = nil;
     if ([scene respondsToSelector:@selector(clientSettings)]) cs = [scene clientSettings];
     if (!cs) cs = [scene valueForKey:@"_clientSettings"];
@@ -243,6 +253,17 @@ static UIInterfaceOrientation SLHostedClientOrientation(FBScene *scene) {
         }
         // v0.1.134：诊断 —— 「唯一 mask」兜底会把浮窗判成横屏，但场景自己报的 effective 可能还是竖屏
         if (SLOrientationIsConcrete(sole)) {
+            if (!allowMaskFallback) {
+                // v0.1.140：竖屏锁定期间（用户手动退过横屏）不认这个兜底 ——
+                // 哔哩哔哩停在全屏播放器界面时 mask 恒为 8，靠它会把浮窗一次次弹回横屏宽条。
+                static NSUInteger sStickySkipLog = 0;
+                if (sStickySkipLog < 8) {
+                    sStickySkipLog++;
+                    SLLog(@"[host] 竖屏锁定 ⇒ 不信「唯一 mask」兜底 %ld（effective=%ld preferred=%ld mask=%lu）",
+                          (long)sole, (long)effective, (long)preferred, (unsigned long)mask);
+                }
+                return UIInterfaceOrientationUnknown;
+            }
             static NSUInteger sMaskFallbackLog = 0;
             if (sMaskFallbackLog < 8) {
                 sMaskFallbackLog++;
@@ -253,6 +274,11 @@ static UIInterfaceOrientation SLHostedClientOrientation(FBScene *scene) {
         return sole;
     }
     return UIInterfaceOrientationUnknown;
+}
+
+/// 兼容版：默认允许「唯一 mask」兜底（诊断/自检等非托管判定路径用）。
+static UIInterfaceOrientation SLHostedClientOrientation(FBScene *scene) {
+    return SLHostedClientOrientationEx(scene, YES);
 }
 
 /// UIInterfaceOrientation → UIDeviceOrientation（PullOver-X 的反向映射）。
@@ -563,6 +589,13 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     // v0.1.136：手动「画面转 90°」兜底（v0.1.135 的自动判定已撤 —— layerManager 拿不到 frame）
     // 0 = 不转（默认，App 自己转）／1 = 顺时针 90°／-1 = 逆时针 90°
     NSInteger _canvasRotation;
+    // v0.1.140：用户手动退出横屏后的「竖屏锁定」——关掉「唯一 mask」兜底，
+    // 直到 App 真的回到只竖屏界面（稳定 ≥1.5s）才解除。见 noteManualPortraitChoice。
+    BOOL _manualPortraitSticky;
+    CFAbsoluteTime _portraitMaskSince;
+    NSUInteger _stickyLogCount;
+    // v0.1.140：layer KVO 被 presenter 闸挡住时的日志限次（并发路径也要守闸）
+    BOOL _kvoGateLogged;
 }
 
 - (instancetype)init {
@@ -600,6 +633,10 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     _reconcileLogCount = 0;
     _reconcileStreak = 0;
     _canvasRotation = 0;
+    _manualPortraitSticky = NO;   // v0.1.140：新开窗/换 App 一律清掉竖屏锁定
+    _portraitMaskSince = 0;
+    _stickyLogCount = 0;
+    _kvoGateLogged = NO;
     [self invalidatePresenter];
     SLLog(@"[host] open bundle=%@ gen=%lu", bundleId, (unsigned long)gen);
 
@@ -1050,11 +1087,54 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
 
 #pragma mark - v0.1.102 托管 App 方向监测与场景方向契约
 
+/// v0.1.140：用户手动点了「退出横屏」⇒ 该会话进入「竖屏锁定」。
+/// 为什么需要（v0.1.139 日志实证）：哔哩哔哩点了 App 内全屏后，`supportedInterfaceOrientations`
+/// 会**一直是 8（只支持横屏）**，直到用户真的退出它的全屏播放器；而 Slip 的「退出横屏」只把
+/// 浮窗变回竖卡，App 仍在全屏播放器里 ⇒ mask 还是 8。v0.1.139 只加了 12s 宽限期，一过期
+/// 「唯一 mask」兜底又判出 3，浮窗被弹回横屏宽条（18:46:50.226 / 55.112 / 18:47:18.728 三次）。
+/// 现在改成锁定：不再信「唯一 mask」兜底，直到 App 真的回到只竖屏界面并稳定 1.5s 才解除。
+- (void)noteManualPortraitChoice {
+    SLNoteManualPortraitChoice();      // v0.1.139：12s 宽限期仍然保留（双保险）
+    _manualPortraitSticky = YES;
+    _portraitMaskSince = 0;
+    SLLog(@"[host] 手动退出横屏 ⇒ 竖屏锁定（不再信「唯一 mask」兜底的横屏；App 回只竖屏界面并稳定 1.5s 后解除）gen=%lu",
+          (unsigned long)_generation);
+}
+
+/// 竖屏锁定的维护：App 真的回到「只允许竖屏」并稳定 1.5s ⇒ 解除锁定（此时 App 已退出全屏播放器，
+/// 之后再出现 mask=8 才是用户又点了全屏）。
+- (void)maintainManualPortraitSticky {
+    if (!_manualPortraitSticky) return;
+    NSUInteger mask = SLHostedClientMask(_scene);
+    BOOL portraitOnly = mask != 0 &&
+        (mask & ((1u << UIInterfaceOrientationPortrait) | (1u << UIInterfaceOrientationPortraitUpsideDown))) != 0 &&
+        (mask & ((1u << UIInterfaceOrientationLandscapeLeft) | (1u << UIInterfaceOrientationLandscapeRight))) == 0;
+    if (!portraitOnly) {
+        _portraitMaskSince = 0;
+        return;
+    }
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (_portraitMaskSince <= 0) {
+        _portraitMaskSince = now;
+        return;
+    }
+    if (now - _portraitMaskSince < 1.5) return;
+    CFAbsoluteTime held = now - _portraitMaskSince;
+    _manualPortraitSticky = NO;
+    _portraitMaskSince = 0;
+    if (_stickyLogCount < 8) {
+        _stickyLogCount++;
+        SLLog(@"[host] 竖屏锁定解除 ⇒ App 已回只竖屏界面并稳定 %.1fs（mask=%lu）gen=%lu",
+              held, (unsigned long)mask, (unsigned long)_generation);
+    }
+}
+
 /// 轻量轮询 scene.clientSettings：优酷等 App 点「全屏播放」时，即使系统仍竖屏，
 /// clientSettings 的 sb_effectiveInterfaceOrientation / preferredInterfaceOrientation 也会切横屏。
 - (void)observeHostedOrientationForGeneration:(NSUInteger)gen {
     if (gen != _generation || _state != SLHostStateLive || !_scene) return;
-    UIInterfaceOrientation o = SLHostedClientOrientation(_scene);
+    [self maintainManualPortraitSticky];
+    UIInterfaceOrientation o = SLHostedClientOrientationEx(_scene, !_manualPortraitSticky);
     if (SLOrientationIsConcrete(o) && o != _lastClientOrientation) {
         _lastClientOrientation = o;
         SLLog(@"[host] 托管 App 方向变化 ⇒ %ld bundle=%@ gen=%lu（系统不变）",
@@ -1332,13 +1412,24 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
     // v0.1.137：切完 0.5s / 1.2s 各踢一次「真尺寸变化」重排 —— 等价于用户手动点旋转按钮
     // （v0.1.136 光标：点三下回到「原样」画面就正常了，说明缺的是给远端 scene 的一次真实 size 变化，
     //   而不是转了多少度）。落点用同一套 applyHostedCanvasRotation，手动校准照样生效。
-    for (NSNumber *delay in @[ @0.50, @1.20 ]) {
-        NSUInteger kGen = _generation;
-        BOOL kLandscape = landscape;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            [self kickHostedCanvasLayoutForGeneration:kGen landscape:kLandscape];
-        });
+    // v0.1.140：**只在进横屏时踢**。退出横屏时把宿主视图翻成 844x390 再翻回，等于告诉远端 App
+    // 「窗口又变横了」—— 真机日志（v0.1.139）里两处症状都对得上：
+    //   · 抖音 18:45:18.247 手动退出 → 20.969 自己又 `方向变化 ⇒ 3`（mask=8 preferred=3），
+    //     用户看到的就是退出全屏后画面卡着、又跳回全屏（8 轮循环）；
+    //   · 哔哩哔哩 18:46:38.033 手动退出后 mask 一直停在 8（App 还在全屏播放器里）→ App 状态错乱，
+    //     全屏按钮点不了。退出时本来就有 844x390→390x844 的真实尺寸变化，不需要再补踢。
+    if (landscape) {
+        for (NSNumber *delay in @[ @0.50, @1.20 ]) {
+            NSUInteger kGen = _generation;
+            BOOL kLandscape = landscape;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                [self kickHostedCanvasLayoutForGeneration:kGen landscape:kLandscape];
+            });
+        }
+    } else {
+        SLLog(@"[host] 退出横屏 不踢画布重排（避免把 App 又推回横屏）gen=%lu",
+              (unsigned long)_generation);
     }
 
     CGRect canvasFrame = SLHostedCanvasFrame(landscape);
@@ -1423,6 +1514,19 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
                         change:(NSDictionary *)change context:(void *)context {
     if (![keyPath isEqualToString:@"layers"] || !_scene) return;
     if (_state == SLHostStateIdle || _state == SLHostStateReleasing) return;
+    // v0.1.140：KVO 这条路也必须守 v0.1.138 的 presenter 抢跑闸 ——
+    // 真机日志 18:46:07：抖音开窗 84ms 就被 layer KVO 直接 tryPublish 成 Live（闸只加在
+    // pollLayersForGeneration 里，被 KVO 绕过了）⇒ presenter 永远拿不到 ⇒ 退回拼层路径，
+    // `sceneStack 构造 main=1/2` + `主栈=重挂` 两次，抖音「退出全屏卡加载/得滑一下」复现。
+    // 这里只挡不推进计数：pollLayers 的 0.08s 重试链会接上，闸开后再由它发布。
+    if (!_presenterResolved && _presenterWaitPolls < 25) {
+        if (!_kvoGateLogged) {
+            _kvoGateLogged = YES;
+            SLLog(@"[host] layer KVO 来早了 ⇒ 同样等 presenter（KVO 侧不发布）gen=%lu",
+                  (unsigned long)_generation);
+        }
+        return;
+    }
     // 同一组 layer（含仍是空 layers）不重复构造；等 layer 期间（Activating）也能直接推成 LIVE。
     [self tryPublishFromLayersForGeneration:_generation];
 }

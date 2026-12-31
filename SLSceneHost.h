@@ -38,6 +38,10 @@
 - (NSInteger)canvasRotation;
 /// 手动循环切换 原样 ⇒ 顺时针 90° ⇒ 逆时针 90° ⇒ 原样，返回切换后的模式
 - (NSInteger)cycleHostedCanvasRotation;
+/// v0.1.140：用户手动点了「退出横屏」⇒ 进入竖屏锁定（不再信「唯一 mask」兜底的横屏判定，
+/// 直到 App 真的回到只竖屏界面并稳定 1.5s）。哔哩哔哩退出全屏后 mask 长期停在 8，
+/// 靠 12s 宽限期不够 —— 一过期浮窗就被弹回横屏宽条。
+- (void)noteManualPortraitChoice;
 - (void)close;
 /// v0.1.70：同名 App 全屏去重关窗专用 —— 只解除保护并释放 presenter/宿主视图，
 /// 不把 scene 改回后台（此时系统已把同名 App 全屏激活，改后台会黑屏）。
