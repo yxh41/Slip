@@ -622,6 +622,8 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     CFAbsoluteTime _pendingLandscapeSince;
     // v0.1.145：手动退出待确认期间「App 还横着 ⇒ 先别切画布」日志限次
     BOOL _portraitGateLogged;
+    // v0.1.146：手动退出那条路已经写过一次竖屏契约 ⇒ 窗口切画布时不再重复写
+    BOOL _portraitContractWritten;
 }
 
 - (instancetype)init {
@@ -1187,11 +1189,14 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
     // mask 只竖屏不再当「已经退出」；实在不转就等 1.6s 超时兜底。
     if (_pendingPortraitExit) {
         UIInterfaceOrientation effNow = SLHostedEffectiveOrientation(_scene);
-        if (SLOrientationIsConcrete(effNow) && UIInterfaceOrientationIsLandscape(effNow)) {
+        BOOL lockLandscape = (maskNow != 0) &&
+            (maskNow & ((1u << UIInterfaceOrientationPortrait) |
+                        (1u << UIInterfaceOrientationPortraitUpsideDown))) == 0;
+        if ((SLOrientationIsConcrete(effNow) && UIInterfaceOrientationIsLandscape(effNow)) || lockLandscape) {
             if (!_portraitGateLogged) {
                 _portraitGateLogged = YES;
-                SLLog(@"[host] 手动退出待确认 ⇒ App 自己还是横屏（effective=%ld mask=%lu）⇒ 先不切画布，等它自己转竖 gen=%lu",
-                      (long)effNow, (unsigned long)maskNow, (unsigned long)gen);
+                SLLog(@"[host] 手动退出待确认 ⇒ App 还没退全屏（effective=%ld mask=%lu 锁横=%d）⇒ 先不切画布 gen=%lu",
+                      (long)effNow, (unsigned long)maskNow, (int)lockLandscape, (unsigned long)gen);
             }
             return;
         }
@@ -1443,6 +1448,7 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
     if (_state != SLHostStateLive || !_scene || !_hostedLandscape) return;
     _pendingPortraitExit = YES;
     _portraitGateLogged = NO;
+    _portraitContractWritten = YES;   // v0.1.146：这次写过了，窗口切画布时别再写第二遍
     SLLog(@"[host] 只手写竖屏契约（不切画布）⇒ 等 App 自己回竖屏，最多等 1.6s gen=%lu",
           (unsigned long)_generation);
     SLUpdateSceneSettings(_scene, YES, UIInterfaceOrientationPortrait);
@@ -1452,6 +1458,21 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
         if (gen != _generation || !_pendingPortraitExit) return;
         _pendingPortraitExit = NO;
         if (_state != SLHostStateLive || !_hostedLandscape) return;
+        NSUInteger mk = SLHostedClientMask(_scene);
+        BOOL lockLandscape = (mk != 0) &&
+            (mk & ((1u << UIInterfaceOrientationPortrait) |
+                   (1u << UIInterfaceOrientationPortraitUpsideDown))) == 0;
+        if (lockLandscape) {
+            // v0.1.146：App 仍「只支持横屏」（哔哩哔哩全屏播放器就是这样锁的）⇒ 它根本没退全屏。
+            // 硬把画布切成竖卡只会留下半坏状态（App 横屏全屏被旋转成竖的、全屏按钮点不动），
+            // 所以这里把契约回滚成横屏，浮窗保持横屏宽条（App 内容照常可操作，用它自己的退出键）。
+            _manualPortraitSticky = NO;
+            _portraitContractWritten = NO;
+            SLLog(@"[host] 手动退出 1.6s 超时：App 仍锁死横屏全屏（mask=%lu）⇒ 不硬切竖卡，回滚横屏契约（请用 App 自带退出全屏）gen=%lu",
+                  (unsigned long)mk, (unsigned long)gen);
+            SLUpdateSceneSettings(_scene, YES, _hostedOrientation);
+            return;
+        }
         SLLog(@"[host] 手动退出横屏 1.6s 超时（App 没自己回竖屏）⇒ 兜底通知窗口切竖屏 gen=%lu",
               (unsigned long)gen);
         id<SLSceneHostDelegate> d = self.delegate;
@@ -1528,7 +1549,18 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
         SLLog(@"[host] 横竖切换收尾重发栈 画布=%.0fx%.0f 横=%d gen=%lu",
               c.width, c.height, (int)_hostedLandscape, (unsigned long)settleGen);
     });
-    SLUpdateSceneSettings(_scene, YES, orientation);
+    if (!landscape && _portraitContractWritten) {
+        // v0.1.146：手动退出那条路（requestHostedPortraitExit）已经写过竖屏契约了，
+        // 这里再写一次就是「同一帧两次 updateSettings」。对照组（21:22:48.272 App 自带退出）只写了
+        // 一次（48.277），而 Slip 退出那条路写了两次（02.597 + 02.623）—— 抖音视频黑就是被这次多余
+        // 的写入打断的（它的播放器在退出全屏转场中不能再收到一次方向变更）。
+        _portraitContractWritten = NO;
+        SLLog(@"[host] 竖屏契约已写过 ⇒ 不再重复写第二次（对齐 App 自带退出只收一次）gen=%lu",
+              (unsigned long)_generation);
+    } else {
+        _portraitContractWritten = NO;
+        SLUpdateSceneSettings(_scene, YES, orientation);
+    }
     // v0.1.137：切完 0.5s / 1.2s 各踢一次「真尺寸变化」重排 —— 等价于用户手动点旋转按钮
     // （v0.1.136 光标：点三下回到「原样」画面就正常了，说明缺的是给远端 scene 的一次真实 size 变化，
     //   而不是转了多少度）。落点用同一套 applyHostedCanvasRotation，手动校准照样生效。
