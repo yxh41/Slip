@@ -1485,7 +1485,7 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
         __weak typeof(self) ws = self;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
-            SLSceneHost *ss = ws;
+            SLSceneSession *ss = ws;
             if (!ss || seq != sSLSplitCanvasSeq || ss->_state != SLHostStateLive ||
                 !ss->_scene || ss->_hostedLandscape ||
                 !CGSizeEqualToSize(ss->_splitCanvasSize, want)) return;
