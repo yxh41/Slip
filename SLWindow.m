@@ -1707,6 +1707,7 @@ static NSString *SLDismissFullscreenForSmallWindow(NSString *bundleId) {
     NSUInteger _keyboardSeq;
     BOOL _keyboardSeen;            // v0.1.100：最近一次场景发布里的键盘层存在状态（只处理变化）
     BOOL _keyboardDesired;         // v0.1.100：最近一次键盘过渡的目标（YES=铺满全屏 / NO=缩回浮卡）
+    BOOL _kbEarlyCanvasSwitch;     // v0.1.165：收键盘起手提前下发短屏契约期间，禁止 didPublishSceneStack 改卡片几何
     // v0.1.123：真横屏｜底角手势浮卡贴左（v0.1.124：避开灵动岛/刘海安全区）
     BOOL _openFromGesture;
     // v0.1.127：开窗入场动画（①手势起点弹出 / ②全屏缩回逆放大 / ③通用弹性入场 + ④内容淡入）
@@ -5767,6 +5768,14 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         }
         SLLog(@"[split] 键盘收起 ⇒ 快照缩入分屏槽位 槽=%ld 画布=%.0fx%.0f",
               (long)_slot, kbTargetCanvas.width, kbTargetCanvas.height);
+        // v0.1.165：提前把远端 Scene 契约切回短屏（此刻真内容仍被不透明快照盖住、alpha=0）。
+        // 旧版等 0.8s 弹簧到位才切，QQ 在 UIKeyboardWillHide 时按 390x844 排好后又被短屏推翻，
+        // 产生收键盘那一闪 + 输入框落到槽位外。提前切换让 App 在弹簧收缩期间完成短屏重排。
+        _kbEarlyCanvasSwitch = YES;
+        if (_session) [_session setSplitCanvas:kbTargetCanvas];
+        _kbEarlyCanvasSwitch = NO;
+        SLLog(@"[split] 键盘收起 ⇒ 提前下发短屏契约 槽=%ld 画布=%.0fx%.0f",
+              (long)_slot, kbTargetCanvas.width, kbTargetCanvas.height);
     }
     // 真横屏放大态：进入/退出都走专用过渡
     if (_kbLandscapeZoom || wantLandscapeZoom) {
@@ -6148,6 +6157,23 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     CGSize stackSize = stack.bounds.size;
     CGSize containerSize = [_card canvasSize];
     CGSize canvasNow = containerSize;
+    if (_kbEarlyCanvasSwitch) {
+        // v0.1.165：收键盘起手提前下发短屏契约触发的同步 republish —— 只更新已挂栈，
+        // 绝不动 _card.bounds/_canvasSize（弹簧 from/to 已按 390x844 算好，改动会错位）
+        if (stack != _mountedSceneStack || stack.superview != container) {
+            [_mountedSceneStack removeFromSuperview];
+            [_mountedKeyboardStack removeFromSuperview];
+            _mountedSceneStack = nil;
+            _mountedKeyboardStack = nil;
+            stack.frame = (CGRect){ CGPointZero, canvasNow };
+            stack.autoresizingMask = UIViewAutoresizingNone;
+            [container addSubview:stack];
+            _mountedSceneStack = stack;
+            _card.sceneContainer.alpha = 0.0;   // 仍藏在快照下
+        }
+        _keyboardSeen = (keyboardStack != nil);
+        return;
+    }
     if (_splitActive && stackSize.width > 1.0 && stackSize.height > 1.0) {
         // v0.1.151：分屏自适应画布 —— 画布就是槽位等比尺寸，卡片逻辑 bounds 直接等于画布（1:1），
         // 再整体等比缩到槽位；App 已经按这个短屏视口重排，卡片铺满槽位宽度。
@@ -6394,7 +6420,11 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
             //（它们的几何由那条路自己收尾；v0.1.150 日志 02:13:50 键盘全屏时把窗还原成右上挂靠卡就是踩了这里）
             BOOL takeover = (w->_keyboardFullscreen || w->_videoLandscape || w->_videoChromeHidden);
             if (!alive || takeover) { w->_preSplitVisualValid = NO; continue; }
-            if (w->_session) [w->_session setSplitCanvas:CGSizeZero];   // v0.1.151：画布回规范整屏
+            if (w->_session) {
+                [w->_session setSplitCanvas:CGSizeZero];   // v0.1.151：画布回规范整屏
+                // v0.1.165：只在真正退出分屏时补一次重排踢（弹键盘让位不在这里，避免误扰动全屏输入）
+                [w->_session sl_kickCanvasContract:SLSceneCanvasSize() tag:@"退出分屏画布重排踢"];
+            }
             // v0.1.158：退出分屏 ⇒ 卡片逻辑 bounds 复位到基准浮卡尺寸（分屏期间被设成短画布 390xH），
             // 否则后续浮卡按短画布基座计算会缩小/变形
             [UIView performWithoutAnimation:^{

@@ -36,6 +36,8 @@
 /// v0.1.151：双窗上下分屏的自适应画布 —— 按槽位等比下发短屏 frame，让 App 自己重排铺满卡片宽度；
 /// CGSizeZero 表示回规范整屏画布（390x844）。
 - (void)setSplitCanvas:(CGSize)size;
+/// v0.1.165：真·尺寸扰动踢一次宿主重排（同尺寸重复下发 settings.frame 是 no-op）。
+- (void)sl_kickCanvasContract:(CGSize)target tag:(NSString *)tag;
 /// v0.1.136：手动「画面转 90°」兜底（v0.1.135 的自动判定已撤）。
 /// 读当前模式：0 = 原样（默认，App 自己转）／1 = 顺时针 90°／-1 = 逆时针 90°
 - (NSInteger)canvasRotation;

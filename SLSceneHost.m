@@ -578,11 +578,6 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     }
 }
 
-/// v0.1.164：真实尺寸扰动踢（同尺寸重复下发 settings.frame 是 no-op，远端 Scene 不会重排）。
-@interface SLSceneSession ()
-- (void)sl_kickCanvasContract:(CGSize)target tag:(NSString *)tag;
-@end
-
 /// v0.1.35（D4 双窗口）：本类从全局单例改为「每窗口一条会话」，scene / layer / generation 全部留在会话内；
 /// 多会话由文件末尾的 SLSceneHost 管理器持有。
 @implementation SLSceneSession {
@@ -1505,14 +1500,8 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
                        dispatch_get_main_queue(), ^{
             [ws sl_kickCanvasContract:want tag:@"分屏画布重排踢"];
         });
-    } else if (old.width > 1.0) {
-        // 退出分屏回规范画布：同会话也要踢一次，避免底部安全区/toolbar 还停在短屏布局
-        __weak typeof(self) ws = self;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            [ws sl_kickCanvasContract:SLCanonicalSceneFrame().size tag:@"退出分屏画布重排踢"];
-        });
     }
+    (void)old;
 }
 
 /// v0.1.164：给远端 Scene 一次真实尺寸扰动（-10pt 高度，0.10s 后还原）再重发宿主栈，

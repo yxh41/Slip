@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.164）
+# 轻窗 Slip（PoC · v0.1.165）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -88,6 +88,11 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.165**：**收键盘提前下发短屏契约（三项残留问题的共同时序根因）**
+  - **根因**：v0.1.162~164 都在收键盘弹簧**到位后（≈0.8s）**才把远端 `settings.frame` 从 390×844 切回短屏；而 QQ 在 `UIKeyboardWillHide` 那一刻看到的仍是 390×844，先按整屏排好输入框/消息列表，0.8s 后被短屏契约推翻再排一次 —— 这一「先按 844 排、再按短屏重排」的迟到切换，同时制造了收键盘那一闪、输入框落到短槽位外、以及内容错位。
+  - **修复**：在 `键盘收起 ⇒ 快照缩入分屏槽位` 起手就提前下发 `setSplitCanvas:kbTargetCanvas`（此刻真内容仍被不透明快照盖住、alpha=0，弹簧 from/to 仍按 390×844 计算，`_kbEarlyCanvasSwitch` 禁止同步 `didPublishSceneStack` 改卡片几何），让 App 在整个 0.8s 收缩期间完成短屏重排，快照淡出时真内容已稳定。
+  - **顺带修复**：v0.1.164 的「退出分屏画布重排踢」被 `分屏中弹键盘 ⇒ setSplitCanvas:CGSizeZero` 误触发，在弹键盘全屏时多扰动一次 844→834→844；改为只在 `sl_refreshSplitLayout` 真正退出分屏时显式调用。
+  - **验收**：① 分屏收键盘内容平滑回槽位无闪；② QQ 输入框留在槽位底部、聊天记录不空白；③ 用完分屏再开浮窗底部完整。日志 `[split] 键盘收起 ⇒ 提前下发短屏契约`。
 - **v0.1.164**：**分屏回浮窗底部缺一块 + QQ 输入框消失/聊天空白 —— 真实尺寸扰动重排**
   - **v0.1.163 二次确认为何无效**：它在 0.35s 后重发的是同一个 `settings.frame`，而 `setFrame:` 对远端 Scene 而言同尺寸是 no-op（文件内 `kickHostedCanvasLayoutForGeneration` 已证实），宿主 App 不会重排。
   - **统一修法**：新增 `SLSceneSession -sl_kickCanvasContract:tag:` —— 给远端 `settings.frame` 一次真实高度扰动（-10pt），0.10s 后还原目标高度并重发宿主栈，强制远端 App 重跑布局契约（不切方向、不重建 presenter）。三处触发：① 分屏画布稳定后 0.30s（QQ 收键盘后按缓存 844 高回弹，输入框落到短槽位外 ⇒ 看不见；tableView contentOffset 错乱 ⇒ 上方空白）；② 同会话退出分屏回整屏画布；③ `sSLSplitCanvasEverUsed` 标记下，关一扇交还全屏后新会话以 390×844 LIVE 时补一次（远端仍按短屏安全区布局 ⇒ 浮窗底部工具栏被裁，拖角圆弧缩放触发重排才恢复的根因）。日志 `[host] 分屏画布重排踢` / `退出分屏画布重排踢` / `分屏后浮窗画布重排踢`。
