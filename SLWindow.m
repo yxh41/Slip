@@ -6988,17 +6988,19 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     }
 }
 
-/// v0.1.152：取消分屏占位（选择面板被关掉 / 没选中）⇒ 收起上半屏那扇窗，回到桌面。
+/// v0.1.167c：取消分屏占位（选择面板被关掉 / 没选中）⇒ 上半屏 App 交还真实全屏（不再关窗）。
 + (void)cancelSplitPendingAndCloseWindow {
-    if (!sSLSplitPending) return;   // 占位已经结束（选中了 App / 被别处收掉）⇒ 不再关窗
+    if (!sSLSplitPending) return;   // 占位已经结束（选中了 App / 被别处收掉）⇒ 不再处理
     NSInteger slot = sSLSplitPendingSlot;
-    SLWindow *pw = (slot >= 0) ? [self windowForSlot:slot] : nil;
-    SLLog(@"[split] 分屏占位 取消 ⇒ 收回上半屏窗口 槽=%ld", (long)slot);
+    SLLog(@"[split] 分屏占位 取消 ⇒ 上半屏 App 交还全屏 槽=%ld", (long)slot);
     sSLSplitPending = NO;
     sSLSplitPendingSlot = -1;
     sSLSplitPendingApplied = NO;
     sSLSplitSession = NO;
-    if (pw && pw->_open && !pw->_closing) [pw close];
+    // 复用「关一扇 ⇒ 另一扇交还全屏」的已验证路径：置交还标志 + 重算布局，
+    // goFull 分支会先把短画布复位成整屏，再弹簧铺满 + closeHandingBack:YES 交还真实全屏
+    sSLSplitCloseToFullscreen = YES;
+    [self sl_refreshSplitLayout:NO];
 }
 
 /// v0.1.152：上滑停顿（全屏 App 底部中段上滑并停住）⇒ 触发分屏 —— 该 App 收进上半屏占位，

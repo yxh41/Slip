@@ -570,7 +570,12 @@
     // v0.1.152：分屏占位 —— 面板就铺在指定矩形里（下方槽位），不居中、不留满屏遮罩
     CGRect ov = self.panelRectOverride;
     if (!CGRectIsEmpty(ov) && !CGRectIsNull(ov)) {
-        CGSize bs = CGSizeMake(round(MAX(ov.size.width, 200.0)), round(MAX(ov.size.height, 180.0)));
+        CGFloat w = round(MAX(ov.size.width, 200.0));
+        CGFloat h = round(MAX(ov.size.height, 180.0));
+        // v0.1.167c：分屏占位模式下弹键盘同样避让 —— 面板整体上移到键盘上方（顶边贴安全区、高度压缩到键盘可用区），
+        // 否则铺在下半屏槽位里的搜索框会被键盘盖住（早先这里直接 return，跳过了下面的 _kbHeightLimit 键盘适配）
+        if (_kbHeightLimit > 0.0) h = MIN(h, MAX(_kbHeightLimit, 220.0));
+        CGSize bs = CGSizeMake(w, h);
         if (!CGSizeEqualToSize(self.panel.bounds.size, bs)) self.panel.bounds = (CGRect){ CGPointZero, bs };
         if (self.panelMaterial && !CGRectEqualToRect(self.panelMaterial.frame, self.panel.bounds)) {
             self.panelMaterial.frame = self.panel.bounds;
@@ -578,7 +583,13 @@
         if (self.content && !CGRectEqualToRect(self.content.frame, self.panel.bounds)) {
             self.content.frame = self.panel.bounds;
         }
-        self.panel.center = CGPointMake(round(CGRectGetMidX(ov)), round(CGRectGetMidY(ov)));
+        if (_kbHeightLimit > 0.0) {
+            UIView *win = self.view.window;
+            CGFloat topPad = MAX((win ? win.safeAreaInsets.top : 54.0) + 4.0, 54.0);
+            self.panel.center = CGPointMake(round(CGRectGetMidX(ov)), round(topPad + h / 2.0));
+        } else {
+            self.panel.center = CGPointMake(round(CGRectGetMidX(ov)), round(CGRectGetMidY(ov)));
+        }
         return;
     }
     BOOL landscape = cs.width > cs.height;

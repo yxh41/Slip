@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.167b）
+# 轻窗 Slip（PoC · v0.1.167c）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -88,6 +88,10 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.167c**：**修「分屏占位 App 选择弹窗弹键盘不避让」+「取消占位交还全屏」**
+  - **弹窗键盘不避让（真机反馈）**：55 分屏占位时，下方「选择 App」面板铺在指定矩形里（`panelRectOverride` 非空），`layoutPopup` 走分屏占位分支直接 `return`，跳过了下面的 `_kbHeightLimit` 键盘适配 ⇒ 点搜索框弹键盘时面板不避让，键盘盖住搜索框。修复：分屏占位分支同样接入键盘避让——`_kbHeightLimit>0` 时面板高度压缩到 `MIN(h, MAX(_kbHeightLimit,220))`、顶边贴安全区、中心移到 `topPad + h/2`（整体上移到键盘上方）；键盘收起回原矩形中心。与居中态同款逻辑。
+  - **取消占位交还全屏（真机反馈）**：分屏占位没选 App 就关掉弹窗（点 ✕ / 点遮罩 / 下滑），此前 `cancelSplitPendingAndCloseWindow` 直接 `[pw close]` 把上半屏 App 关回桌面。改为复用「关一扇 ⇒ 另一扇交还全屏」的已验证路径：置 `sSLSplitCloseToFullscreen = YES` + `sl_refreshSplitLayout:`，goFull 分支先把短画布复位成整屏、再弹簧铺满 + `closeHandingBack:YES` 交还真实全屏。开头的 `if (!sSLSplitPending) return;` 保持，关开关路径（先清 pending 再收面板）仍不会误关窗。
+  - **验收**：① 55 分屏占位，点搜索框弹键盘 ⇒ 选择 App 面板整体上移到键盘上方，搜索框完整可见、可输入；收键盘回原位；② 占位中不选 App 直接关掉弹窗 ⇒ 上半屏 App 丝滑铺满交还真实全屏（不是被关掉回桌面）；③ 占位中选中第 2 个 App ⇒ 仍正常转入双窗上下分屏（交还全屏路径不触发）；④ 关分屏开关时关弹窗不误关上半屏 App。
 - **v0.1.167b**：**修「两竖窗误进混合双窗」——横屏判据收窄为 `_videoLandscape`**
   - **根因（真机日志 02:47:36.691）**：v0.1.167 的 `sl_splitIsLandscape` 用「卡片逻辑画布宽>高」当横屏窗判据；但等分分屏上半屏短画布是 390×346（宽本就大于高），被误判成横屏 ⇒ `l0(上卡)≠l1(下卡)` 成立 ⇒ 两竖窗被当成「一横一竖」误进混合双窗（形态=2），把上半屏压缩成 374×173 视频卡。`didPublishSceneStack` 里 `stackLandscape||containerLandscape` 同源误判（占位阶段 02:47:34.605 已出现 `混合横屏画布同步`）。
   - **修复**：横屏窗唯一可靠判据是 `_videoLandscape`（用户点「画面转 90°」进入的横屏视频态），删掉画布宽高比 fallback：`sl_splitIsLandscape` 直接 `return _videoLandscape;`；`didPublishSceneStack` 的横屏分支改用 `if (_videoLandscape)` 替代 `stackLandscape||containerLandscape`。两竖窗短画布 390×346 不再误判，等分上下分屏保持形态=1；真正的横屏视频窗（`_videoLandscape=YES`、画布 844×390）仍正确进混合。
