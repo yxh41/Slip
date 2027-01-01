@@ -5685,6 +5685,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     }
     // 真横屏放大态：进入/退出都走专用过渡
     if (_kbLandscapeZoom || wantLandscapeZoom) {
+        if (kbReturnSplit) [self sl_setSplitVeil:0.0 frame:CGRectZero];   // v0.1.158：不走弹簧 ⇒ 清掉刚设的收起遮瑕
         [self sl_animateKeyboardLandscapeZoom:expand];
         return;
     }
