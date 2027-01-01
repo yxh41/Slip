@@ -1309,12 +1309,7 @@ static BOOL sSLSplitSeamSnapBar = NO;        // 白条尺寸变化用回弹动�
 static const CGFloat SLSplitSeamStretchW = 18.0;   // 白条最大拉长增量（44 → 62）
 static const CGFloat SLSplitSeamStretchH = 2.6;    // 白条最大加粗增量（5 → 7.6）
 static BOOL sSLSplitSwapInProgress = NO;           // v0.1.166b：接缝轻扫换位进行中（换画布不补 0.3s 重排踢）
-static NSMutableArray *sSLSplitSwapGhosts = nil;   // v0.1.166b：换位过渡旧画面快照（滑移淡出用）
-
-static void SLSplitClearSwapGhosts(void) {
-    for (UIView *g in sSLSplitSwapGhosts) [g removeFromSuperview];
-    [sSLSplitSwapGhosts removeAllObjects];
-}
+static const NSTimeInterval SLSplitSwapDuration = 0.34;   // v0.1.166c：两窗卡片移动互换动画时长（秒）
 
 /// v0.1.166：上下互换后位于上槽的窗口槽位（0/1）
 static NSInteger SLSplitTopWindowSlot(void) {
@@ -1733,6 +1728,7 @@ static NSString *SLDismissFullscreenForSmallWindow(NSString *bundleId) {
     BOOL _keyboardSeen;            // v0.1.100：最近一次场景发布里的键盘层存在状态（只处理变化）
     BOOL _keyboardDesired;         // v0.1.100：最近一次键盘过渡的目标（YES=铺满全屏 / NO=缩回浮卡）
     BOOL _kbEarlyCanvasSwitch;     // v0.1.165：收键盘起手提前下发短屏契约期间，禁止 didPublishSceneStack 改卡片几何
+    BOOL _kbReturning;             // v0.1.166c：收键盘回分屏的弹簧过渡期间，禁止 didPublishSceneStack 改卡片几何（直到收尾换短画布）
     // v0.1.123：真横屏｜底角手势浮卡贴左（v0.1.124：避开灵动岛/刘海安全区）
     BOOL _openFromGesture;
     // v0.1.127：开窗入场动画（①手势起点弹出 / ②全屏缩回逆放大 / ③通用弹性入场 + ④内容淡入）
@@ -4278,6 +4274,8 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     _keyboardFullscreen = NO;
     _keyboardSeen = NO;
     _keyboardDesired = NO;
+    _kbEarlyCanvasSwitch = NO;
+    _kbReturning = NO;
     _keyboardSeq++;
     _kbLandscapeZoom = NO;
     _kbHasPrevFrame = NO;
@@ -5768,6 +5766,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         if (!_keyboardFullscreen || !_keyboardDesired) return; // 未展开或已在收起
     }
     [self sl_clearCollapseSnap];   // v0.1.159：新一次键盘过渡前清掉上一次收起的残留快照
+    _kbReturning = NO;
     // v0.1.151：分屏中弹键盘 ⇒ 本窗先退出分屏（画布回规范整屏、卡片落回浮卡位），再走下面的
     //「铺满全屏输入」弹簧 —— 键盘是画在 App 自己画布里的 keyboard layer（_UIKeyboardLayerHostView），
     // 只有整屏画布才让它落在屏幕底部；分屏短画布下键盘会被压进卡片里（v0.1.150 日志 02:13:50）。
@@ -5787,7 +5786,8 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         sSLSplitApplied = NO;
         sSLSplitSuspended = YES;
         if (sSLSplitSeamView) sSLSplitSeamView.hidden = YES;
-        if (_session) [_session setSplitCanvas:CGSizeZero];
+        // v0.1.166c：弹键盘回全屏画布同样不补 0.30s 重排踢（避免弹簧中段被尺寸扰动打断）
+        if (_session) [_session setSplitCanvas:CGSizeZero kick:NO];
         kbFromSplit = _splitCardFrame;
         if (_card.layer.mask) _card.layer.mask = nil;
         _splitCardFrame = CGRectZero;
@@ -5801,6 +5801,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         kbTargetSlot = (SLSplitPositionForWindowSlot(_slot) == 0) ? t : b;   // v0.1.166：交换上下后按位置取槽
         kbTargetCanvas = SLSplitCanvasForSlot(kbTargetSlot, SLSceneCanvasSize());
         kbReturnSplit = YES;
+        _kbReturning = YES;   // v0.1.166c：弹簧期间任何 republish 只更新已挂栈，不改卡片几何
         _splitCardFrame = kbTargetSlot;
         // v0.1.159：快照缩入（替代模糊遮瑕）—— 抓当前全屏内容快照，随卡片一起缩到槽位；
         // 底下真内容先隐，到位换短画布后淡出快照、淡入已正确重排的分屏内容（无压扁、无模糊残留）
@@ -5821,14 +5822,19 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         // v0.1.165：提前把远端 Scene 契约切回短屏（此刻真内容仍被不透明快照盖住、alpha=0）。
         // 旧版等 0.8s 弹簧到位才切，QQ 在 UIKeyboardWillHide 时按 390x844 排好后又被短屏推翻，
         // 产生收键盘那一闪 + 输入框落到槽位外。提前切换让 App 在弹簧收缩期间完成短屏重排。
+        // v0.1.166c：提前切短屏契约不再补 0.30s 重排踢（kick:NO）—— 真机日志显示该踢恰落在弹簧中段
+        // （≈起手后 0.30s + 0.10s），被不透明快照遮住仍会把卡片几何/变换改乱并在收尾前触发一次
+        // `托管画布切换 ⇒ 卡片逻辑=281x608` 与 `分屏画布重排踢`；短屏 frame 本身已是真实尺寸变化，
+        // App 会在弹簧期间自己重排，不需要额外扰动。
         _kbEarlyCanvasSwitch = YES;
-        if (_session) [_session setSplitCanvas:kbTargetCanvas];
+        if (_session) [_session setSplitCanvas:kbTargetCanvas kick:NO];
         _kbEarlyCanvasSwitch = NO;
         SLLog(@"[split] 键盘收起 ⇒ 提前下发短屏契约 槽=%ld 画布=%.0fx%.0f",
               (long)_slot, kbTargetCanvas.width, kbTargetCanvas.height);
     }
     // 真横屏放大态：进入/退出都走专用过渡
     if (_kbLandscapeZoom || wantLandscapeZoom) {
+        _kbReturning = NO;
         if (kbReturnSplit) [self sl_clearCollapseSnap];   // v0.1.159：不走弹簧 ⇒ 清掉刚设的收起快照
         [self sl_animateKeyboardLandscapeZoom:expand];
         return;
@@ -5950,6 +5956,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         SLWindow *ss = weakSelf;
         if (!ss || seq != ss->_keyboardSeq || !ss->_open || ss->_closing) return;
         if (!expand) {
+            ss->_kbReturning = NO;   // v0.1.166c：弹簧已到位，收尾换短画布起走正常 republish 路径
             ss->_keyboardFullscreen = NO;
             [SLWindow refreshWindowLevels];   // v0.1.154：退出全屏输入 ⇒ 恢复按活跃槽分层的常态
             if (kbReturnSplit) {
@@ -5964,7 +5971,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
                 ss->_mountedSceneStack.frame = (CGRect){ CGPointZero, kbTargetCanvas };
                 [ss->_card setNeedsLayout];
                 [ss->_card layoutIfNeeded];
-                if (ss->_session) [ss->_session setSplitCanvas:kbTargetCanvas];
+                if (ss->_session) [ss->_session setSplitCanvas:kbTargetCanvas kick:NO];
                 [ss applyCardVisualFrame:kbTargetSlot];
 
                 UIView *csnap = ss->_collapseSnap;
@@ -6207,9 +6214,10 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     CGSize stackSize = stack.bounds.size;
     CGSize containerSize = [_card canvasSize];
     CGSize canvasNow = containerSize;
-    if (_kbEarlyCanvasSwitch) {
+    if (_kbEarlyCanvasSwitch || _kbReturning) {
         // v0.1.165：收键盘起手提前下发短屏契约触发的同步 republish —— 只更新已挂栈，
         // 绝不动 _card.bounds/_canvasSize（弹簧 from/to 已按 390x844 算好，改动会错位）
+        // v0.1.166c：收键盘回分屏的弹簧过渡全程（`_kbReturning`）同样只更新已挂栈，不改卡片几何
         if (stack != _mountedSceneStack || stack.superview != container) {
             [_mountedSceneStack removeFromSuperview];
             [_mountedKeyboardStack removeFromSuperview];
@@ -6536,7 +6544,6 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         sSLSplitSeamSwiped = NO;
         sSLSplitSeamStretch = 0.0;
         sSLSplitSeamSnapBar = NO;
-        SLSplitClearSwapGhosts();
         (void)restored;
         return;
     }
@@ -6861,38 +6868,30 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
 }
 
 /// v0.1.166：接缝左右轻扫 ⇒ 交换上下两窗（不改比例；白条弹性回弹 + 过渡换位）。
-/// v0.1.166b：换位过渡改为「旧画面快照滑移淡出 + 下方新布局直接就位」——
-/// 旧版靠 `animated && canvasOK` 走 UIView 动画，但两槽画布高度常差 2~12pt（allow 不换画布 ⇒ canvasOK=NO）
-/// 或画布不同触发了 setSplitCanvas 同步重贴，结果快照/拉伸分支直接硬切，动画时有时无；
-/// 现在无论画布是否变化都稳定播 0.32s 过渡，且换画布时不再补 0.3s 重排踢。
+/// v0.1.166c：换位过渡改回「两窗卡片本体移动互换」并保证每次都播 ——
+/// 先抓两窗卡片当前呈现值（presentationLayer 的 position/bounds/transform），
+/// 再无动画落到互换后的终态（画布是否随槽位切换都走 `applyCardVisualFrame:` 同一终态），
+/// 最后给两窗 card.layer 显式加 CA 动画从旧呈现值平滑移到新槽位（0.34s ease-in-out）。
+/// 画布宽恒为 390 ⇒ 两窗 transform 缩放相同、仅 bounds 高与 position 插值，视觉即「两窗上下移动互换」。
 + (void)sl_splitSwipeSwap {
     if (!sSLSplitApplied) return;
-    if (!sSLSplitSwapGhosts) sSLSplitSwapGhosts = [NSMutableArray array];
-    SLSplitClearSwapGhosts();
-    // 1) 捕获两窗换位前的画面快照（挂在各自根视图最上层；快照不吃触摸）
-    SLWindow *gWin[2] = { nil, nil };
-    UIView *gView[2] = { nil, nil };
-    NSInteger gCount = 0;
-    for (NSInteger slot = 0; slot < SLMaxWindows && gCount < 2; slot++) {
+    // 1) 抓两窗换位前的呈现几何（中途再次轻扫时从当前动画帧续接，不跳回起点）
+    SLWindow *swWin[2] = { nil, nil };
+    CGPoint swPos[2] = { CGPointZero, CGPointZero };
+    CGRect swBounds[2] = { CGRectZero, CGRectZero };
+    CATransform3D swTf[2] = { CATransform3DIdentity, CATransform3DIdentity };
+    BOOL swValid[2] = { NO, NO };
+    NSInteger swCount = 0;
+    for (NSInteger slot = 0; slot < SLMaxWindows && swCount < 2; slot++) {
         SLWindow *w = [self windowForSlot:slot];
         if (!w || !w->_open || w->_closing || !w->_splitActive) continue;
-        UIView *root = w.rootViewController.view;
-        if (!root) continue;
-        UIView *ghost = [w sl_makeAspectGhostAtFrame:[w visualCardFrame]
-                                         contentSize:w->_card.sceneContainer.bounds.size
-                                        cornerRadius:w->_card.layer.cornerRadius];
-        if (!ghost) continue;
-        ghost.layer.borderWidth = 0.5;   // 与卡片描边一致，快照起帧无跳色
-        ghost.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.22].CGColor;
-        ghost.userInteractionEnabled = NO;
-        [root addSubview:ghost];
-        if (sSLSplitSeamView && sSLSplitSeamView.superview == root) {
-            [root bringSubviewToFront:sSLSplitSeamView];
-        }
-        [sSLSplitSwapGhosts addObject:ghost];
-        gWin[gCount] = w;
-        gView[gCount] = ghost;
-        gCount++;
+        CALayer *pl = w->_card.layer.presentationLayer ?: w->_card.layer;
+        swWin[swCount] = w;
+        swPos[swCount] = pl.position;
+        swBounds[swCount] = pl.bounds;
+        swTf[swCount] = pl.transform;
+        swValid[swCount] = YES;
+        swCount++;
     }
     // 2) 横向轻扫不改比例：丢弃拖动期间的预览比例缓存（回到存盘值）、清关闭区/遮瑕/白条弹性
     sSLSplitRatioCache = -1.0;
@@ -6913,25 +6912,41 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     [self sl_refreshSplitLayout:NO];
     sSLSplitSwapInProgress = NO;
     sSLSplitSeamSnapBar = NO;
-    // 4) 旧画面快照滑向新槽并淡出，露出下面已换好的新画面
-    for (NSInteger k = 0; k < gCount; k++) {
-        SLWindow *w = gWin[k];
-        UIView *ghost = gView[k];
-        if (!ghost.superview) continue;
-        CGRect newFrame = w ? [w visualCardFrame] : ghost.frame;
-        CGPoint newCenter = CGPointMake(CGRectGetMidX(newFrame), CGRectGetMidY(newFrame));
-        [UIView animateWithDuration:0.32 delay:0.0
-                            options:(UIViewAnimationOptionCurveEaseInOut |
-                                     UIViewAnimationOptionAllowUserInteraction |
-                                     UIViewAnimationOptionBeginFromCurrentState)
-                         animations:^{
-            ghost.center = newCenter;
-            ghost.alpha = 0.0;
-        } completion:^(BOOL finished) {
-            (void)finished;
-            [ghost removeFromSuperview];
-            [sSLSplitSwapGhosts removeObject:ghost];
-        }];
+    // 4) 两窗卡片本体从旧槽位平滑移动到互换后的新槽位（模型值已是终态，CA 动画从旧呈现值起步）
+    for (NSInteger k = 0; k < swCount; k++) {
+        if (!swValid[k]) continue;
+        SLWindow *w = swWin[k];
+        if (!w || !w->_open || w->_closing) continue;
+        CALayer *layer = w->_card.layer;
+        [layer removeAllAnimations];
+        CGPoint toPos = layer.position;
+        CGRect toBounds = layer.bounds;
+        CATransform3D toTf = layer.transform;
+        BOOL moved = !CGPointEqualToPoint(swPos[k], toPos) ||
+                     !CGRectEqualToRect(swBounds[k], toBounds) ||
+                     !CATransform3DEqualToTransform(swTf[k], toTf);
+        if (!moved) continue;
+        CAMediaTimingFunction *ease = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        CABasicAnimation *pa = [CABasicAnimation animationWithKeyPath:@"position"];
+        pa.fromValue = [NSValue valueWithCGPoint:swPos[k]];
+        pa.toValue = [NSValue valueWithCGPoint:toPos];
+        pa.duration = SLSplitSwapDuration;
+        pa.timingFunction = ease;
+        [layer addAnimation:pa forKey:@"slSwapPosition"];
+        CABasicAnimation *ba = [CABasicAnimation animationWithKeyPath:@"bounds"];
+        ba.fromValue = [NSValue valueWithCGRect:swBounds[k]];
+        ba.toValue = [NSValue valueWithCGRect:toBounds];
+        ba.duration = SLSplitSwapDuration;
+        ba.timingFunction = ease;
+        [layer addAnimation:ba forKey:@"slSwapBounds"];
+        if (!CATransform3DEqualToTransform(swTf[k], toTf)) {
+            CABasicAnimation *ta = [CABasicAnimation animationWithKeyPath:@"transform"];
+            ta.fromValue = [NSValue valueWithCATransform3D:swTf[k]];
+            ta.toValue = [NSValue valueWithCATransform3D:toTf];
+            ta.duration = SLSplitSwapDuration;
+            ta.timingFunction = ease;
+            [layer addAnimation:ta forKey:@"slSwapTransform"];
+        }
     }
 }
 

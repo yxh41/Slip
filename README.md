@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.166b）
+# 轻窗 Slip（PoC · v0.1.166c）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -88,6 +88,10 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.166c**：**修收键盘弹簧中段 `托管画布切换`（延迟重排踢）+ 换位动画改回「两窗卡片本体移动互换」**
+  - **键盘收起残留问题（真机日志 01:54:09.402）**：v0.1.165 收键盘起手提前下发短屏契约，但 `setSplitCanvas:` 默认 `kick:YES` 仍排了 0.30s 后的延迟重排踢；该踢恰落在弹簧中段（+0.40s）重发 Host 栈，此时 `_kbEarlyCanvasSwitch` 已复位、`_splitActive` 已被弹键盘清 NO ⇒ `didPublishSceneStack` 落进普通 else 分支打印 `托管画布切换 ⇒ 390xH 卡片逻辑=281x608` 并改写 `_card.bounds`/`_card.transform`，与弹簧动画竞争。修复：① 键盘过渡三处 `setSplitCanvas`（弹键盘回整屏 / 收键盘提前下发短屏 / 收尾换短屏）一律 `kick:NO`（短屏 frame 本身是真实尺寸变化，App 在弹簧期间已自行重排，无需额外扰动）；② 新增 `_kbReturning` 闸门，收键盘起手置 YES、弹簧到位收尾前清 NO，期间任何 republish 只更新已挂栈、不改卡片几何（沿用 `_kbEarlyCanvasSwitch` 分支）；关窗 / 横屏放大分流 / 重入均清零。
+  - **换位动画改回两窗移动互换**：撤回 v0.1.166b 的「快照滑移淡出」。`sl_splitSwipeSwap` 先抓两窗卡片当前呈现值（`presentationLayer` 的 `position/bounds/transform`，中途连扫从动画帧续接），再无动画落到互换终态（画布是否随槽位切换都经由 `applyCardVisualFrame:` 同一终态），最后给两窗 `_card.layer` 显式加 `CABasicAnimation`（position / bounds / transform，0.34s ease-in-out）从旧呈现值移到新槽位。两槽画布宽恒为 390 ⇒ `transform` 缩放相同，仅 bounds 高与 position 插值：卡片本体上下移动、高度同步伸缩到新槽位，无论高差 <12pt（不换画布）还是 >12pt（换画布）都稳定播放；换画布仍走 `kick:!sSLSplitSwapInProgress`（不补 0.3s 重排踢）。
+  - **验收**：① 分屏任意比例下接缝左/右轻扫，两窗卡片本体每次都 visibly 从旧槽平滑移到新槽（0.34s）；② 换位后 0.3s 内容不抖；③ 分屏收键盘全程无 `托管画布切换` / `分屏画布重排踢` 日志、弹簧顺滑到位；④ 调比例、拖顶/底关窗、弹收键盘回槽位行为不变。
 - **v0.1.166b**：**修「接缝左右轻扫交换上下」动画时有时无（稳定换位过渡）+ 换位后不再触发 0.3s 画布重排抖一下**
   - **根因（真机日志 01:52:23~01:54:39）**：轻扫换位走 `sl_refreshSplitLayout:YES`，但动画分支条件是 `animated && canvasOK`：① 两槽画布高度常差 2~12pt，`allow` 规则（高差 <12 不换画布）把 `canvasOK` 判为 NO ⇒ 落进无动画的 stretch 分支硬切；② 高差 >12 时 `setSplitCanvas` 同步回调 `didPublishSceneStack` 已用 `applyCardVisualFrameStretch` 把模型几何贴到新槽，随后 `UIView animate` 拍到的起点已是终态 ⇒ 同样无动画（只有画布凑巧相等时才有过渡，所以「有时有有时没」）。
   - **修复**：`sl_splitSwipeSwap` 改为「旧画面快照（`sl_makeAspectGhostAtFrame:`）+ 立即无动画落位新布局 + 旧快照 0.32s ease-in-out 从旧槽滑到新槽并淡出」；无论两窗画布是否相等 / 是否换画布都稳定播放；换位期间置 `sSLSplitSwapInProgress`，`sl_refreshSplitLayout:` 调 `setSplitCanvas:kick:NO`（`SLSceneHost` 新增 `setSplitCanvas:kick:`）——v0.1.166 真机日志显示每次换位后 0.30s 双窗各触发一次 `分屏画布重排踢`（`settings.frame` 390xH-10 → 390xH），内容在换位后再抖/闪一下，现已跳过；退出分屏清理残余快照。
