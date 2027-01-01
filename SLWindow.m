@@ -193,6 +193,10 @@ static NSInteger sSLActiveSlot = -1;
 + (void)sl_splitDragEnded;
 + (void)sl_splitResetRatio;
 + (void)sl_splitSwipeSwap;
++ (void)sl_splitMixedOffsetEnded;
++ (void)sl_splitMixedExitKeepingBig;
+- (BOOL)sl_splitIsLandscape;
+- (SLWindow *)sl_splitPeerWindow;
 - (void)sl_splitSeamPan:(UIPanGestureRecognizer *)g;
 - (void)sl_splitSeamTap:(UITapGestureRecognizer *)g;
 - (void)sl_splitPrepareFloatForLayout;
@@ -1310,6 +1314,12 @@ static const CGFloat SLSplitSeamStretchW = 18.0;   // 白条最大拉长增量�
 static const CGFloat SLSplitSeamStretchH = 2.6;    // 白条最大加粗增量（5 → 7.6）
 static BOOL sSLSplitSwapInProgress = NO;           // v0.1.166b：接缝轻扫换位进行中（换画布不补 0.3s 重排踢）
 static const NSTimeInterval SLSplitSwapDuration = 0.34;   // v0.1.166c：两窗卡片移动互换动画时长（秒）
+// ===== v0.1.167：混合双窗（横屏视频窗 374×173 + 竖屏大卡 374×598） =====
+static BOOL sSLSplitMixed = NO;                    // 当前生效布局=混合（一横一竖）
+static BOOL sSLSplitAppliedMixed = NO;             // 上次已套用的布局是否混合
+static CGFloat sSLSplitMixedOffset = 0.0;          // 混合态上下拖的 ±8pt 弹性偏移（不改比例）
+static const CGFloat SLSplitMixedElasticMax = 8.0; // 弹性偏移上限（pt）
+static CGRect sSLSplitSeamHitRectCache = CGRectZero;   // 当前接缝命中区（等分/混合统一缓存）
 
 /// v0.1.166：上下互换后位于上槽的窗口槽位（0/1）
 static NSInteger SLSplitTopWindowSlot(void) {
@@ -1409,11 +1419,43 @@ static CGSize SLSplitCanvasForSlot(CGRect slot, CGSize canonical) {
     return CGSizeMake(w, h);
 }
 
-/// 接缝把手命中区（逻辑屏坐标；比可见白条宽一圈，方便按住）
-static CGRect SLSplitSeamHitRect(CGSize screen, CGFloat ratio) {
-    CGRect top, bot, seam;
-    SLSplitSolveLayout(screen, ratio, &top, &bot, &seam);
-    return CGRectInset(seam, -SLSplitSeamHitPad * 1.5, -SLSplitSeamHitPad);
+/// v0.1.167：混合双窗几何 —— 一横一竖：视频卡（横屏窗，画布保持 844×390）高度按 16:9 等比算，
+/// 大卡（竖屏窗）吃掉剩余高度；默认视频在上 / 大卡在下，videoTop=NO 则大卡在上 / 视频在下；
+/// offset 为拖动中的 ±8pt 弹性偏移（只改两卡交界，不改比例）。
+static CGFloat SLSplitMixedVideoBaseH(CGSize screen) {
+    CGFloat w = screen.width - SLSplitSideMargin * 2.0;
+    CGSize vc = SLVideoLandscapeCanvasSize();
+    return round(w * vc.height / MAX(1.0, vc.width));
+}
+
+static void SLSplitSolveMixedLayout(CGSize screen, BOOL videoTop, CGFloat offset,
+                                    CGRect *outVideo, CGRect *outBig, CGRect *outSeam) {
+    CGFloat side = SLSplitSideMargin;
+    CGFloat top = SLSplitTopInsetForScreen(screen);
+    CGFloat bottom = SLSplitBottomMargin;
+    CGFloat gap = SLSplitSeamGap;
+    CGFloat avail = screen.height - top - bottom - gap;
+    if (avail < 120.0) avail = MAX(120.0, screen.height - gap);
+    CGFloat w = screen.width - side * 2.0;
+    CGFloat vh = SLSplitMixedVideoBaseH(screen) + offset;
+    if (vh < 90.0) vh = 90.0;
+    if (avail - vh < 120.0) vh = avail - 120.0;
+    CGFloat bh = avail - vh;
+    CGRect videoR, bigR;
+    if (videoTop) {
+        videoR = CGRectMake(side, top, w, vh);
+        bigR = CGRectMake(side, top + vh + gap, w, bh);
+    } else {
+        bigR = CGRectMake(side, top, w, bh);
+        videoR = CGRectMake(side, top + bh + gap, w, vh);
+    }
+    if (outVideo) *outVideo = videoR;
+    if (outBig) *outBig = bigR;
+    if (outSeam) {
+        CGFloat seamY = top + (videoTop ? vh : bh) + gap * 0.5;
+        *outSeam = CGRectMake(round(screen.width * 0.5 - SLSplitSeamBarW * 0.5),
+                              round(seamY - SLSplitSeamBarH * 0.5), SLSplitSeamBarW, SLSplitSeamBarH);
+    }
 }
 
 /// 接缝把手视图（透明命中层 + 中间 44x5 白条）懒建，挂在槽 0 窗根视图上（逻辑屏坐标，
@@ -1916,8 +1958,7 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     if (sSLSplitApplied && !sSLSplitSuspended && sSLSplitSeamView && !sSLSplitSeamView.hidden) {
         SLWindow *host = [self windowForSlot:0];
         if (host && host->_open && !host->_closing) {
-            CGSize scr = [host slScreenSize];
-            if (CGRectContainsPoint(SLSplitSeamHitRect(scr, SLSplitCurrentRatio()), point)) {
+            if (CGRectContainsPoint(sSLSplitSeamHitRectCache, point)) {
                 if (outKind) *outKind = SLControlKindSplitSeam;
                 return host;
             }
@@ -1991,6 +2032,7 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     sSLGlobalCtlVelocity = CGPointZero;
     sSLSplitSeamDragged = NO;   // v0.1.150：新的一根手指，接缝拖动标记先清零
     sSLSplitSeamSwiped = NO;    // v0.1.166：横向轻扫判定也清零
+    sSLSplitMixedOffset = 0.0;  // v0.1.167：混合态弹性偏移复位
     SLControlKind kind = SLControlKindNone;
     SLWindow *w = [self sl_controlWindowForPoint:point kind:&kind];
     if (!w) return;
@@ -2037,6 +2079,13 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
         }
         if (sSLSplitSeamSwiped) {
             sSLSplitSeamStretch = MIN(1.0, fabs(seamT.x) / 90.0);
+            [self sl_refreshSplitLayout:NO];
+            return;
+        }
+        if (sSLSplitMixed) {
+            // v0.1.167：混合态上下拖不改比例，只给 ±8pt 弹性偏移（松手按方向决定换位 / 退出 / 回弹）
+            sSLSplitMixedOffset = SLSplitMixedElasticMax * (seamT.y / (fabs(seamT.y) + 48.0));
+            sSLSplitSeamStretch = MIN(1.0, fabs(seamT.y) / 140.0);
             [self sl_refreshSplitLayout:NO];
             return;
         }
@@ -2090,6 +2139,7 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
         if (kind == SLControlKindSplitSeam) {
             // v0.1.150：接缝把手——真拖过 ⇒ 存盘；只是点按 ⇒ 比例回 0.50
             // v0.1.166：未进关闭区且横向轻扫（位移或速度门限，横向占优）⇒ 交换上下两窗（不改比例）
+            // v0.1.167：混合态左右 / 下滑 = 视频卡与大卡换位；上滑 = 退出双窗保留大卡；否则弹性回弹
             BOOL seamSwipe = NO;
             if (sSLSplitSeamDragged && !cancelled && sSLSplitCloseIntent == 0) {
                 if ((fabs(t.x) > 22.0 || (fabs(sSLGlobalCtlVelocity.x) > 240.0 && fabs(t.x) > 5.0)) &&
@@ -2097,7 +2147,23 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
                     seamSwipe = YES;
                 }
             }
-            if (sSLSplitSeamDragged && seamSwipe) [SLWindow sl_splitSwipeSwap];
+            if (sSLSplitMixed) {
+                BOOL wasDragged = sSLSplitSeamDragged;
+                sSLSplitSeamDragged = NO;
+                sSLSplitSeamSwiped = NO;
+                BOOL vSwipe = NO;
+                if (wasDragged && !cancelled &&
+                    (fabs(t.y) > 22.0 || (fabs(sSLGlobalCtlVelocity.y) > 240.0 && fabs(t.y) > 5.0)) &&
+                    fabs(t.y) > fabs(t.x)) {
+                    vSwipe = YES;
+                }
+                if (wasDragged && seamSwipe) [SLWindow sl_splitSwipeSwap];
+                else if (wasDragged && vSwipe && t.y < 0.0) [SLWindow sl_splitMixedExitKeepingBig];
+                else if (wasDragged && vSwipe) [SLWindow sl_splitSwipeSwap];
+                else if (wasDragged || cancelled || fabs(sSLSplitMixedOffset) > 0.01) {
+                    [SLWindow sl_splitMixedOffsetEnded];
+                }
+            } else if (sSLSplitSeamDragged && seamSwipe) [SLWindow sl_splitSwipeSwap];
             else if (sSLSplitSeamDragged) [SLWindow sl_splitDragEnded];
             else if (!cancelled) [SLWindow sl_splitResetRatio];
             sSLSplitSeamDragged = NO;
@@ -2140,8 +2206,7 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     if (sSLSplitApplied && !sSLSplitSuspended && sSLSplitSeamView && !sSLSplitSeamView.hidden) {
         SLWindow *host = [self windowForSlot:0];
         if (host) {
-            CGSize scr = [host slScreenSize];
-            if (CGRectContainsPoint(SLSplitSeamHitRect(scr, SLSplitCurrentRatio()), point)) return YES;
+            if (CGRectContainsPoint(sSLSplitSeamHitRectCache, point)) return YES;
         }
     }
     for (NSInteger slot = 0; slot < SLMaxWindows; slot++) {
@@ -3399,8 +3464,7 @@ static NSTimer *sSLDedupeTimer = nil;
     BOOL dockedNow = SLWindowStateIsDocked(_state);
     // v0.1.150：分屏接缝把手优先认领（接缝视图挂在槽 0 窗根视图上；槽 1 让位让触摸落到槽 0）
     if (sSLSplitApplied && !sSLSplitSuspended && sSLSplitSeamView && !sSLSplitSeamView.hidden) {
-        CGSize scr = [self slScreenSize];
-        if (CGRectContainsPoint(SLSplitSeamHitRect(scr, SLSplitCurrentRatio()), local)) {
+        if (CGRectContainsPoint(sSLSplitSeamHitRectCache, local)) {
             if (_slot == 0 && sSLSplitSeamView.superview == self.rootViewController.view) return sSLSplitSeamView;
             return nil;
         }
@@ -3898,16 +3962,39 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     CGRect splitFrame = CGRectZero;
     CGSize splitCanvas = SLSceneCanvasSize();
     if (sSLSplitSession && SLSplitEnabledSetting()) {
+        CGSize openScr = [self slScreenSize];
         CGRect t = CGRectZero, b = CGRectZero, sm = CGRectZero;
-        SLSplitSolveLayout([self slScreenSize], SLSplitCurrentRatio(), &t, &b, &sm);
+        SLSplitSolveLayout(openScr, SLSplitCurrentRatio(), &t, &b, &sm);
         if (sSLSplitPending && sSLSplitPendingSlot == _slot) {
             splitDirect = YES; splitFrame = t;
         } else if (sSLSplitPending && sSLSplitPendingSlot >= 0 && _slot != sSLSplitPendingSlot) {
-            splitDirect = YES; splitFrame = b;
+            // v0.1.167：占位窗已转横屏 ⇒ 第 2 窗直接落混合大卡槽
+            SLWindow *pw = (sSLSplitPendingSlot >= 0) ? [self windowForSlot:sSLSplitPendingSlot] : nil;
+            if (pw && [pw sl_splitIsLandscape]) {
+                CGRect vR = CGRectZero, bR = CGRectZero, sM = CGRectZero;
+                SLSplitSolveMixedLayout(openScr, !sSLSplitSwapped, 0.0, &vR, &bR, &sM);
+                splitDirect = YES; splitFrame = bR;
+            } else {
+                splitDirect = YES; splitFrame = b;
+            }
         } else if (!sSLSplitPending) {
             // v0.1.166：按是否上下互换决定本窗位置（上槽窗口槽位随 sSLSplitSwapped 变）
-            splitDirect = YES;
-            splitFrame = (SLSplitPositionForWindowSlot(_slot) == 0) ? t : b;
+            // v0.1.167：另一窗已横屏（混合）⇒ 新开竖屏窗落大卡槽
+            SLWindow *ow = nil;
+            for (NSInteger os = 0; os < SLMaxWindows; os++) {
+                SLWindow *cand = [SLWindow windowForSlot:os];
+                if (cand && cand != self && cand->_open && !cand->_closing) { ow = cand; break; }
+            }
+            if (ow && [ow sl_splitIsLandscape]) {
+                BOOL vTop = !sSLSplitSwapped;
+                CGRect vR = CGRectZero, bR = CGRectZero, sM = CGRectZero;
+                SLSplitSolveMixedLayout(openScr, vTop, 0.0, &vR, &bR, &sM);
+                splitDirect = YES;
+                splitFrame = vTop ? bR : vR;
+            } else {
+                splitDirect = YES;
+                splitFrame = (SLSplitPositionForWindowSlot(_slot) == 0) ? t : b;
+            }
         }
         if (splitDirect) {
             splitCanvas = SLSplitCanvasForSlot(splitFrame, SLSceneCanvasSize());
@@ -5777,6 +5864,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     CGRect kbTargetSlot = CGRectZero;
     CGSize kbTargetCanvas = CGSizeZero;
     CGSize kbSnapContent = CGSizeZero;   // v0.1.160：收键盘等比快照的内容尺寸（全屏画布）
+    BOOL kbMixedVideo = NO;              // v0.1.167：收键盘回混合态的横屏视频窗（画布保持 844x390，不改短画布）
     if (expand && _splitActive) {
         _splitActive = NO;
         _splitSlot = -1;
@@ -5796,10 +5884,25 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     // v0.1.156/157：收起时画布先保持 390x844，弹簧用非等比变换精确落到原分屏槽位；
     // 到位后才换短画布并恢复等比（视觉矩形不变），彻底消除「先缩浮卡再跳回」与高度突变。
     if (!expand && sSLSplitSuspended && sSLSplitSession) {
-        CGRect t = CGRectZero, b = CGRectZero, sm = CGRectZero;
-        SLSplitSolveLayout([self slScreenSize], SLSplitCurrentRatio(), &t, &b, &sm);
-        kbTargetSlot = (SLSplitPositionForWindowSlot(_slot) == 0) ? t : b;   // v0.1.166：交换上下后按位置取槽
-        kbTargetCanvas = SLSplitCanvasForSlot(kbTargetSlot, SLSceneCanvasSize());
+        CGSize kbs = [self slScreenSize];
+        SLWindow *kbPeer = [self sl_splitPeerWindow];
+        if (kbPeer && SLSplitEnabledSetting() &&
+            ([self sl_splitIsLandscape] != [kbPeer sl_splitIsLandscape])) {
+            // v0.1.167：混合双窗 ⇒ 按混合几何取槽位；横屏视频窗保持 844x390 画布
+            BOOL selfVideo = [self sl_splitIsLandscape];
+            BOOL videoTop = !sSLSplitSwapped;
+            CGRect vR = CGRectZero, bR = CGRectZero, sM = CGRectZero;
+            SLSplitSolveMixedLayout(kbs, videoTop, 0.0, &vR, &bR, &sM);
+            kbTargetSlot = selfVideo ? vR : bR;
+            kbTargetCanvas = selfVideo ? SLVideoLandscapeCanvasSize()
+                                       : SLSplitCanvasForSlot(kbTargetSlot, SLSceneCanvasSize());
+            kbMixedVideo = selfVideo;
+        } else {
+            CGRect t = CGRectZero, b = CGRectZero, sm = CGRectZero;
+            SLSplitSolveLayout(kbs, SLSplitCurrentRatio(), &t, &b, &sm);
+            kbTargetSlot = (SLSplitPositionForWindowSlot(_slot) == 0) ? t : b;   // v0.1.166：交换上下后按位置取槽
+            kbTargetCanvas = SLSplitCanvasForSlot(kbTargetSlot, SLSceneCanvasSize());
+        }
         kbReturnSplit = YES;
         _kbReturning = YES;   // v0.1.166c：弹簧期间任何 republish 只更新已挂栈，不改卡片几何
         _splitCardFrame = kbTargetSlot;
@@ -5827,7 +5930,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         // `托管画布切换 ⇒ 卡片逻辑=281x608` 与 `分屏画布重排踢`；短屏 frame 本身已是真实尺寸变化，
         // App 会在弹簧期间自己重排，不需要额外扰动。
         _kbEarlyCanvasSwitch = YES;
-        if (_session) [_session setSplitCanvas:kbTargetCanvas kick:NO];
+        if (_session && !kbMixedVideo) [_session setSplitCanvas:kbTargetCanvas kick:NO];
         _kbEarlyCanvasSwitch = NO;
         SLLog(@"[split] 键盘收起 ⇒ 提前下发短屏契约 槽=%ld 画布=%.0fx%.0f",
               (long)_slot, kbTargetCanvas.width, kbTargetCanvas.height);
@@ -5964,14 +6067,20 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
                 // 等宿主完成重排后再淡出快照、淡入真内容 —— 否则真内容会在「全屏旧内容被硬塞进
                 // 短画布」的错误帧上开始淡入，产生收键盘那一下「闪」。
                 ss->_splitActive = YES;
-                ss->_splitSlot = SLSplitPositionForWindowSlot(ss->_slot);   // v0.1.166：按交换后的上/下位置
+                if (kbMixedVideo) {
+                    BOOL selfLand = [ss sl_splitIsLandscape];
+                    BOOL videoTop = !sSLSplitSwapped;
+                    ss->_splitSlot = (selfLand == videoTop) ? 0 : 1;   // v0.1.167：混合态按视频/大卡位置
+                } else {
+                    ss->_splitSlot = SLSplitPositionForWindowSlot(ss->_slot);   // v0.1.166：按交换后的上/下位置
+                }
                 ss->_splitCardFrame = kbTargetSlot;
                 [ss->_card sl_setCanvasSize:kbTargetCanvas];
                 ss->_card.bounds = (CGRect){ CGPointZero, kbTargetCanvas };
                 ss->_mountedSceneStack.frame = (CGRect){ CGPointZero, kbTargetCanvas };
                 [ss->_card setNeedsLayout];
                 [ss->_card layoutIfNeeded];
-                if (ss->_session) [ss->_session setSplitCanvas:kbTargetCanvas kick:NO];
+                if (ss->_session && !kbMixedVideo) [ss->_session setSplitCanvas:kbTargetCanvas kick:NO];
                 [ss applyCardVisualFrame:kbTargetSlot];
 
                 UIView *csnap = ss->_collapseSnap;
@@ -6063,6 +6172,36 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     }
     if (!enable && !_videoLandscape) return;
     if (enable && _videoLandscape && orientation == _videoLandscapeOrientation) return;
+
+    // v0.1.167：混合双窗 —— 分屏会话中另一扇开着时，本窗转横屏不退分屏，直接按混合布局落位（视频卡 374×173）；
+    // 视频窗退出横屏则回等分分屏。托管画布仍由 setHostedLandscape 切 844×390 / 390×844。
+    SLWindow *peer = [self sl_splitPeerWindow];
+    if (peer && _splitActive && sSLSplitSession && SLSplitEnabledSetting()) {
+        _videoLandscapeSeq++;
+        if (enable) {
+            _videoLandscapeOrientation = orientation;
+            _autoDockPending = NO;
+            _autoDockSeq++;
+            _videoLandscape = YES;
+            _videoChromeHidden = NO;
+            [_rotateCanvasButton setTitle:@"画面转90°" forState:UIControlStateNormal];
+            [self syncChromeFrame];
+            [_session setHostedLandscape:YES orientation:orientation];
+            SLLog(@"[split] 混合双窗 ⇒ 横屏视频窗进入分屏（视频卡 374x173） 方向=%ld 槽=%ld",
+                  (long)orientation, (long)_slot);
+            [SLWindow sl_refreshSplitLayout:YES];
+        } else {
+            _videoLandscape = NO;
+            _videoLandscapeOrientation = UIInterfaceOrientationPortrait;
+            _videoChromeHidden = NO;
+            [_rotateCanvasButton setTitle:@"画面转90°" forState:UIControlStateNormal];
+            [self syncChromeFrame];
+            [_session setHostedLandscape:NO orientation:UIInterfaceOrientationPortrait];
+            SLLog(@"[split] 混合双窗 ⇒ 视频窗退出横屏，回等分分屏 槽=%ld", (long)_slot);
+            [SLWindow sl_refreshSplitLayout:NO];
+        }
+        return;
+    }
 
     NSUInteger seq = ++_videoLandscapeSeq;
     // v0.1.151：分屏画布先交还（回规范整屏 + 浮卡 bounds），横屏宽条动画才能按自己的画布算几何
@@ -6235,8 +6374,26 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     if (_splitActive && stackSize.width > 1.0 && stackSize.height > 1.0) {
         // v0.1.151：分屏自适应画布 —— 画布就是槽位等比尺寸，卡片逻辑 bounds 直接等于画布（1:1），
         // 再整体等比缩到槽位；App 已经按这个短屏视口重排，卡片铺满槽位宽度。
-        if (fabs(stackSize.width - containerSize.width) > 0.5 ||
-            fabs(stackSize.height - containerSize.height) > 0.5) {
+        BOOL stackLandscape = stackSize.width > stackSize.height + 1.0;
+        BOOL containerLandscape = containerSize.width > containerSize.height + 1.0;
+        if (stackLandscape || containerLandscape) {
+            // v0.1.167：混合双窗里的横屏视频窗（画布 844×390）不走短画布同步 —— 卡片逻辑 bounds 直接跟画布，
+            // 视觉落位由 sl_refreshSplitLayout 按混合槽位给（进入/退出横屏时调用方紧跟 refresh）
+            if (fabs(stackSize.width - containerSize.width) > 0.5 ||
+                fabs(stackSize.height - containerSize.height) > 0.5) {
+                [_card sl_setCanvasSize:stackSize];
+                canvasNow = stackSize;
+                [UIView performWithoutAnimation:^{
+                    _card.bounds = (CGRect){ CGPointZero, stackSize };
+                    stack.frame = (CGRect){ CGPointZero, stackSize };
+                    [_card setNeedsLayout];
+                    [_card layoutIfNeeded];
+                }];
+                SLLog(@"[split] 混合横屏画布同步 ⇒ 画布=%.0fx%.0f 槽=%ld",
+                      stackSize.width, stackSize.height, (long)_slot);
+            }
+        } else if (fabs(stackSize.width - containerSize.width) > 0.5 ||
+                   fabs(stackSize.height - containerSize.height) > 0.5) {
             [_card sl_setCanvasSize:stackSize];
             canvasNow = stackSize;
             [UIView performWithoutAnimation:^{
@@ -6377,6 +6534,23 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
 
 #pragma mark - v0.1.150 双窗上下分屏（V1：对半上下 + 接缝把手拖比例）
 
+/// v0.1.167：本窗当前是否处于「横屏窗」形态（横屏视频态，或分屏中卡片逻辑画布是 844×390 横画布）
+- (BOOL)sl_splitIsLandscape {
+    if (_videoLandscape) return YES;
+    if (!_splitActive) return NO;
+    CGSize b = _card.bounds.size;
+    return b.width > b.height + 1.0;
+}
+
+/// v0.1.167：另一扇已打开窗口（用于混合双窗判定：一横一竖）
+- (SLWindow *)sl_splitPeerWindow {
+    for (NSInteger slot = 0; slot < SLMaxWindows; slot++) {
+        SLWindow *w = [SLWindow windowForSlot:slot];
+        if (w && w != self && w->_open && !w->_closing) return w;
+    }
+    return nil;
+}
+
 /// 按「设置开关 + 上滑停顿发起的会话/占位 + 已开窗数 + 是否让位」重算分屏布局。
 ///  · v0.1.152：分屏只由「全屏 App 上滑停顿」发起（`openFullscreenAppAsSplit:` ⇒ `sSLSplitSession`），
 ///    不再靠两扇悬挂窗自动触发；占位期间（只开了上半屏那扇）下方弹 App 选择面板；
@@ -6423,10 +6597,19 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         }
     }
     BOOL want = settingOn && (sSLSplitSession || sSLSplitPending);
+    // v0.1.167：恰好一扇横屏、一扇竖屏 ⇒ 混合双窗（横屏视频窗 374×173 + 竖屏大卡 374×598）
+    BOOL l0 = (w0 && [w0 sl_splitIsLandscape]);
+    BOOL l1 = (w1 && [w1 sl_splitIsLandscape]);
+    BOOL mixedNow = (w0 && w1 && (l0 != l1));
     BOOL suspended = NO;
     if (SLDisplayRotationMode() != 0) suspended = YES;   // v0.1.151：系统真横屏不掺和分屏
-    if (w0 && (w0->_videoLandscape || w0->_keyboardFullscreen || w0->_videoChromeHidden)) suspended = YES;
-    if (w1 && (w1->_videoLandscape || w1->_keyboardFullscreen || w1->_videoChromeHidden)) suspended = YES;
+    if (w0 && (w0->_keyboardFullscreen || w0->_videoChromeHidden)) suspended = YES;
+    if (w1 && (w1->_keyboardFullscreen || w1->_videoChromeHidden)) suspended = YES;
+    if (!mixedNow) {
+        // 两竖走等分 V1；两横 / 占位期横屏保留 V1 让位规则（不混）
+        if (w0 && w0->_videoLandscape) suspended = YES;
+        if (w1 && w1->_videoLandscape) suspended = YES;
+    }
     sSLSplitSuspended = suspended;
 
     // v0.1.152：占位态（只有上半屏那一扇）—— 上卡铺满上半屏 + 下方弹 App 选择面板
@@ -6471,6 +6654,18 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
                 [w->_card setNeedsLayout];
                 [w->_card layoutIfNeeded];
                 [w sl_expandSplitToFullscreen];
+                restored = YES;
+                continue;
+            }
+            // v0.1.167：混合会话结束但横屏窗仍在横屏态 ⇒ 还原成居中横屏宽条（不再走等分还原）
+            if (alive && w->_videoLandscape && !w->_keyboardFullscreen && !w->_videoChromeHidden) {
+                w->_state = SLWindowStateFloat;
+                w->_preSplitVisualValid = NO;
+                CGSize cs = SLVideoLandscapeCardSize();
+                CGSize sz = [w slScreenSize];
+                CGRect lf = CGRectMake(round((sz.width - cs.width) / 2.0), round((sz.height - cs.height) / 2.0),
+                                       cs.width, cs.height);
+                [w applyCardVisualFrame:lf];
                 restored = YES;
                 continue;
             }
@@ -6544,6 +6739,10 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         sSLSplitSeamSwiped = NO;
         sSLSplitSeamStretch = 0.0;
         sSLSplitSeamSnapBar = NO;
+        sSLSplitMixed = NO;
+        sSLSplitAppliedMixed = NO;
+        sSLSplitMixedOffset = 0.0;
+        sSLSplitSeamHitRectCache = CGRectZero;
         (void)restored;
         return;
     }
@@ -6551,6 +6750,9 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         // v0.1.151：让位（横屏宽条 / 键盘全屏 / 系统真横屏）—— 只藏接缝、不还原几何、不换画布，
         // 条件解除后下一轮 refresh 会重新落位（v0.1.150 在第二轮把窗还原了导致键盘期状态全乱）
         sSLSplitApplied = NO;
+        sSLSplitMixed = NO;
+        sSLSplitMixedOffset = 0.0;
+        sSLSplitSeamHitRectCache = CGRectZero;
         if (sSLSplitSeamView) sSLSplitSeamView.hidden = YES;
         return;
     }
@@ -6558,33 +6760,86 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     // 生效：求解 + 落位
     CGFloat ratio = SLSplitCurrentRatio();
     CGSize scr = [w0 slScreenSize];
+    BOOL mixed = mixedNow;
+    sSLSplitMixed = mixed;
     CGRect topR = CGRectZero, botR = CGRectZero, seamR = CGRectZero;
-    SLSplitSolveLayout(scr, ratio, &topR, &botR, &seamR);
+    CGRect videoR = CGRectZero, bigR = CGRectZero;
+    BOOL videoTop = !sSLSplitSwapped;
+    if (mixed) {
+        SLSplitSolveMixedLayout(scr, videoTop, sSLSplitMixedOffset, &videoR, &bigR, &seamR);
+        topR = videoTop ? videoR : bigR;
+        botR = videoTop ? bigR : videoR;
+    } else {
+        SLSplitSolveLayout(scr, ratio, &topR, &botR, &seamR);
+        sSLSplitMixedOffset = 0.0;
+    }
     SLWindow *wins[2] = { w0, w1 };
     // v0.1.166：上下互换（sSLSplitSwapped）⇒ 窗口槽位 1 在上、槽位 0 在下
     NSInteger topIdx = sSLSplitSwapped ? 1 : 0;
     BOOL needs = !sSLSplitApplied ||
+                 mixed != sSLSplitAppliedMixed ||
                  fabs(sSLSplitAppliedRatio - ratio) > 0.0001 ||
                  !CGSizeEqualToSize(sSLSplitAppliedScreen, scr) ||
                  !CGRectEqualToRect(sSLSplitAppliedTop, topR) ||
                  !CGRectEqualToRect(sSLSplitAppliedBottom, botR) ||
                  !w0->_splitActive || !w1->_splitActive ||
-                 w0->_splitSlot != ((topIdx == 0) ? 0 : 1) ||
-                 w1->_splitSlot != ((topIdx == 1) ? 0 : 1) ||
+                 (!mixed && (w0->_splitSlot != ((topIdx == 0) ? 0 : 1) ||
+                             w1->_splitSlot != ((topIdx == 1) ? 0 : 1))) ||
                  sSLSplitCanvasStale;
     if (needs) {
         BOOL pushed = NO;
         for (NSInteger i = 0; i < 2; i++) {
             SLWindow *w = wins[i];
-            NSInteger winPos = (i == topIdx) ? 0 : 1;   // 0 = 上槽 / 1 = 下槽
-            CGRect slotRect = (winPos == 0) ? topR : botR;
+            BOOL wVideo = mixed ? ((i == 0) ? l0 : l1) : NO;
+            NSInteger winPos;
+            CGRect slotRect;
+            if (mixed) {
+                slotRect = wVideo ? videoR : bigR;
+                winPos = (slotRect.origin.y < (wVideo ? bigR.origin.y : videoR.origin.y)) ? 0 : 1;
+            } else {
+                winPos = (i == topIdx) ? 0 : 1;   // 0 = 上槽 / 1 = 下槽
+                slotRect = (winPos == 0) ? topR : botR;
+            }
             [w sl_splitPrepareFloatForLayout];
             w->_splitSlot = winPos;
             w->_splitCardFrame = slotRect;
+            if (mixed && wVideo) {
+                // v0.1.167：横屏视频窗画布保持 844×390（不写分屏短画布 / 不碰 settings / 不补重排踢）
+                CGSize cvV = SLVideoLandscapeCanvasSize();
+                CGSize curV = [w->_card canvasSize];
+                if (fabs(curV.width - cvV.width) > 0.5 || fabs(curV.height - cvV.height) > 0.5) {
+                    [UIView performWithoutAnimation:^{
+                        [w->_card sl_setCanvasSize:cvV];
+                        w->_card.bounds = (CGRect){ CGPointZero, cvV };
+                        w->_card.sceneContainer.bounds = (CGRect){ CGPointZero, cvV };
+                        if (w->_mountedSceneStack) w->_mountedSceneStack.frame = (CGRect){ CGPointZero, cvV };
+                        [w->_card setNeedsLayout];
+                        [w->_card layoutIfNeeded];
+                    }];
+                }
+                if (animated) {
+                    [UIView animateWithDuration:0.25 delay:0.0
+                                        options:(UIViewAnimationOptionBeginFromCurrentState |
+                                                 UIViewAnimationOptionCurveEaseOut)
+                                     animations:^{ [w applyCardVisualFrame:slotRect]; }
+                                     completion:nil];
+                } else {
+                    [w applyCardVisualFrame:slotRect];
+                }
+                continue;
+            }
             // v0.1.151：画布随槽位自适应（宽=390，高=390×槽高/槽宽）⇒ App 按短屏视口重排，卡片铺满槽位宽度
             // v0.1.152：**拖动中不换画布**（换一次画布＝两份 App 全量重排，是 v0.1.151 拖动卡顿的根因），
             // 拖动时只把卡片非等比拉伸铺满槽位；松手后这里才补一次画布并回到等比落位（不拉伸）。
-            CGSize cv = SLSplitCanvasForSlot(slotRect, SLSceneCanvasSize());
+            CGSize cv;
+            if (mixed) {
+                // 大卡画布按基准（弹性偏移=0）的槽位求，拖动 ±8pt 不换画布
+                CGRect vb = CGRectZero, bb = CGRectZero, sb = CGRectZero;
+                SLSplitSolveMixedLayout(scr, videoTop, 0.0, &vb, &bb, &sb);
+                cv = SLSplitCanvasForSlot(bb, SLSceneCanvasSize());
+            } else {
+                cv = SLSplitCanvasForSlot(slotRect, SLSceneCanvasSize());
+            }
             CGSize cur = [w->_card canvasSize];
             BOOL allow = !sSLSplitSeamDragged;
             // v0.1.154：微调比例（目标画布高差 <12pt）不换画布 —— 省掉两份 App 同步重排，
@@ -6617,29 +6872,39 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
             }
         }
         // v0.1.154：只有拖动中才欠画布；松手后无论是补了画布还是微小调整接受拉伸，都不再欠
-        sSLSplitCanvasStale = sSLSplitSeamDragged;
+        sSLSplitCanvasStale = mixed ? NO : sSLSplitSeamDragged;
         (void)pushed;
         sSLSplitAppliedRatio = ratio;
         sSLSplitAppliedScreen = scr;
         sSLSplitAppliedTop = topR;
         sSLSplitAppliedBottom = botR;
+        sSLSplitAppliedMixed = mixed;
         if (!sSLSplitSeamDragged && sSLSplitLayoutLogCount < 24) {
             sSLSplitLayoutLogCount++;
-            SLWindow *topWin = wins[topIdx];
-            SLWindow *botWin = wins[1 - topIdx];
-            SLLog(@"[split] 分屏布局 形态=1 比例=%.2f 上卡=(%.0f,%.0f;%.0fx%.0f) 下卡=(%.0f,%.0f;%.0fx%.0f)",
-                  ratio,
-                  CGRectGetMinX(topWin->_splitCardFrame), CGRectGetMinY(topWin->_splitCardFrame),
-                  CGRectGetWidth(topWin->_splitCardFrame), CGRectGetHeight(topWin->_splitCardFrame),
-                  CGRectGetMinX(botWin->_splitCardFrame), CGRectGetMinY(botWin->_splitCardFrame),
-                  CGRectGetWidth(botWin->_splitCardFrame), CGRectGetHeight(botWin->_splitCardFrame));
+            if (mixed) {
+                SLLog(@"[split] 分屏布局 形态=2 视频=(%.0f,%.0f;%.0fx%.0f) 大卡=(%.0f,%.0f;%.0fx%.0f) 视频在上=%d",
+                      CGRectGetMinX(videoR), CGRectGetMinY(videoR),
+                      CGRectGetWidth(videoR), CGRectGetHeight(videoR),
+                      CGRectGetMinX(bigR), CGRectGetMinY(bigR),
+                      CGRectGetWidth(bigR), CGRectGetHeight(bigR), videoTop ? 1 : 0);
+            } else {
+                SLWindow *topWin = wins[topIdx];
+                SLWindow *botWin = wins[1 - topIdx];
+                SLLog(@"[split] 分屏布局 形态=1 比例=%.2f 上卡=(%.0f,%.0f;%.0fx%.0f) 下卡=(%.0f,%.0f;%.0fx%.0f)",
+                      ratio,
+                      CGRectGetMinX(topWin->_splitCardFrame), CGRectGetMinY(topWin->_splitCardFrame),
+                      CGRectGetWidth(topWin->_splitCardFrame), CGRectGetHeight(topWin->_splitCardFrame),
+                      CGRectGetMinX(botWin->_splitCardFrame), CGRectGetMinY(botWin->_splitCardFrame),
+                      CGRectGetWidth(botWin->_splitCardFrame), CGRectGetHeight(botWin->_splitCardFrame));
+            }
         }
     }
     UIView *seam = SLSplitSeamHostView(w0);
     if (seam) {
         if (seam.superview) [seam.superview bringSubviewToFront:seam];
         seam.hidden = NO;
-        CGRect seamHit = SLSplitSeamHitRect(scr, ratio);
+        CGRect seamHit = CGRectInset(seamR, -SLSplitSeamHitPad * 1.5, -SLSplitSeamHitPad);
+        sSLSplitSeamHitRectCache = seamHit;
         if (!CGRectEqualToRect(seam.frame, seamHit)) seam.frame = seamHit;
         if (sSLSplitSeamBar) {
             // v0.1.166：白条随拖动拉长/加粗（44×5 → 62×7.6），松手/轻扫后 0.22s 弹性回弹
@@ -6904,6 +7169,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         if (w && w->_open && !w->_closing) [w sl_setSplitVeil:0.0 frame:CGRectZero];
     }
     sSLSplitSwapped = !sSLSplitSwapped;
+    sSLSplitMixedOffset = 0.0;
     sSLSplitSeamStretch = 0.0;
     sSLSplitSeamSnapBar = YES;
     SLLog(@"[split] 接缝轻扫左右 ⇒ 交换上下");
@@ -6950,9 +7216,52 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     }
 }
 
-/// 点按接缝把手 ⇒ 比例回 0.50（并存盘）。
+/// v0.1.167：混合态接缝上下拖松手（未到换位/退出阈值）⇒ 弹性偏移回弹到 0（并触发动画回落）。
++ (void)sl_splitMixedOffsetEnded {
+    if (!sSLSplitMixed) return;
+    sSLSplitMixedOffset = 0.0;
+    sSLSplitSeamStretch = 0.0;
+    sSLSplitSeamSnapBar = YES;
+    [self sl_refreshSplitLayout:YES];
+    sSLSplitSeamSnapBar = NO;
+}
+
+/// v0.1.167：混合态接缝上滑 ⇒ 退出双窗、保留竖屏大卡（关掉横屏视频窗，大卡丝滑交还全屏）。
++ (void)sl_splitMixedExitKeepingBig {
+    if (!sSLSplitMixed) return;
+    SLWindow *video = nil;
+    for (NSInteger slot = 0; slot < SLMaxWindows; slot++) {
+        SLWindow *w = [self windowForSlot:slot];
+        if (!w || !w->_open || w->_closing) continue;
+        if ([w sl_splitIsLandscape]) { video = w; break; }
+    }
+    if (!video) return;
+    SLLog(@"[split] 混合态接缝上滑 ⇒ 退出双窗保留大卡 槽=%ld", (long)video->_slot);
+    sSLSplitMixedOffset = 0.0;
+    sSLSplitSeamDragged = NO;
+    sSLSplitSeamSwiped = NO;
+    sSLSplitSeamStretch = 0.0;
+    sSLSplitSeamSnapBar = YES;
+    sSLSplitRatioCache = -1.0;
+    sSLSplitCloseIntent = 0;
+    [self sl_splitUpdateCloseVisual:0];
+    for (NSInteger slot = 0; slot < SLMaxWindows; slot++) {
+        SLWindow *w = [self windowForSlot:slot];
+        if (w && w->_open && !w->_closing) [w sl_setSplitVeil:0.0 frame:CGRectZero];
+    }
+    sSLSplitCloseToFullscreen = YES;   // 关掉视频窗后，另一半大卡丝滑铺满全屏
+    [video close];
+    [self sl_refreshSplitLayout:NO];
+    sSLSplitSeamSnapBar = NO;
+}
+
+/// 点按接缝把手 ⇒ 比例回 0.50（并存盘）；混合态不改比例，只清弹性偏移。
 + (void)sl_splitResetRatio {
     if (!sSLSplitApplied) return;
+    if (sSLSplitMixed) {
+        if (fabs(sSLSplitMixedOffset) > 0.01) [self sl_splitMixedOffsetEnded];
+        return;
+    }
     sSLSplitRatioCache = -1.0;
     SLSplitSaveRatio(0.5);
     SLLog(@"[split] 接缝点按 ⇒ 比例回 0.50");
@@ -6986,6 +7295,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     if (g.state == UIGestureRecognizerStateBegan) {
         sSLSplitSeamDragged = YES;
         sSLSplitSeamSwiped = NO;
+        sSLSplitMixedOffset = 0.0;
         SLLog(@"[split] 接缝开始拖动 于=(%.0f,%.0f)", p.x, p.y);
     } else if (g.state == UIGestureRecognizerStateChanged) {
         sSLSplitSeamDragged = YES;
@@ -6995,6 +7305,13 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         }
         if (sSLSplitSeamSwiped) {
             sSLSplitSeamStretch = MIN(1.0, fabs(tr.x) / 90.0);
+            [SLWindow sl_refreshSplitLayout:NO];
+            return;
+        }
+        if (sSLSplitMixed) {
+            // v0.1.167：混合态上下拖不改比例，只给 ±8pt 弹性偏移
+            sSLSplitMixedOffset = SLSplitMixedElasticMax * (tr.y / (fabs(tr.y) + 48.0));
+            sSLSplitSeamStretch = MIN(1.0, fabs(tr.y) / 140.0);
             [SLWindow sl_refreshSplitLayout:NO];
             return;
         }
@@ -7008,6 +7325,25 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
             (fabs(tr.x) > 22.0 || (fabs(v.x) > 240.0 && fabs(tr.x) > 5.0)) &&
             fabs(tr.x) > fabs(tr.y)) {
             swipe = YES;
+        }
+        if (sSLSplitMixed) {
+            BOOL wasDragged = sSLSplitSeamDragged;
+            sSLSplitSeamDragged = NO;
+            sSLSplitSeamSwiped = NO;
+            BOOL vSwipe = NO;
+            if (g.state == UIGestureRecognizerStateEnded && wasDragged &&
+                (fabs(tr.y) > 22.0 || (fabs(v.y) > 240.0 && fabs(tr.y) > 5.0)) &&
+                fabs(tr.y) > fabs(tr.x)) {
+                vSwipe = YES;
+            }
+            if (wasDragged && swipe) [SLWindow sl_splitSwipeSwap];
+            else if (wasDragged && vSwipe && tr.y < 0.0) [SLWindow sl_splitMixedExitKeepingBig];
+            else if (wasDragged && vSwipe) [SLWindow sl_splitSwipeSwap];
+            else if (wasDragged || g.state == UIGestureRecognizerStateCancelled ||
+                     fabs(sSLSplitMixedOffset) > 0.01) {
+                [SLWindow sl_splitMixedOffsetEnded];
+            }
+            return;
         }
         if (swipe) [SLWindow sl_splitSwipeSwap];
         else [SLWindow sl_splitDragEnded];

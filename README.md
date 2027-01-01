@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.166c）
+# 轻窗 Slip（PoC · v0.1.167）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -88,6 +88,13 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.167**：**混合双窗（一横一竖）+ 接缝三向手势 + 横屏互通（B2 形态）**
+  - **混合双窗**：分屏会话中恰好一扇「横屏窗」、一扇「竖屏窗」时，自动从等分上下分屏（形态=1）切换为混合布局（形态=2）——横屏视频卡 374×173（16:9 等比）在上、竖屏大卡 374×598 在下，缝 10pt。判定 `sl_splitIsLandscape`（`_videoLandscape` 或分屏卡片逻辑画布宽>高）；`SLSplitSolveMixedLayout` 求解混合几何（`SLSplitMixedVideoBaseH` = 卡宽 × 844/390 反比，视频高 clamp ≥90、大卡高 ≥120）。横屏视频窗画布**保持 844×390 不动**（不写分屏短画布 / 不碰 settings / 不补 0.3s 重排踢），大卡画布按大卡槽位自适应短屏（`SLSplitCanvasForSlot`）。等分态仍是形态=1，两横 / 两竖自动回退 V1；占位期横屏仍走 V1 让位规则。
+  - **接缝三向手势（混合态）**：① 左右轻扫 = 视频卡与大卡换位（`sl_splitSwipeSwap` 翻转 `sSLSplitSwapped` ⇒ `videoTop` 翻转，复用两窗卡片移动互换动画）；② 上滑（纵向位移>22pt 或纵向速度>240pt/s 且纵向占优、t.y<0）= 退出双窗保留大卡（`sl_splitMixedExitKeepingBig`：关掉横屏视频窗 + `sSLSplitCloseToFullscreen` ⇒ 大卡丝滑交还全屏）；③ 下滑 = 换位（同左右，方向容错）；④ 上下慢拖不改比例，只给 ±8pt 弹性偏移（`SLSplitMixedElasticMax`，`SLSplitSolveMixedLayout` 的 `offset` 参数），松手 `sl_splitMixedOffsetEnded` 回弹。点按接缝在混合态只清弹性偏移、不改比例。全局通道与本地 pan 两路都实现。
+  - **横屏互通**：分屏中某窗 `sl_setVideoLandscape:YES` 且存在 peer 且会话中 ⇒ 不再走「视频横屏接管 ⇒ 本窗退出分屏画布」，直接 `_videoLandscape=YES` + `setHostedLandscape:YES` + `sl_refreshSplitLayout:YES` 进入混合布局；`sl_setVideoLandscape:NO` 回等分分屏。混合会话结束但横屏窗仍在横屏态 ⇒ 还原成居中横屏宽条（不再走等分还原）。
+  - **键盘收尾**：收键盘回分屏时若两窗一横一竖 ⇒ 按混合几何取槽位，横屏视频窗画布保持 844×390（`kbMixedVideo` 跳过 `setSplitCanvas`），竖屏窗按大卡槽位切短画布；收尾 `_splitSlot` 按 `视频在上?` 判定（`selfLand==videoTop`）。`didPublishSceneStack` 对横屏画布（`stackLandscape||containerLandscape`）只更新画布、不做短画布 stretch 贴位。
+  - **开窗直达**：分屏会话开窗 / 占位第 2 窗时，若另一窗已横屏 ⇒ 新竖屏窗直接落混合大卡槽（`SLSplitSolveMixedLayout` 求 `bR`）。
+  - **验收**：① 分屏里把某窗转横屏 ⇒ 自动切成「视频卡上 + 大卡下」，视频画面不变形、16:9 比例正确；② 接缝左右轻扫 / 下滑 ⇒ 视频卡与大卡换位（两窗移动互换动画）；③ 接缝上滑 ⇒ 关掉视频窗、大卡丝滑铺满全屏；④ 接缝上下慢拖只轻微弹性位移、松手回弹；⑤ 混合态弹收键盘、退出横屏回等分、退出分屏回浮窗均正常。日志 `[split] 分屏布局 形态=2`、`[split] 混合双窗 ⇒ 横屏视频窗进入分屏`、`[split] 混合态接缝上滑 ⇒ 退出双窗保留大卡`、`[split] 混合横屏画布同步`。
 - **v0.1.166c**：**修收键盘弹簧中段 `托管画布切换`（延迟重排踢）+ 换位动画改回「两窗卡片本体移动互换」**
   - **键盘收起残留问题（真机日志 01:54:09.402）**：v0.1.165 收键盘起手提前下发短屏契约，但 `setSplitCanvas:` 默认 `kick:YES` 仍排了 0.30s 后的延迟重排踢；该踢恰落在弹簧中段（+0.40s）重发 Host 栈，此时 `_kbEarlyCanvasSwitch` 已复位、`_splitActive` 已被弹键盘清 NO ⇒ `didPublishSceneStack` 落进普通 else 分支打印 `托管画布切换 ⇒ 390xH 卡片逻辑=281x608` 并改写 `_card.bounds`/`_card.transform`，与弹簧动画竞争。修复：① 键盘过渡三处 `setSplitCanvas`（弹键盘回整屏 / 收键盘提前下发短屏 / 收尾换短屏）一律 `kick:NO`（短屏 frame 本身是真实尺寸变化，App 在弹簧期间已自行重排，无需额外扰动）；② 新增 `_kbReturning` 闸门，收键盘起手置 YES、弹簧到位收尾前清 NO，期间任何 republish 只更新已挂栈、不改卡片几何（沿用 `_kbEarlyCanvasSwitch` 分支）；关窗 / 横屏放大分流 / 重入均清零。
   - **换位动画改回两窗移动互换**：撤回 v0.1.166b 的「快照滑移淡出」。`sl_splitSwipeSwap` 先抓两窗卡片当前呈现值（`presentationLayer` 的 `position/bounds/transform`，中途连扫从动画帧续接），再无动画落到互换终态（画布是否随槽位切换都经由 `applyCardVisualFrame:` 同一终态），最后给两窗 `_card.layer` 显式加 `CABasicAnimation`（position / bounds / transform，0.34s ease-in-out）从旧呈现值移到新槽位。两槽画布宽恒为 390 ⇒ `transform` 缩放相同，仅 bounds 高与 position 插值：卡片本体上下移动、高度同步伸缩到新槽位，无论高差 <12pt（不换画布）还是 >12pt（换画布）都稳定播放；换画布仍走 `kick:!sSLSplitSwapInProgress`（不补 0.3s 重排踢）。
