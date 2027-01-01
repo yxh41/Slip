@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.159）
+# 轻窗 Slip（PoC · v0.1.160）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -87,6 +87,12 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 `mszhangopopop/gracesplit`（收纳条形态）。
 
 ## 逐版记录
+
+- **v0.1.160**：**分屏收键盘/拉回全屏的内容快照改「等比裁切」，彻底消除压扁/拉长变形**
+  - **根因**：收键盘（全屏 390×844 → 分屏槽位 374×378）与拉回全屏（374×378 → 390×844）两个过渡都用 `snapshotViewAfterScreenUpdates` 快照 + autoresizing 拉伸（scaleToFill），宽度几乎不变、高度却差一倍多，内容被纵向压扁/拉长，到位换画布后才恢复正常（用户反馈「变直角窗收缩、内容被压扁后图标才正常」「拉回全屏被拉变形后才恢复」）。
+  - **收键盘改等比缩入**：新增 `sl_makeAspectGhostAtFrame:contentSize:cornerRadius:` 等比快照——快照按「宽度对齐、顶部对齐、底部裁切」布局（`SL_LayoutAspectContent`），从全屏缩到扁宽槽位时内容始终保持 390:844 宽高比、只裁底部；动画用 `SL_SetAspectGhost` 同步重排（不再是 `csnap.frame = kbTargetSlot` 的 scaleToFill）。
+  - **拉回全屏改等比放大**：`closeHandingBack` 的 Expand 分支改用等比快照，放大铺满宽度、顶部对齐，底部由既有黑垫过渡、0.04s 后交还真实全屏；浮卡→全屏因比例一致不受影响。
+  - **验收**：① 分屏收键盘内容平滑等比缩入槽位、图标全程不变形；② 拉回全屏内容不再被纵向拉长、放大过程不变形；③ 把手下滑交还全屏（浮卡→全屏）仍无缝。
 
 - **v0.1.159**：**分屏拉全屏改为「交还真实全屏」+ 收键盘改「快照缩入」**
   - **分屏拉全屏不再是浮窗**：v0.1.158 关掉一扇后，另一扇 `animateCardToFrame:` 铺满全屏但仍是浮窗（`374×810`），既不是真全屏、又会盖住后续手势新开的浮窗（日志 `09:47:52 交互盾恢复浮卡 卡={{8,17},{374,810}}`）。改为复用「把手快速下滑交还全屏」的 `closeHandingBack:YES + SLCloseStyleExpand`：快照弹簧铺满 + 0.04s 后交还真实全屏 app，幸存窗关闭、让出整个屏幕。

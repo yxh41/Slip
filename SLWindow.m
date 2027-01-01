@@ -166,6 +166,8 @@ static NSInteger sSLActiveSlot = -1;
 - (void)sl_fadeOutGrips;
 // v0.1.73：OPPO 小窗式动画（快照包装、如图手滑跟手变形、展开交还轮询）
 - (UIView *)sl_makeCardGhostAtFrame:(CGRect)frame cornerRadius:(CGFloat)radius;
+// v0.1.160：等比快照 —— 内容始终保持自身宽高比（宽度对齐、顶部对齐、底部裁切），过渡中绝不 scaleToFill 压扁/拉长
+- (UIView *)sl_makeAspectGhostAtFrame:(CGRect)frame contentSize:(CGSize)contentSize cornerRadius:(CGFloat)radius;
 - (void)sl_swipeMorphBeginIfNeeded:(CGPoint)t velocity:(CGPoint)v;
 - (void)sl_swipeMorphUpdate:(CGPoint)t;
 - (void)sl_swipeMorphApplyProgress:(CGFloat)p;
@@ -230,6 +232,33 @@ static void SLApplyCardShadowLevelToLayer(CALayer *layer, CGFloat level) {
     layer.shadowOpacity = 0.70 * k;
     layer.shadowRadius = 10.0 + 24.0 * k;
     layer.shadowOffset = CGSizeMake(0.0, 2.0 * k);
+}
+
+/// v0.1.160：等比布局 —— 内容视图按「宽度对齐、顶部对齐」放进 bounds，高度按内容宽高比等比延伸，
+/// 超出部分由父层 clipsToBounds 裁掉。内容宽高比恒定，因此任何动画帧都不变形。
+static void SL_LayoutAspectContent(UIView *content, CGSize contentSize, CGRect bounds) {
+    if (!content) return;
+    if (contentSize.width < 1.0 || contentSize.height < 1.0 || bounds.size.width < 1.0) {
+        content.frame = bounds;
+        return;
+    }
+    CGFloat s = bounds.size.width / contentSize.width;
+    content.frame = CGRectMake(0.0, 0.0, contentSize.width * s, contentSize.height * s);
+}
+
+/// v0.1.160：动画中同步设置等比快照 —— 改 wrapper 的 frame/圆角/shadowPath，并重排内部等比内容视图。
+static void SL_SetAspectGhost(UIView *ghost, CGRect frame, CGSize contentSize, CGFloat radius) {
+    if (!ghost) return;
+    ghost.frame = frame;
+    CGFloat r = MAX(0.0, radius);
+    ghost.layer.cornerRadius = r;
+    ghost.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:ghost.bounds cornerRadius:r].CGPath;
+    UIView *clip = ghost.subviews.firstObject;
+    if (clip) {
+        clip.layer.cornerRadius = r;
+        UIView *content = clip.subviews.firstObject;
+        SL_LayoutAspectContent(content, contentSize, clip.bounds);
+    }
 }
 
 /// v0.1.93b：卡片层不再 masksToBounds（会裁掉同层外阴影）；圆角裁切交给内部画布层，
@@ -4261,9 +4290,17 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     if (visScale < 0.01) visScale = 1.0;
     CGFloat visualRadius = MAX(0.0, _card.layer.cornerRadius * visScale);
     CGFloat ghostStartAlpha = _card.alpha > 0.05 ? _card.alpha : 1.0;
+    CGSize ghostContent = CGSizeZero;   // v0.1.160：交还全屏等比快照的内容尺寸（当前画布）
     UIView *ghost = nil;
     if (style != SLCloseStyleFade) {
-        ghost = [self sl_makeCardGhostAtFrame:visFrame cornerRadius:visualRadius];
+        if (style == SLCloseStyleExpand) {
+            // v0.1.160：交还全屏用等比快照 —— 内容保持宽高比（宽度对齐、顶部对齐、底部裁切），
+            // 从分屏槽位(374x378)放大到全屏时不再 scaleToFill 纵向拉长到 844pt 导致内容变形。
+            ghostContent = _card.sceneContainer.bounds.size;
+            ghost = [self sl_makeAspectGhostAtFrame:visFrame contentSize:ghostContent cornerRadius:visualRadius];
+        } else {
+            ghost = [self sl_makeCardGhostAtFrame:visFrame cornerRadius:visualRadius];
+        }
         if (ghost) {
             ghost.alpha = (style == SLCloseStyleExpand) ? 1.0 : ghostStartAlpha;
             ghost.userInteractionEnabled = NO;
@@ -4386,8 +4423,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
                                        UIViewAnimationOptionAllowUserInteraction
                             animations:^{
                 if (ghost) {
-                    ghost.frame = [self slScreenBounds];
-                    ghost.layer.cornerRadius = 0.0;
+                    SL_SetAspectGhost(ghost, [self slScreenBounds], ghostContent, 0.0);
                     ghost.alpha = 0.0;
                 } else {
                     _card.center = CGPointMake(CGRectGetMidX([self slScreenBounds]), CGRectGetMidY([self slScreenBounds]));
@@ -4422,8 +4458,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
                                options:UIViewAnimationOptionBeginFromCurrentState |
                                        UIViewAnimationOptionAllowUserInteraction
                             animations:^{
-                ghost.frame = [self slScreenBounds];
-                ghost.layer.cornerRadius = 0.0;
+                SL_SetAspectGhost(ghost, [self slScreenBounds], ghostContent, 0.0);
                 if (self->_morphBackdrop) self->_morphBackdrop.alpha = 1.0;
             } completion:^(BOOL finished) {
                 (void)finished;
@@ -4489,6 +4524,36 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     snap.frame = clip.bounds;
     snap.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     snap.userInteractionEnabled = NO;
+    [clip addSubview:snap];
+    [wrapper addSubview:clip];
+    return wrapper;
+}
+
+/// v0.1.160：等比快照 —— 与 sl_makeCardGhostAtFrame 同构，但内部快照按「宽度对齐、顶部对齐、底部裁切」
+/// 等比布局（不再 autoresizing 拉伸到 clip 尺寸），过渡动画里内容宽高比恒定、绝不压扁/拉长。
+- (UIView *)sl_makeAspectGhostAtFrame:(CGRect)frame contentSize:(CGSize)contentSize cornerRadius:(CGFloat)radius {
+    UIView *snap = [_card.sceneContainer snapshotViewAfterScreenUpdates:NO];
+    if (!snap) snap = [_card snapshotViewAfterScreenUpdates:NO];
+    if (!snap) return nil;
+    if (contentSize.width < 1.0 || contentSize.height < 1.0) contentSize = snap.bounds.size;
+    UIView *wrapper = [[UIView alloc] initWithFrame:frame];
+    wrapper.backgroundColor = [UIColor clearColor];
+    wrapper.userInteractionEnabled = NO;
+    wrapper.clipsToBounds = NO;
+    wrapper.layer.cornerRadius = MAX(0.0, radius);
+    wrapper.layer.cornerCurve = kCACornerCurveContinuous;
+    SLApplyCardShadowLevelToLayer(wrapper.layer, SLCardShadowLevel());
+    wrapper.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:wrapper.bounds
+                                                         cornerRadius:MAX(0.0, radius)].CGPath;
+    UIView *clip = [[UIView alloc] initWithFrame:wrapper.bounds];
+    clip.backgroundColor = [UIColor clearColor];
+    clip.clipsToBounds = YES;
+    clip.layer.cornerRadius = MAX(0.0, radius);
+    clip.layer.cornerCurve = kCACornerCurveContinuous;
+    clip.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    snap.transform = CGAffineTransformIdentity;
+    snap.userInteractionEnabled = NO;
+    SL_LayoutAspectContent(snap, contentSize, clip.bounds);
     [clip addSubview:snap];
     [wrapper addSubview:clip];
     return wrapper;
@@ -5652,6 +5717,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     CGRect kbFromSplit = CGRectZero;
     CGRect kbTargetSlot = CGRectZero;
     CGSize kbTargetCanvas = CGSizeZero;
+    CGSize kbSnapContent = CGSizeZero;   // v0.1.160：收键盘等比快照的内容尺寸（全屏画布）
     if (expand && _splitActive) {
         _splitActive = NO;
         _splitSlot = -1;
@@ -5676,7 +5742,12 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         _splitCardFrame = kbTargetSlot;
         // v0.1.159：快照缩入（替代模糊遮瑕）—— 抓当前全屏内容快照，随卡片一起缩到槽位；
         // 底下真内容先隐，到位换短画布后淡出快照、淡入已正确重排的分屏内容（无压扁、无模糊残留）
-        UIView *snap = [self sl_makeCardGhostAtFrame:[self visualCardFrame] cornerRadius:_card.layer.cornerRadius];
+        // v0.1.160：快照改为「等比缩入」—— 内容始终保持全屏宽高比（宽度对齐、顶部对齐、底部裁切），
+        // 从全屏缩到扁宽的分屏槽位时不再被纵向压扁（旧版 scaleToFill 会把 390x844 压成 374x378）。
+        kbSnapContent = _card.sceneContainer.bounds.size;
+        UIView *snap = [self sl_makeAspectGhostAtFrame:[self visualCardFrame]
+                                           contentSize:kbSnapContent
+                                          cornerRadius:_card.layer.cornerRadius];
         if (snap) {
             snap.userInteractionEnabled = NO;
             [self.rootViewController.view addSubview:snap];
@@ -5789,12 +5860,16 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     [clipLayer addAnimation:clipA forKey:@"slKeyboardClipCorner"];
 
     // v0.1.159：快照随卡片同节奏缩入槽位（真卡弹簧在快照下层，快照到位后淡出露出正确内容）
+    // v0.1.160：改等比缩入 —— 同步重排内部等比内容，缩到扁宽槽位时不压扁
     if (kbReturnSplit && _collapseSnap) {
         UIView *csnap = _collapseSnap;
+        CGSize snapContent = kbSnapContent;
         [UIView animateWithDuration:MAX(0.05, settle) delay:0.0
              usingSpringWithDamping:0.90 initialSpringVelocity:0.0
                             options:(UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction)
-                         animations:^{ csnap.frame = kbTargetSlot; }
+                         animations:^{
+            SL_SetAspectGhost(csnap, kbTargetSlot, snapContent, SLCardCornerRadius());
+        }
                          completion:nil];
     }
 
