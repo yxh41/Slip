@@ -1319,7 +1319,7 @@ static BOOL sSLSplitMixed = NO;                    // 当前生效布局=混合�
 static BOOL sSLSplitAppliedMixed = NO;             // 上次已套用的布局是否混合
 static CGFloat sSLSplitMixedOffset = 0.0;          // 混合态上下拖的 ±8pt 弹性偏移（不改比例）
 static const CGFloat SLSplitMixedElasticMax = 8.0; // 弹性偏移上限（pt）
-static CGRect sSLSplitSeamHitRectCache = CGRectZero;   // 当前接缝命中区（等分/混合统一缓存）
+static CGRect sSLSplitSeamHitRectCache = { { 0.0, 0.0 }, { 0.0, 0.0 } };   // 当前接缝命中区（等分/混合统一缓存）
 
 /// v0.1.166：上下互换后位于上槽的窗口槽位（0/1）
 static NSInteger SLSplitTopWindowSlot(void) {
@@ -3969,7 +3969,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
             splitDirect = YES; splitFrame = t;
         } else if (sSLSplitPending && sSLSplitPendingSlot >= 0 && _slot != sSLSplitPendingSlot) {
             // v0.1.167：占位窗已转横屏 ⇒ 第 2 窗直接落混合大卡槽
-            SLWindow *pw = (sSLSplitPendingSlot >= 0) ? [self windowForSlot:sSLSplitPendingSlot] : nil;
+            SLWindow *pw = (sSLSplitPendingSlot >= 0) ? [SLWindow windowForSlot:sSLSplitPendingSlot] : nil;
             if (pw && [pw sl_splitIsLandscape]) {
                 CGRect vR = CGRectZero, bR = CGRectZero, sM = CGRectZero;
                 SLSplitSolveMixedLayout(openScr, !sSLSplitSwapped, 0.0, &vR, &bR, &sM);
