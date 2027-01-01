@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.163）
+# 轻窗 Slip（PoC · v0.1.164）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -88,6 +88,10 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.164**：**分屏回浮窗底部缺一块 + QQ 输入框消失/聊天空白 —— 真实尺寸扰动重排**
+  - **v0.1.163 二次确认为何无效**：它在 0.35s 后重发的是同一个 `settings.frame`，而 `setFrame:` 对远端 Scene 而言同尺寸是 no-op（文件内 `kickHostedCanvasLayoutForGeneration` 已证实），宿主 App 不会重排。
+  - **统一修法**：新增 `SLSceneSession -sl_kickCanvasContract:tag:` —— 给远端 `settings.frame` 一次真实高度扰动（-10pt），0.10s 后还原目标高度并重发宿主栈，强制远端 App 重跑布局契约（不切方向、不重建 presenter）。三处触发：① 分屏画布稳定后 0.30s（QQ 收键盘后按缓存 844 高回弹，输入框落到短槽位外 ⇒ 看不见；tableView contentOffset 错乱 ⇒ 上方空白）；② 同会话退出分屏回整屏画布；③ `sSLSplitCanvasEverUsed` 标记下，关一扇交还全屏后新会话以 390×844 LIVE 时补一次（远端仍按短屏安全区布局 ⇒ 浮窗底部工具栏被裁，拖角圆弧缩放触发重排才恢复的根因）。日志 `[host] 分屏画布重排踢` / `退出分屏画布重排踢` / `分屏后浮窗画布重排踢`。
+  - **验收**：① 分屏里 QQ 收键盘后输入框留在槽位底部、聊天记录正常；② 用过上下分屏（含接缝关一扇交还全屏）后再用浮窗，底部工具栏完整不缺块，无需拖角恢复。
 - **v0.1.163**：**收键盘闪改成自然单层渐显 + 分屏后浮窗底部缺一块（根因修复）+ QQ 类聊天布局短屏二次确认**
   - **收键盘「闪」的自然化**：v0.1.162 仍是「快照 1→0 + 真内容 0→1」交叉淡入 —— 快照是 390×844 全屏内容等比缩入（顶部对齐），真内容是短屏重排后的布局，两套画面交叉溶解且 alpha 曲线相乘先暗一帧再亮回，所以仍会「闪一下」。改为**单层渐显**：真内容始终不透明地藏在黑底不透明快照下，只以 0.26s ease-in-out 平缓淡出快照，画面自然溶出、无暗帧与内容拍跳。日志 `[window] 键盘交接 单层渐显 ⇒ 快照淡出`。
   - **分屏后浮窗底部缺一块（根因）**：接缝拖到底关一扇、`goFull` 交还全屏那条路径直接 `continue`，跳过了退出分屏的 `_mountedSceneStack.frame` 复位；之后再用底角手势重开浮窗，`didPublishSceneStack` 因主栈复用（`mainChanged=NO`）不会重设 `stack.frame`，内容栈仍是分屏短画布 390×H，只占卡片上半、底部缺一块 —— 拖角圆弧缩放触发重排才恢复。修复：`sl_openWithBundleId:` 非分屏开窗与 `goFull` 分支显式复位 `_mountedSceneStack.frame` 到整屏画布；`didPublishSceneStack` 增加与 `mainChanged` 无关的兜底校验，尺寸不一致即拉回（日志 `[window] 画布栈复位`）。

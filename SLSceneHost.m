@@ -6,6 +6,9 @@
 static NSString * const SLRequester = @"com.yxh41.slip";
 // v0.1.117：定向校正自身触发的 updateSettings 不再递归进通知（FBS 回调线程读，原子_bool）
 static volatile BOOL sSLReconcileBypass = NO;
+// v0.1.164：本进程用过分屏画布后，下一次以规范整屏画布 LIVE 的会话要踢一次真实重排，
+// 防止远端 Scene 仍按上一轮短屏/缓存安全区布局 ⇒ 浮窗底部工具栏被裁掉一块。
+static BOOL sSLSplitCanvasEverUsed = NO;
 
 typedef NS_ENUM(NSInteger, SLHostState) {
     SLHostStateIdle = 0,
@@ -575,6 +578,11 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     }
 }
 
+/// v0.1.164：真实尺寸扰动踢（同尺寸重复下发 settings.frame 是 no-op，远端 Scene 不会重排）。
+@interface SLSceneSession ()
+- (void)sl_kickCanvasContract:(CGSize)target tag:(NSString *)tag;
+@end
+
 /// v0.1.35（D4 双窗口）：本类从全局单例改为「每窗口一条会话」，scene / layer / generation 全部留在会话内；
 /// 多会话由文件末尾的 SLSceneHost 管理器持有。
 @implementation SLSceneSession {
@@ -780,6 +788,16 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     _publishedGeneration = gen;
     if (first) {
         SLLog(@"[host] LIVE gen=%lu bundle=%@", (unsigned long)gen, _activeBundleId);
+        // v0.1.164：曾用过分屏画布 ⇒ 这次规范整屏画布 LIVE 时补一次真实尺寸扰动，
+        // 让远端 App 重新按 390x844 排底部工具栏/安全区（否则浮窗底部缺一块，拖角缩放才恢复）。
+        if (sSLSplitCanvasEverUsed && _splitCanvasSize.width <= 1.0 && !_hostedLandscape) {
+            sSLSplitCanvasEverUsed = NO;
+            __weak typeof(self) ws = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.20 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                [ws sl_kickCanvasContract:SLCanonicalSceneFrame().size tag:@"分屏后浮窗画布重排踢"];
+            });
+        }
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             [self checkForegroundForGeneration:gen];
@@ -1476,28 +1494,46 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
     CGRect fr = has ? (CGRect){ CGPointZero, size } : SLCanonicalSceneFrame();
     SLUpdateSceneSettingsFramed(_scene, YES, _hostedOrientation, fr);
     [self relayoutHostStackForCanvas];
-    // v0.1.163：QQ 这类聊天 App 在 UIKeyboardWillHide 之后会按自己缓存的 844 高再排一次
-    // （输入框落回屏幕底部被短槽位裁掉、tableView 内容顶部空白）。键盘动画彻底结束后
-    // 补发一次同样的短屏契约，把宿主布局重新压回分屏视口；seq 保证只认最后一次画布。
+    // v0.1.164：QQ 这类聊天 App 在 UIKeyboardWillHide 之后会按自己缓存的 844 高再排一次
+    // （输入框落回 y≈800 被短槽位裁掉、tableView contentOffset 错乱出现上方空白）。
+    // 同尺寸重复下发 settings.frame 是 no-op（见 kickHostedCanvasLayoutForGeneration 注释），
+    // 必须给一次真实高度变化再还原，远端 Scene 才会真的重排回短屏视口。
     if (has) {
-        static NSUInteger sSLSplitCanvasSeq = 0;
-        NSUInteger seq = ++sSLSplitCanvasSeq;
+        sSLSplitCanvasEverUsed = YES;
         __weak typeof(self) ws = self;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.30 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
-            SLSceneSession *ss = ws;
-            if (!ss || seq != sSLSplitCanvasSeq || ss->_state != SLHostStateLive ||
-                !ss->_scene || ss->_hostedLandscape ||
-                !CGSizeEqualToSize(ss->_splitCanvasSize, want)) return;
-            SLUpdateSceneSettingsFramed(ss->_scene, YES, ss->_hostedOrientation, fr);
-            static NSUInteger sSLConfirmLogCount = 0;
-            if (sSLConfirmLogCount < 20) {
-                sSLConfirmLogCount++;
-                SLLog(@"[host] 分屏画布二次确认 ⇒ %.0fx%.0f gen=%lu",
-                      fr.size.width, fr.size.height, (unsigned long)ss->_generation);
-            }
+            [ws sl_kickCanvasContract:want tag:@"分屏画布重排踢"];
+        });
+    } else if (old.width > 1.0) {
+        // 退出分屏回规范画布：同会话也要踢一次，避免底部安全区/toolbar 还停在短屏布局
+        __weak typeof(self) ws = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [ws sl_kickCanvasContract:SLCanonicalSceneFrame().size tag:@"退出分屏画布重排踢"];
         });
     }
+}
+
+/// v0.1.164：给远端 Scene 一次真实尺寸扰动（-10pt 高度，0.10s 后还原）再重发宿主栈，
+/// 强制 App 重跑一遍布局契约。仅轻微高度变化，不切方向、不重建 presenter。
+- (void)sl_kickCanvasContract:(CGSize)target tag:(NSString *)tag {
+    if (_state != SLHostStateLive || !_scene || _hostedLandscape) return;
+    if (target.width < 1.0 || target.height < 40.0) return;
+    NSUInteger gen = _generation;
+    CGRect fr = (CGRect){ CGPointZero, target };
+    CGRect nudge = (CGRect){ CGPointZero, CGSizeMake(target.width, target.height - 10.0) };
+    SLUpdateSceneSettingsFramed(_scene, YES, _hostedOrientation, nudge);
+    __weak typeof(self) ws = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.10 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        SLSceneSession *ss = ws;
+        if (!ss || gen != ss->_generation || ss->_state != SLHostStateLive || !ss->_scene) return;
+        if (!CGSizeEqualToSize([ss slCanvasSize], target)) return;
+        SLUpdateSceneSettingsFramed(ss->_scene, YES, ss->_hostedOrientation, fr);
+        [ss relayoutHostStackForCanvas];
+        SLLog(@"[host] %@ ⇒ %.0fx%.0f gen=%lu", tag, target.width, target.height, (unsigned long)gen);
+    });
 }
 
 /// v0.1.137：给远端 scene 一次**真实**的尺寸变化再摆回来（竖↔横互换一下）。
