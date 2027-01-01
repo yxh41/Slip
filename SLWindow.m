@@ -5725,7 +5725,9 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     if (expand && _splitActive) {
         _splitActive = NO;
         _splitSlot = -1;
-        _preSplitVisualValid = NO;
+        // v0.1.162：不在这里清 _preSplitVisualValid —— 进分屏前的浮卡视觉框要保留到真正退出分屏，
+        // 否则「分屏中弹键盘 → 收键盘回分屏 → 退出分屏」链路后 Float 分支拿不到视觉框，
+        // _card.transform 残留分屏态 ⇒ 浮窗满宽 + 底部缺一块。
         sSLSplitApplied = NO;
         sSLSplitSuspended = YES;
         if (sSLSplitSeamView) sSLSplitSeamView.hidden = YES;
@@ -5887,17 +5889,9 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
             ss->_keyboardFullscreen = NO;
             [SLWindow refreshWindowLevels];   // v0.1.154：退出全屏输入 ⇒ 恢复按活跃槽分层的常态
             if (kbReturnSplit) {
-                // v0.1.159：快照到位淡出，露出已正确重排的分屏内容（不再用模糊遮瑕）
-                UIView *csnap = ss->_collapseSnap;
-                ss->_collapseSnap = nil;
-                if (csnap) {
-                    [UIView animateWithDuration:0.16 delay:0.0 options:UIViewAnimationOptionCurveEaseOut
-                                     animations:^{ csnap.alpha = 0.0; }
-                                     completion:^(BOOL finished){ [csnap removeFromSuperview]; }];
-                }
-                ss->_card.sceneContainer.alpha = 0.0;
-                [UIView animateWithDuration:0.18 delay:0.0 options:UIViewAnimationOptionCurveEaseOut
-                                 animations:^{ ss->_card.sceneContainer.alpha = 1.0; } completion:nil];
+                // v0.1.162：先换短画布 + 通知宿主重排（真内容仍被快照盖住、alpha 保持 0），
+                // 等宿主完成重排后再淡出快照、淡入真内容 —— 否则真内容会在「全屏旧内容被硬塞进
+                // 短画布」的错误帧上开始淡入，产生收键盘那一下「闪」。
                 ss->_splitActive = YES;
                 ss->_splitSlot = ss->_slot;
                 ss->_splitCardFrame = kbTargetSlot;
@@ -5908,6 +5902,28 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
                 [ss->_card layoutIfNeeded];
                 if (ss->_session) [ss->_session setSplitCanvas:kbTargetCanvas];
                 [ss applyCardVisualFrame:kbTargetSlot];
+
+                UIView *csnap = ss->_collapseSnap;
+                ss->_collapseSnap = nil;
+                // 有快照才需要交接淡入；无快照（极端抓取失败）真内容一直可见，直接完成
+                if (csnap) {
+                    __weak SLWindow *w2 = weakSelf;
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)),
+                                   dispatch_get_main_queue(), ^{
+                        SLWindow *s3 = w2;
+                        if (!s3 || seq != s3->_keyboardSeq || !s3->_open || s3->_closing) {
+                            [csnap removeFromSuperview];
+                            return;
+                        }
+                        SLLog(@"[window] 键盘交接 宿主已重排 ⇒ 淡出快照 槽=%ld", (long)s3->_slot);
+                        [UIView animateWithDuration:0.16 delay:0.0 options:UIViewAnimationOptionCurveEaseOut
+                                         animations:^{ csnap.alpha = 0.0; }
+                                         completion:^(BOOL finished){ [csnap removeFromSuperview]; }];
+                        s3->_card.sceneContainer.alpha = 0.0;
+                        [UIView animateWithDuration:0.18 delay:0.0 options:UIViewAnimationOptionCurveEaseOut
+                                         animations:^{ s3->_card.sceneContainer.alpha = 1.0; } completion:nil];
+                    });
+                }
                 SLLog(@"[window] 键盘过渡完成 ⇒ 分屏槽位 可视=%.0fx%.0f 槽=%ld",
                       kbTargetSlot.size.width, kbTargetSlot.size.height, (long)ss->_slot);
             } else {
@@ -6371,6 +6387,12 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
                 if (w->_preSplitVisualValid) {
                     w->_preSplitVisualValid = NO;
                     [w applyCardVisualFrame:w->_preSplitVisualFrame];
+                    restored = YES;
+                } else {
+                    // v0.1.162 兜底：视觉框已丢（如历史版本弹键盘误清）⇒ 退回居中浮卡，
+                    // 否则 transform 残留分屏/键盘态，浮窗会满宽 + 底部缺一块。
+                    [w applyCardVisualFrame:[w floatFrame]];
+                    SLLog(@"[split] 退出分屏 视觉框已丢 ⇒ 兜底居中浮卡 槽=%ld", (long)w->_slot);
                     restored = YES;
                 }
             }

@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.161）
+# 轻窗 Slip（PoC · v0.1.162）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -88,6 +88,10 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.162**：**分屏收键盘「闪」+ 分屏后浮窗底部缺一块**
+  - **收键盘闪的根因**：收键盘回分屏槽位的收尾块里，「快照淡出 + 真内容淡入 + 换短画布」三件事挤在同一帧——真内容在宿主还没完成重排、仍是 390×844 旧全屏布局被硬塞进 390×H 短画布的错误帧上就开始淡入，等宿主下一帧重排完又跳回正确内容，这个「旧全屏被裁 → 正确短画布」跳变就是闪。改为：先换短画布（`sl_setCanvasSize` + `_card.bounds` + `_mountedSceneStack.frame` + `setSplitCanvas` 通知宿主），真内容继续被快照盖住、alpha 保持 0；0.15s 等宿主重排完成后，再淡出快照、淡入真内容。
+  - **分屏后浮窗底部缺一块的根因**：分屏中弹键盘让位时把 `_preSplitVisualValid = NO` 清了，收键盘回分屏又不恢复，最终退出分屏时 Float 分支 `if (_preSplitVisualValid)` 为假 ⇒ 不恢复视觉框，`_card.transform` 残留收键盘时的非等比 scale（约 1.331/0.646、center 停在槽位）⇒ 浮窗变满宽 + 高仅一半的矮宽条。改为：弹键盘让位**不再清** `_preSplitVisualValid`（进分屏前的浮卡视觉框保留到真正退出分屏）；并在退出分屏 Float 分支补兜底——视觉框已丢时退回居中浮卡。
+  - **验收**：① 分屏任一窗收键盘，内容平滑回槽位、无那一瞬的「旧全屏被裁」闪；② 用过分屏（含分屏中收过键盘）后再用浮窗，浮窗是正常居中浮卡、底部内容完整不缺一块。
 - **v0.1.161**：**收键盘闪黑 + 分屏后浮窗缺底部 + 分屏占位展开时隐藏右上悬挂框**
   - **收键盘闪一下黑**：收键盘瞬间 scene 的键盘 layer 正在移除/重排，`snapshotViewAfterScreenUpdates:NO` 抓到未提交的旧 backing（瞬时黑）；等比快照改 `afterScreenUpdates:YES` 强制先渲染一帧抓稳定内容，且 clip 底改回黑底（若 remote 内容在 scene 层重建瞬态下短暂透明，露出统一黑底而非透出窗口背景的「半透明黑」闪烁）。
   - **分屏后浮窗缺底部一块**：分屏期间 `_mountedSceneStack` 被设成短画布（390×H），退出分屏复位时只回了卡片 bounds 与 sceneContainer bounds、没回 `_mountedSceneStack.frame`，内容只占顶部 H、底部露黑；退出分屏复位补上 `_mountedSceneStack.frame = 整屏画布`。
