@@ -1004,7 +1004,8 @@ static void SLSlHomeSwipeRefreshHot(void) {
     sSlHomeSwipeHotLostAt = 0.0;
     if (hot != sSlHomeSwipeHot) {
         sSlHomeSwipeHot = hot;
-        [SLWindow showTopRightDockHint:YES hot:hot];
+        // v0.1.161：分屏占位展开成上半屏大槽（splitHot）时，右上角悬挂框隐藏；移开后再出现
+        [SLWindow showTopRightDockHint:!sSlHomeSwipeSplitHot hot:hot];
         SLLog(@"[window] 上滑停驻 卡片%@右上角占位框 卡片=%@ 于=(%.0f,%.0f) ⇒ %@",
               hot ? @"接触" : @"离开", NSStringFromCGRect(card), p.x, p.y,
               hot ? @"高亮提示「松手悬挂」（此刻松手才悬挂）" : @"恢复普通占位（移开即取消，松手交还系统）");
@@ -1012,6 +1013,8 @@ static void SLSlHomeSwipeRefreshHot(void) {
     if (splitHot != sSlHomeSwipeSplitHot) {
         sSlHomeSwipeSplitHot = splitHot;
         [SLWindow showSplitDockHint:YES hot:splitHot];
+        // v0.1.161：分屏占位展开 ⇒ 隐藏右上角悬挂框；收回小角标 ⇒ 右上角悬挂框恢复（用当前 hot 状态）
+        [SLWindow showTopRightDockHint:!splitHot hot:sSlHomeSwipeHot];
         SLLog(@"[window] 上滑停顿 卡片%@左上角分屏占位框 卡片=%@ 于=(%.0f,%.0f) ⇒ %@",
               splitHot ? @"接触" : @"离开", NSStringFromCGRect(card), p.x, p.y,
               splitHot ? @"高亮提示「松手分屏」" : @"恢复普通分屏占位");

@@ -4532,8 +4532,10 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
 /// v0.1.160：等比快照 —— 与 sl_makeCardGhostAtFrame 同构，但内部快照按「宽度对齐、顶部对齐、底部裁切」
 /// 等比布局（不再 autoresizing 拉伸到 clip 尺寸），过渡动画里内容宽高比恒定、绝不压扁/拉长。
 - (UIView *)sl_makeAspectGhostAtFrame:(CGRect)frame contentSize:(CGSize)contentSize cornerRadius:(CGFloat)radius {
-    UIView *snap = [_card.sceneContainer snapshotViewAfterScreenUpdates:NO];
-    if (!snap) snap = [_card snapshotViewAfterScreenUpdates:NO];
+    // v0.1.161：afterScreenUpdates:YES —— 收键盘瞬间 scene 的键盘 layer 正在移除/重排，NO 会抓到
+    // 未提交的旧 backing（瞬时黑）；YES 强制先渲染一帧，抓到稳定内容，消除「收键盘闪一下黑」。
+    UIView *snap = [_card.sceneContainer snapshotViewAfterScreenUpdates:YES];
+    if (!snap) snap = [_card snapshotViewAfterScreenUpdates:YES];
     if (!snap) return nil;
     if (contentSize.width < 1.0 || contentSize.height < 1.0) contentSize = snap.bounds.size;
     UIView *wrapper = [[UIView alloc] initWithFrame:frame];
@@ -4546,7 +4548,9 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     wrapper.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:wrapper.bounds
                                                          cornerRadius:MAX(0.0, radius)].CGPath;
     UIView *clip = [[UIView alloc] initWithFrame:wrapper.bounds];
-    clip.backgroundColor = [UIColor clearColor];
+    // v0.1.161：clip 用黑底 —— 若快照（remote 内容）在 scene 层重建瞬态下短暂透明，
+    // 露出的是统一的黑底（与分屏槽位下方一致），而不是透出窗口背景造成的「半透明黑」闪烁。
+    clip.backgroundColor = [UIColor blackColor];
     clip.clipsToBounds = YES;
     clip.layer.cornerRadius = MAX(0.0, radius);
     clip.layer.cornerCurve = kCACornerCurveContinuous;
@@ -6343,6 +6347,11 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
                 [w->_card setFocusRect:CGRectZero];
                 w->_card.bounds = (CGRect){ CGPointZero, SLCardFloatSize() };
                 w->_card.sceneContainer.bounds = (CGRect){ CGPointZero, SLSceneCanvasSize() };
+                // v0.1.161：分屏期间 mountedSceneStack 被设成短画布（390xH），退出分屏若不复位，
+                // 内容只占 sceneContainer 顶部 H、底部露黑 ⇒ 浮窗「缺底部一块」。这里同步拉回整屏画布。
+                if (w->_mountedSceneStack) {
+                    w->_mountedSceneStack.frame = (CGRect){ CGPointZero, SLSceneCanvasSize() };
+                }
                 [w->_card setNeedsLayout];
                 [w->_card layoutIfNeeded];
             }];

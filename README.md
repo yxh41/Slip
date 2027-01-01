@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.160）
+# 轻窗 Slip（PoC · v0.1.161）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -87,6 +87,12 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 `mszhangopopop/gracesplit`（收纳条形态）。
 
 ## 逐版记录
+
+- **v0.1.161**：**收键盘闪黑 + 分屏后浮窗缺底部 + 分屏占位展开时隐藏右上悬挂框**
+  - **收键盘闪一下黑**：收键盘瞬间 scene 的键盘 layer 正在移除/重排，`snapshotViewAfterScreenUpdates:NO` 抓到未提交的旧 backing（瞬时黑）；等比快照改 `afterScreenUpdates:YES` 强制先渲染一帧抓稳定内容，且 clip 底改回黑底（若 remote 内容在 scene 层重建瞬态下短暂透明，露出统一黑底而非透出窗口背景的「半透明黑」闪烁）。
+  - **分屏后浮窗缺底部一块**：分屏期间 `_mountedSceneStack` 被设成短画布（390×H），退出分屏复位时只回了卡片 bounds 与 sceneContainer bounds、没回 `_mountedSceneStack.frame`，内容只占顶部 H、底部露黑；退出分屏复位补上 `_mountedSceneStack.frame = 整屏画布`。
+  - **分屏占位展开时右上悬挂框仍显示**：上滑悬停同显右上悬挂 + 左上分屏两个占位框，卡片碰到左上分屏框展开成上半屏大槽时右上框还在、两个大框重叠干扰；改为分屏占位展开（splitHot）时隐藏右上悬挂框、移开收回小角标后右上框再出现（恢复时带当前 hot 状态）。
+  - **验收**：① 分屏任一窗收键盘无黑闪；② 退出分屏后保留的浮窗内容完整、不缺底部；③ 上滑悬停卡片碰到左上分屏框时右上悬挂框消失、移开后再出现。
 
 - **v0.1.160**：**分屏收键盘/拉回全屏的内容快照改「等比裁切」，彻底消除压扁/拉长变形**
   - **根因**：收键盘（全屏 390×844 → 分屏槽位 374×378）与拉回全屏（374×378 → 390×844）两个过渡都用 `snapshotViewAfterScreenUpdates` 快照 + autoresizing 拉伸（scaleToFill），宽度几乎不变、高度却差一倍多，内容被纵向压扁/拉长，到位换画布后才恢复正常（用户反馈「变直角窗收缩、内容被压扁后图标才正常」「拉回全屏被拉变形后才恢复」）。
