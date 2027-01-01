@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.166）
+# 轻窗 Slip（PoC · v0.1.166b）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -88,6 +88,11 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.166b**：**修「接缝左右轻扫交换上下」动画时有时无（稳定换位过渡）+ 换位后不再触发 0.3s 画布重排抖一下**
+  - **根因（真机日志 01:52:23~01:54:39）**：轻扫换位走 `sl_refreshSplitLayout:YES`，但动画分支条件是 `animated && canvasOK`：① 两槽画布高度常差 2~12pt，`allow` 规则（高差 <12 不换画布）把 `canvasOK` 判为 NO ⇒ 落进无动画的 stretch 分支硬切；② 高差 >12 时 `setSplitCanvas` 同步回调 `didPublishSceneStack` 已用 `applyCardVisualFrameStretch` 把模型几何贴到新槽，随后 `UIView animate` 拍到的起点已是终态 ⇒ 同样无动画（只有画布凑巧相等时才有过渡，所以「有时有有时没」）。
+  - **修复**：`sl_splitSwipeSwap` 改为「旧画面快照（`sl_makeAspectGhostAtFrame:`）+ 立即无动画落位新布局 + 旧快照 0.32s ease-in-out 从旧槽滑到新槽并淡出」；无论两窗画布是否相等 / 是否换画布都稳定播放；换位期间置 `sSLSplitSwapInProgress`，`sl_refreshSplitLayout:` 调 `setSplitCanvas:kick:NO`（`SLSceneHost` 新增 `setSplitCanvas:kick:`）——v0.1.166 真机日志显示每次换位后 0.30s 双窗各触发一次 `分屏画布重排踢`（`settings.frame` 390xH-10 → 390xH），内容在换位后再抖/闪一下，现已跳过；退出分屏清理残余快照。
+  - **附带日志排查**：分屏拖比例/接缝点按/关窗交还全屏/弹收键盘链路日志正常；仅键盘收起时 `setSplitCanvas` 的 0.30s 延迟重排踢仍会在弹簧中段触发一次 `托管画布切换`（被不透明快照盖住、无可见异常，暂未改动）。
+  - **验收**：① 任意比例（0.5 / 0.64 / 0.30 等）下接缝左/右轻扫，两窗每次都稳定播 0.32s 滑移淡出换位；② 换位后 0.3s 内内容不再二次抖动（无 `分屏画布重排踢` 日志）；③ 慢拖调比例、拖到顶/底关窗、弹收键盘行为不变。
 - **v0.1.166**：**分屏接缝左右轻扫交换上下 + 白条拖动拉长弹性（B1 / B3；为 v0.1.167 混合双窗铺路）**
   - **B1 左右轻扫交换上下**：按在接缝白条上左右快扫（松手横向位移 >22pt 或横向速度 >240pt/s 且位移 >5pt，且横向位移 > 纵向位移）⇒ 两窗上下互换（`sSLSplitSwapped` 持久保持，之后调比例 / 弹收键盘仍按互换后的位置落位）；轻扫期间不改比例、不触发关闭区；慢拖仍是改比例，拖到顶/底仍进入关闭区关窗。交换不改窗口槽位（`_slot`），只换分屏位置（`_splitSlot`：0 上 / 1 下）：`sl_refreshSplitLayout:` 按 `topIdx` 落位、`openWithBundleId:` 直达槽位、键盘全屏返还槽位、关窗目标判定全部改为按「上槽窗口槽位 = `SLSplitTopWindowSlot()`」取位；退出分屏 / 新会话复位为默认（槽 0 上 / 槽 1 下）。日志 `[split] 接缝轻扫左右 ⇒ 交换上下`。
   - **B3 白条拉长弹性**：按住接缝拖动（纵拖调比例或横拖轻扫）时白条随手指位移拉长加粗（44×5 → 最多 62×7.6，封顶不突增），松手 / 轻扫后 0.22s ease-out 回弹回 44×5；关闭区变红配色不变。

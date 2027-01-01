@@ -1474,6 +1474,10 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
 /// v0.1.151：双窗上下分屏 ⇒ 每窗的画布按槽位等比缩放（宽恒为规范宽度，高按槽位比例收窄），
 /// 场景 frame 一并下发，App 会按这个「短屏」视口自己重排铺满卡片宽度；CGSizeZero ⇒ 回规范画布。
 - (void)setSplitCanvas:(CGSize)size {
+    [self setSplitCanvas:size kick:YES];
+}
+
+- (void)setSplitCanvas:(CGSize)size kick:(BOOL)kick {
     BOOL has = (size.width > 1.0 && size.height > 1.0);
     CGSize want = has ? size : CGSizeZero;
     if (fabs(want.width - _splitCanvasSize.width) < 0.5 && fabs(want.height - _splitCanvasSize.height) < 0.5) return;
@@ -1495,11 +1499,13 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
     // 必须给一次真实高度变化再还原，远端 Scene 才会真的重排回短屏视口。
     if (has) {
         sSLSplitCanvasEverUsed = YES;
-        __weak typeof(self) ws = self;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.30 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            [ws sl_kickCanvasContract:want tag:@"分屏画布重排踢"];
-        });
+        if (kick) {
+            __weak typeof(self) ws = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.30 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                [ws sl_kickCanvasContract:want tag:@"分屏画布重排踢"];
+            });
+        }
     }
     (void)old;
 }

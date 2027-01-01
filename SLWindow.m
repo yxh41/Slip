@@ -1308,6 +1308,13 @@ static CGFloat sSLSplitSeamStretch = 0.0;    // 白条拉长/加粗弹性量 0~1
 static BOOL sSLSplitSeamSnapBar = NO;        // 白条尺寸变化用回弹动画（松手/轻扫收尾）
 static const CGFloat SLSplitSeamStretchW = 18.0;   // 白条最大拉长增量（44 → 62）
 static const CGFloat SLSplitSeamStretchH = 2.6;    // 白条最大加粗增量（5 → 7.6）
+static BOOL sSLSplitSwapInProgress = NO;           // v0.1.166b：接缝轻扫换位进行中（换画布不补 0.3s 重排踢）
+static NSMutableArray *sSLSplitSwapGhosts = nil;   // v0.1.166b：换位过渡旧画面快照（滑移淡出用）
+
+static void SLSplitClearSwapGhosts(void) {
+    for (UIView *g in sSLSplitSwapGhosts) [g removeFromSuperview];
+    [sSLSplitSwapGhosts removeAllObjects];
+}
 
 /// v0.1.166：上下互换后位于上槽的窗口槽位（0/1）
 static NSInteger SLSplitTopWindowSlot(void) {
@@ -6529,6 +6536,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         sSLSplitSeamSwiped = NO;
         sSLSplitSeamStretch = 0.0;
         sSLSplitSeamSnapBar = NO;
+        SLSplitClearSwapGhosts();
         (void)restored;
         return;
     }
@@ -6578,7 +6586,8 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
                 allow = NO;
             }
             if (allow) {
-                if (w->_session) [w->_session setSplitCanvas:cv];
+                // v0.1.166b：轻扫换位期间换画布不补 0.3s 重排踢（否则换位后 0.3s 内容还会抖一下）
+                if (w->_session) [w->_session setSplitCanvas:cv kick:!sSLSplitSwapInProgress];
                 pushed = YES;
                 cur = [w->_card canvasSize];
             }
@@ -6851,10 +6860,41 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     sSLSplitSeamSnapBar = NO;
 }
 
-/// v0.1.166：接缝左右轻扫 ⇒ 交换上下两窗（不改比例；白条弹性回弹 + 0.25s 过渡换位）。
+/// v0.1.166：接缝左右轻扫 ⇒ 交换上下两窗（不改比例；白条弹性回弹 + 过渡换位）。
+/// v0.1.166b：换位过渡改为「旧画面快照滑移淡出 + 下方新布局直接就位」——
+/// 旧版靠 `animated && canvasOK` 走 UIView 动画，但两槽画布高度常差 2~12pt（allow 不换画布 ⇒ canvasOK=NO）
+/// 或画布不同触发了 setSplitCanvas 同步重贴，结果快照/拉伸分支直接硬切，动画时有时无；
+/// 现在无论画布是否变化都稳定播 0.32s 过渡，且换画布时不再补 0.3s 重排踢。
 + (void)sl_splitSwipeSwap {
     if (!sSLSplitApplied) return;
-    // 横向轻扫不该改比例：丢弃拖动期间的预览比例缓存（回到存盘值）
+    if (!sSLSplitSwapGhosts) sSLSplitSwapGhosts = [NSMutableArray array];
+    SLSplitClearSwapGhosts();
+    // 1) 捕获两窗换位前的画面快照（挂在各自根视图最上层；快照不吃触摸）
+    SLWindow *gWin[2] = { nil, nil };
+    UIView *gView[2] = { nil, nil };
+    NSInteger gCount = 0;
+    for (NSInteger slot = 0; slot < SLMaxWindows && gCount < 2; slot++) {
+        SLWindow *w = [self windowForSlot:slot];
+        if (!w || !w->_open || w->_closing || !w->_splitActive) continue;
+        UIView *root = w.rootViewController.view;
+        if (!root) continue;
+        UIView *ghost = [w sl_makeAspectGhostAtFrame:[w visualCardFrame]
+                                         contentSize:w->_card.sceneContainer.bounds.size
+                                        cornerRadius:w->_card.layer.cornerRadius];
+        if (!ghost) continue;
+        ghost.layer.borderWidth = 0.5;   // 与卡片描边一致，快照起帧无跳色
+        ghost.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.22].CGColor;
+        ghost.userInteractionEnabled = NO;
+        [root addSubview:ghost];
+        if (sSLSplitSeamView && sSLSplitSeamView.superview == root) {
+            [root bringSubviewToFront:sSLSplitSeamView];
+        }
+        [sSLSplitSwapGhosts addObject:ghost];
+        gWin[gCount] = w;
+        gView[gCount] = ghost;
+        gCount++;
+    }
+    // 2) 横向轻扫不改比例：丢弃拖动期间的预览比例缓存（回到存盘值）、清关闭区/遮瑕/白条弹性
     sSLSplitRatioCache = -1.0;
     sSLSplitCloseIntent = 0;
     sSLSplitSeamDragged = NO;
@@ -6868,8 +6908,31 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     sSLSplitSeamStretch = 0.0;
     sSLSplitSeamSnapBar = YES;
     SLLog(@"[split] 接缝轻扫左右 ⇒ 交换上下");
-    [self sl_refreshSplitLayout:YES];
+    // 3) 无动画直接落到互换后的最终几何（画布切换同步完成，不补 0.3s 重排踢）
+    sSLSplitSwapInProgress = YES;
+    [self sl_refreshSplitLayout:NO];
+    sSLSplitSwapInProgress = NO;
     sSLSplitSeamSnapBar = NO;
+    // 4) 旧画面快照滑向新槽并淡出，露出下面已换好的新画面
+    for (NSInteger k = 0; k < gCount; k++) {
+        SLWindow *w = gWin[k];
+        UIView *ghost = gView[k];
+        if (!ghost.superview) continue;
+        CGRect newFrame = w ? [w visualCardFrame] : ghost.frame;
+        CGPoint newCenter = CGPointMake(CGRectGetMidX(newFrame), CGRectGetMidY(newFrame));
+        [UIView animateWithDuration:0.32 delay:0.0
+                            options:(UIViewAnimationOptionCurveEaseInOut |
+                                     UIViewAnimationOptionAllowUserInteraction |
+                                     UIViewAnimationOptionBeginFromCurrentState)
+                         animations:^{
+            ghost.center = newCenter;
+            ghost.alpha = 0.0;
+        } completion:^(BOOL finished) {
+            (void)finished;
+            [ghost removeFromSuperview];
+            [sSLSplitSwapGhosts removeObject:ghost];
+        }];
+    }
 }
 
 /// 点按接缝把手 ⇒ 比例回 0.50（并存盘）。
