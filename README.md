@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.167）
+# 轻窗 Slip（PoC · v0.1.167b）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -88,6 +88,10 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.167b**：**修「两竖窗误进混合双窗」——横屏判据收窄为 `_videoLandscape`**
+  - **根因（真机日志 02:47:36.691）**：v0.1.167 的 `sl_splitIsLandscape` 用「卡片逻辑画布宽>高」当横屏窗判据；但等分分屏上半屏短画布是 390×346（宽本就大于高），被误判成横屏 ⇒ `l0(上卡)≠l1(下卡)` 成立 ⇒ 两竖窗被当成「一横一竖」误进混合双窗（形态=2），把上半屏压缩成 374×173 视频卡。`didPublishSceneStack` 里 `stackLandscape||containerLandscape` 同源误判（占位阶段 02:47:34.605 已出现 `混合横屏画布同步`）。
+  - **修复**：横屏窗唯一可靠判据是 `_videoLandscape`（用户点「画面转 90°」进入的横屏视频态），删掉画布宽高比 fallback：`sl_splitIsLandscape` 直接 `return _videoLandscape;`；`didPublishSceneStack` 的横屏分支改用 `if (_videoLandscape)` 替代 `stackLandscape||containerLandscape`。两竖窗短画布 390×346 不再误判，等分上下分屏保持形态=1；真正的横屏视频窗（`_videoLandscape=YES`、画布 844×390）仍正确进混合。
+  - **验收**：① 两个竖屏 App 分屏 ⇒ 保持等分上下（形态=1），上半屏不被压缩成小视频卡；② 分屏中某窗点「画面转 90°」转横屏 ⇒ 仍正确切成「视频卡上 + 大卡下」混合；③ 占位阶段日志不再出现 `混合横屏画布同步`。日志 `[split] 分屏布局 形态=1` / `[split] 分屏布局 形态=2`。
 - **v0.1.167**：**混合双窗（一横一竖）+ 接缝三向手势 + 横屏互通（B2 形态）**
   - **混合双窗**：分屏会话中恰好一扇「横屏窗」、一扇「竖屏窗」时，自动从等分上下分屏（形态=1）切换为混合布局（形态=2）——横屏视频卡 374×173（16:9 等比）在上、竖屏大卡 374×598 在下，缝 10pt。判定 `sl_splitIsLandscape`（`_videoLandscape` 或分屏卡片逻辑画布宽>高）；`SLSplitSolveMixedLayout` 求解混合几何（`SLSplitMixedVideoBaseH` = 卡宽 × 844/390 反比，视频高 clamp ≥90、大卡高 ≥120）。横屏视频窗画布**保持 844×390 不动**（不写分屏短画布 / 不碰 settings / 不补 0.3s 重排踢），大卡画布按大卡槽位自适应短屏（`SLSplitCanvasForSlot`）。等分态仍是形态=1，两横 / 两竖自动回退 V1；占位期横屏仍走 V1 让位规则。
   - **接缝三向手势（混合态）**：① 左右轻扫 = 视频卡与大卡换位（`sl_splitSwipeSwap` 翻转 `sSLSplitSwapped` ⇒ `videoTop` 翻转，复用两窗卡片移动互换动画）；② 上滑（纵向位移>22pt 或纵向速度>240pt/s 且纵向占优、t.y<0）= 退出双窗保留大卡（`sl_splitMixedExitKeepingBig`：关掉横屏视频窗 + `sSLSplitCloseToFullscreen` ⇒ 大卡丝滑交还全屏）；③ 下滑 = 换位（同左右，方向容错）；④ 上下慢拖不改比例，只给 ±8pt 弹性偏移（`SLSplitMixedElasticMax`，`SLSplitSolveMixedLayout` 的 `offset` 参数），松手 `sl_splitMixedOffsetEnded` 回弹。点按接缝在混合态只清弹性偏移、不改比例。全局通道与本地 pan 两路都实现。

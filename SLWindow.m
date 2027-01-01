@@ -6374,11 +6374,10 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     if (_splitActive && stackSize.width > 1.0 && stackSize.height > 1.0) {
         // v0.1.151：分屏自适应画布 —— 画布就是槽位等比尺寸，卡片逻辑 bounds 直接等于画布（1:1），
         // 再整体等比缩到槽位；App 已经按这个短屏视口重排，卡片铺满槽位宽度。
-        BOOL stackLandscape = stackSize.width > stackSize.height + 1.0;
-        BOOL containerLandscape = containerSize.width > containerSize.height + 1.0;
-        if (stackLandscape || containerLandscape) {
-            // v0.1.167：混合双窗里的横屏视频窗（画布 844×390）不走短画布同步 —— 卡片逻辑 bounds 直接跟画布，
-            // 视觉落位由 sl_refreshSplitLayout 按混合槽位给（进入/退出横屏时调用方紧跟 refresh）
+        // v0.1.167：混合双窗里的横屏视频窗（画布 844×390）不走短画布同步 —— 卡片逻辑 bounds 直接跟画布，
+        // 视觉落位由 sl_refreshSplitLayout 按混合槽位给（进入/退出横屏时调用方紧跟 refresh）。
+        // 判据用 _videoLandscape（用户转横屏的视频态），不能用「画布宽>高」——等分分屏上半屏短画布 390x346 宽本就 > 高，会被误判成横屏。
+        if (_videoLandscape) {
             if (fabs(stackSize.width - containerSize.width) > 0.5 ||
                 fabs(stackSize.height - containerSize.height) > 0.5) {
                 [_card sl_setCanvasSize:stackSize];
@@ -6534,12 +6533,11 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
 
 #pragma mark - v0.1.150 双窗上下分屏（V1：对半上下 + 接缝把手拖比例）
 
-/// v0.1.167：本窗当前是否处于「横屏窗」形态（横屏视频态，或分屏中卡片逻辑画布是 844×390 横画布）
+/// v0.1.167：本窗当前是否处于「横屏窗」形态 —— 只认 _videoLandscape（用户转横屏的视频态）。
+/// 不能用「画布宽>高」当判据：等分分屏上半屏短画布（390x346 等）宽本就大于高，会被误判成横屏，
+/// 导致两竖窗被当成「一横一竖」误进混合双窗（v0.1.167 真机日志 02:47:36.691）。
 - (BOOL)sl_splitIsLandscape {
-    if (_videoLandscape) return YES;
-    if (!_splitActive) return NO;
-    CGSize b = _card.bounds.size;
-    return b.width > b.height + 1.0;
+    return _videoLandscape;
 }
 
 /// v0.1.167：另一扇已打开窗口（用于混合双窗判定：一横一竖）
