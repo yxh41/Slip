@@ -1709,7 +1709,9 @@ static NSString *SLDismissFullscreenForSmallWindow(NSString *bundleId) {
     BOOL _splitActive;                  // 本窗正被分屏布局接管（位置/尺寸由求解器给）
     NSInteger _splitSlot;               // 0 = 上卡 / 1 = 下卡；未参与分屏 = -1
     CGRect _splitCardFrame;             // 当前分屏卡框（视觉矩形）
-    UIVisualEffectView *_splitVeil;     // v0.1.156：拖动/键盘过渡的模糊遮瑕层
+    UIVisualEffectView *_splitVeil;     // v0.1.156：拖动时的模糊遮瑕层
+    BOOL _splitExpandToFullscreen;      // v0.1.157：关掉另一扇后本窗直接铺满全屏
+    NSUInteger _splitExpandSeq;         // v0.1.157：铺满弹簧会话号（防兜底定时器与 republish 双触发）
     CGRect _preSplitVisualFrame;        // 进分屏前的视觉卡框（退出分屏时还原）
     BOOL _preSplitVisualValid;
     SLWindowState _preSplitState;       // 进分屏前的形态（浮卡/挂靠/收纳，退出分屏时还原）
@@ -3646,6 +3648,28 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     v.alpha = alpha;
 }
 
+/// v0.1.157：关掉另一扇后本窗丝滑铺满全屏 —— 先等宿主画布切回整屏（didPublishSceneStack 的
+/// expandToFull 分支会把视觉矩形锁回原槽位），再从槽位弹簧铺满；全程视觉连续、无跳变。
+/// 兜底：0.6s 内没等到画布 republish（极端时序）就从当前视觉直接弹簧铺满。
+- (void)sl_expandSplitToFullscreen {
+    if (!_open || _closing) return;
+    _splitExpandToFullscreen = YES;
+    _splitExpandSeq++;
+    NSUInteger seq = _splitExpandSeq;
+    SLWindow *__weak weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.60 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        SLWindow *ss = weakSelf;
+        if (!ss || seq != ss->_splitExpandSeq || !ss->_splitExpandToFullscreen) return;
+        if (!ss->_open || ss->_closing) return;
+        ss->_splitExpandToFullscreen = NO;
+        ss->_splitCardFrame = CGRectZero;
+        if (ss->_card.layer.mask) ss->_card.layer.mask = nil;
+        [ss animateCardToFrame:[ss slScreenBounds] state:SLWindowStateFloat];
+        SLLog(@"[split] 铺满全屏 兜底弹簧（画布 republish 未到）槽=%ld", (long)ss->_slot);
+    });
+    SLLog(@"[split] 关闭一扇 ⇒ 等画布切整屏后丝滑铺满全屏 槽=%ld", (long)_slot);
+}
+
 #pragma mark - 开关
 
 /// v0.1.36（P0-3）：把本窗置为活跃窗（层级 1001.2，另一窗回 1001.0）。
@@ -3795,10 +3819,32 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     _videoLandscapeOrientation = UIInterfaceOrientationPortrait;
     _videoLandscapeSeq++;
     _rotateCanvasButton.hidden = YES;
+    // v0.1.157：分屏会话中开窗直接进入上/下半屏槽位（不再先弹居中浮卡再跳到分屏）
+    BOOL splitDirect = NO;
+    CGRect splitFrame = CGRectZero;
+    CGSize splitCanvas = SLSceneCanvasSize();
+    if (sSLSplitSession && SLSplitEnabledSetting()) {
+        CGRect t = CGRectZero, b = CGRectZero, sm = CGRectZero;
+        SLSplitSolveLayout([self slScreenSize], SLSplitCurrentRatio(), &t, &b, &sm);
+        if (sSLSplitPending && sSLSplitPendingSlot == _slot) {
+            splitDirect = YES; splitFrame = t;
+        } else if (sSLSplitPending && sSLSplitPendingSlot >= 0 && _slot != sSLSplitPendingSlot) {
+            splitDirect = YES; splitFrame = b;
+        } else if (!sSLSplitPending && _slot == 1) {
+            splitDirect = YES; splitFrame = b;
+        }
+        if (splitDirect) {
+            splitCanvas = SLSplitCanvasForSlot(splitFrame, SLSceneCanvasSize());
+            _splitActive = YES;
+            _splitSlot = (_slot == 0) ? 0 : 1;
+            _splitCardFrame = splitFrame;
+            _state = SLWindowStateFloat;
+        }
+    }
     [UIView performWithoutAnimation:^{
-        [_card sl_setCanvasSize:SLSceneCanvasSize()];
-        _card.bounds = (CGRect){ CGPointZero, SLCardFloatSize() };
-        _card.sceneContainer.bounds = (CGRect){ CGPointZero, SLSceneCanvasSize() };
+        [_card sl_setCanvasSize:splitCanvas];
+        _card.bounds = (CGRect){ CGPointZero, splitCanvas };
+        _card.sceneContainer.bounds = (CGRect){ CGPointZero, splitCanvas };
         [_card setNeedsLayout];
         [_card layoutIfNeeded];
     }];
@@ -3835,7 +3881,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     _stowBar.hidden = YES;
     // v0.1.125：底角手势触发的浮窗停在手势起点（真横屏贴左），不再 0.45s 后自动吸附右下角
     BOOL gestureOpen = _openFromGesture;
-    _autoDockPending = (startState == SLWindowStateFloat) && !hintOpen && !gestureOpen;
+    _autoDockPending = (startState == SLWindowStateFloat) && !hintOpen && !gestureOpen && !splitDirect;
     if (gestureOpen && startState == SLWindowStateFloat && !hintOpen) {
         SLLog(@"[window] 底角手势触发 ⇒ 不自动吸附（停留浮卡 %@） 槽=%ld",
               SLDisplayRotationMode() != 0 ? @"贴左" : @"居中", (long)_slot);
@@ -3884,8 +3930,10 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
 
     // v0.1.35 D4：每个窗口一条独立会话（scene / layer / generation 都在会话里）
     _session = [[SLSceneHost shared] openSessionForBundleId:bundleId delegate:self];
+    if (splitDirect) [_session setSplitCanvas:splitCanvas];
 
-    CGRect f = (startState == SLWindowStateFloat) ? [self initialFloatFrameForGesture] : [self dockFrame:startState];
+    CGRect f = splitDirect ? splitFrame
+              : ((startState == SLWindowStateFloat) ? [self initialFloatFrameForGesture] : [self dockFrame:startState]);
     if (startState == SLWindowStateFloat && _openFromGesture && SLDisplayRotationMode() != 0) {
         SLLog(@"[window] 真横屏 底角手势浮卡贴左(避开安全区 %.0f) 卡=%@ 槽=%ld",
               SLLandscapeLeftSafeInset(), NSStringFromCGRect(f), (long)_slot);
@@ -3903,7 +3951,15 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     BOOL dockMorph = (hintOpen && hintDockTopRight && startState == SLWindowStateDockedTopRight &&
                       !CGRectIsEmpty(dockStartRect) && !CGRectIsNull(dockStartRect) &&
                       dockStartRect.size.width >= 60.0 && dockStartRect.size.height >= 60.0);
-    if (dockMorph) {
+    if (splitDirect) {
+        // v0.1.157：直接进入分屏槽位 —— 无居中浮卡弹入、无二次跳变
+        self.alpha = 1.0;
+        [self applyCardVisualFrame:f];
+        [self syncChromeFrame];
+        SLLog(@"[split] 分屏直接入场 槽=%ld 卡=(%.0f,%.0f;%.0fx%.0f) 画布=%.0fx%.0f",
+              (long)_slot, f.origin.x, f.origin.y, f.size.width, f.size.height,
+              splitCanvas.width, splitCanvas.height);
+    } else if (dockMorph) {
         // v0.1.73：上滑停驻松手悬挂过程动画——从系统卡片松手时的矩形开始，
         // 0.42s 弹簧缩小 + 圆角收敛到右上角悬挂位（而不是直接 0.88 缩放入场落位）
         CGFloat startScale = _card.bounds.size.width > 0 ? dockStartRect.size.width / _card.bounds.size.width : openScale;
@@ -5580,8 +5636,9 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     //「铺满全屏输入」弹簧 —— 键盘是画在 App 自己画布里的 keyboard layer（_UIKeyboardLayerHostView），
     // 只有整屏画布才让它落在屏幕底部；分屏短画布下键盘会被压进卡片里（v0.1.150 日志 02:13:50）。
     // 让位期间另一窗保持原样（会被全屏输入卡整张盖住），键盘收起后下一轮 refresh 自动回分屏。
-    // v0.1.156：跳画布会改变卡片宽高比 ⇒ 加模糊遮瑕盖住过渡，弹簧完成再淡出，消除闪烁/变形感
+    // v0.1.157：弹键盘不用模糊 —— 起点/终点视觉矩形精确对齐，弹簧连续过渡
     BOOL kbReturnSplit = NO;
+    CGRect kbFromSplit = CGRectZero;
     CGRect kbTargetSlot = CGRectZero;
     CGSize kbTargetCanvas = CGSizeZero;
     if (expand && _splitActive) {
@@ -5592,17 +5649,12 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         sSLSplitSuspended = YES;
         if (sSLSplitSeamView) sSLSplitSeamView.hidden = YES;
         if (_session) [_session setSplitCanvas:CGSizeZero];
-        CGRect fromSplit = _splitCardFrame;
-        [self sl_setSplitVeil:0.88 frame:fromSplit];
-        UIVisualEffectView *veil = _splitVeil;
-        [UIView animateWithDuration:0.42 delay:0.0
-                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut
-                         animations:^{ veil.frame = [self slScreenBounds]; } completion:nil];
+        kbFromSplit = _splitCardFrame;
         if (_card.layer.mask) _card.layer.mask = nil;
         _splitCardFrame = CGRectZero;
-        SLLog(@"[split] 分屏中弹键盘 ⇒ 模糊遮瑕下从当前槽位铺满全屏 槽=%ld", (long)_slot);
+        SLLog(@"[split] 分屏中弹键盘 ⇒ 从当前槽位直接铺满全屏 槽=%ld", (long)_slot);
     }
-    // v0.1.156：收起时画布先保持 390x844，弹簧用非等比变换精确落到原分屏槽位；
+    // v0.1.156/157：收起时画布先保持 390x844，弹簧用非等比变换精确落到原分屏槽位；
     // 到位后才换短画布并恢复等比（视觉矩形不变），彻底消除「先缩浮卡再跳回」与高度突变。
     if (!expand && sSLSplitSuspended && sSLSplitSession) {
         CGRect t = CGRectZero, b = CGRectZero, sm = CGRectZero;
@@ -5611,8 +5663,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         kbTargetCanvas = SLSplitCanvasForSlot(kbTargetSlot, SLSceneCanvasSize());
         kbReturnSplit = YES;
         _splitCardFrame = kbTargetSlot;
-        [self sl_setSplitVeil:0.88 frame:[self slScreenBounds]];
-        SLLog(@"[split] 键盘收起 ⇒ 模糊遮瑕下弹簧回分屏槽位 槽=%ld 画布=%.0fx%.0f",
+        SLLog(@"[split] 键盘收起 ⇒ 直接弹簧回分屏槽位 槽=%ld 画布=%.0fx%.0f",
               (long)_slot, kbTargetCanvas.width, kbTargetCanvas.height);
     }
     // 真横屏放大态：进入/退出都走专用过渡
@@ -5633,6 +5684,12 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     CATransform3D fromTransform = cardPL.transform;
     CGFloat fromCardRadius = cardPL.cornerRadius;
     CGRect cardBounds = cardLayer.bounds;
+    // v0.1.157：起点精确对齐分屏槽位矩形（非等比），避免清 mask 后先撑到 809pt 再弹
+    if (!CGRectIsEmpty(kbFromSplit) && cardBounds.size.width > 1.0 && cardBounds.size.height > 1.0) {
+        fromCenter = CGPointMake(CGRectGetMidX(kbFromSplit), CGRectGetMidY(kbFromSplit));
+        fromTransform = CATransform3DMakeScale(kbFromSplit.size.width / cardBounds.size.width,
+                                               kbFromSplit.size.height / cardBounds.size.height, 1.0);
+    }
     CGPathRef fromShadow = SLCreateRoundedRectPath(cardBounds, fromCardRadius);
     UIView *clip = _card.sceneContainer;
     CALayer *clipLayer = clip.layer;
@@ -5738,10 +5795,8 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
                 SLLog(@"[window] 键盘过渡完成 ⇒ 居中浮卡 可视=%.0fx%.0f 槽=%ld",
                       target.size.width, target.size.height, (long)ss->_slot);
             }
-            [ss sl_setSplitVeil:0.0 frame:CGRectZero];
         } else {
             [ss syncChromeFrame];
-            [ss sl_setSplitVeil:0.0 frame:CGRectZero];
             SLLog(@"[window] 键盘过渡完成 ⇒ 全屏输入 可视=%.0fx%.0f 槽=%ld",
                   target.size.width, target.size.height, (long)ss->_slot);
         }
@@ -5972,7 +6027,10 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     } else if (fabs(stackSize.width - containerSize.width) > 0.5 ||
                fabs(stackSize.height - containerSize.height) > 0.5) {
         BOOL landscape = stackSize.width > stackSize.height;
-        CGSize cardBounds = landscape ? SLVideoLandscapeCanvasSize() : SLCardFloatSize();
+        // v0.1.157：关一扇后存活窗画布切整屏时，保持整屏逻辑 bounds 并锁住当前分屏视觉矩形
+        BOOL expandToFull = _splitExpandToFullscreen && !_closing && !CGRectIsEmpty(_splitCardFrame);
+        CGSize cardBounds = expandToFull ? stackSize
+                          : (landscape ? SLVideoLandscapeCanvasSize() : SLCardFloatSize());
         [_card sl_setCanvasSize:stackSize];
         canvasNow = stackSize;
         [UIView performWithoutAnimation:^{
@@ -5980,6 +6038,16 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
             [_card setNeedsLayout];
             [_card layoutIfNeeded];
         }];
+        if (expandToFull) {
+            // v0.1.157：画布已切整屏 —— 先把视觉矩形锁回原槽位（无跳变），再从槽位弹簧铺满全屏
+            [self applyCardVisualFrameStretch:_splitCardFrame];
+            _splitExpandToFullscreen = NO;
+            _splitExpandSeq++;
+            _splitCardFrame = CGRectZero;
+            if (_card.layer.mask) _card.layer.mask = nil;
+            [self animateCardToFrame:[self slScreenBounds] state:SLWindowStateFloat];
+            SLLog(@"[split] 画布已切整屏 ⇒ 从原槽位丝滑铺满全屏 槽=%ld", (long)_slot);
+        }
         SLLog(@"[window] 托管画布切换 ⇒ %.0fx%.0f 卡片逻辑=%.0fx%.0f 槽=%ld",
               stackSize.width, stackSize.height, cardBounds.width, cardBounds.height, (long)_slot);
     }
@@ -6137,16 +6205,14 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
             SLWindowState ps = w->_preSplitState;
             w->_splitActive = NO;
             w->_splitSlot = -1;
+            w->_splitExpandToFullscreen = NO;
             BOOL alive = (w->_open && !w->_closing);
-            // v0.1.156：关掉一扇 ⇒ 另一扇从当前槽位丝滑弹簧铺满全屏（不再还原成浮卡/挂靠）
+            // v0.1.157：关掉一扇 ⇒ 另一扇等画布切回整屏后，从原槽位丝滑弹簧铺满（不跳变、不还原浮卡）
             if (goFull && alive) {
                 w->_state = SLWindowStateFloat;
                 w->_preSplitVisualValid = NO;
                 if (w->_session) [w->_session setSplitCanvas:CGSizeZero];
-                [w sl_setSplitVeil:0.85 frame:w->_splitCardFrame];
-                w->_card.layer.mask = nil;
-                [w animateCardToFrame:[w slScreenBounds] state:SLWindowStateFloat];
-                [w sl_setSplitVeil:0.0 frame:CGRectZero];
+                [w sl_expandSplitToFullscreen];
                 SLLog(@"[split] 关闭一扇 ⇒ 另一扇丝滑铺满全屏 槽=%ld", (long)w->_slot);
                 restored = YES;
                 continue;
@@ -6457,6 +6523,11 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
                   intent == 1 ? @"顶" : @"底", (long)victim->_slot, victim->_bundleId);
             sSLSplitRatioCache = -1.0;
             sSLSplitCloseToFullscreen = YES;   // v0.1.156：关掉一扇 ⇒ 另一扇丝滑铺满全屏
+            // v0.1.157：先给存活窗打标记 —— 宿主画布切到 390x844 时锁住其视觉矩形，避免先缩成浮卡
+            for (NSInteger slot = 0; slot < SLMaxWindows; slot++) {
+                SLWindow *s = [self windowForSlot:slot];
+                if (s && s != victim && s->_open && !s->_closing) s->_splitExpandToFullscreen = YES;
+            }
             [victim close];
             [self sl_refreshSplitLayout:NO];
             return;

@@ -509,6 +509,7 @@
 @implementation SLAppPickerPopupController {
     CGFloat _dragOffset;
     CGFloat _kbShift;
+    CGFloat _kbHeightLimit;   // v0.1.157：键盘弹出时面板高度上限（0 = 不限），压缩高度取代整体上移
     CGPoint _baseCenter;
 }
 
@@ -591,6 +592,9 @@
     }
     w = MAX(w, 240.0);
     h = MAX(h, 220.0);
+    // v0.1.157：键盘弹出时压缩面板高度适配（面板整体收进「安全区顶 ~ 键盘上沿」之间），
+    // 不再整体上移 —— 上移会把标题行/胶囊搜索框顶出屏幕外（用户看不到搜索框）。
+    if (_kbHeightLimit > 0.0) h = MIN(h, MAX(_kbHeightLimit, 220.0));
     CGSize bs = CGSizeMake(round(w), round(h));
     if (!CGSizeEqualToSize(self.panel.bounds.size, bs)) self.panel.bounds = (CGRect){ CGPointZero, bs };
     if (self.panelMaterial && !CGRectEqualToRect(self.panelMaterial.frame, self.panel.bounds)) {
@@ -601,6 +605,12 @@
     }
     _baseCenter = CGPointMake(round(cs.width / 2.0), round(cs.height / 2.0) - _kbShift);
     CGPoint ctr = CGPointMake(_baseCenter.x, _baseCenter.y + _dragOffset);
+    if (_kbHeightLimit > 0.0) {
+        // v0.1.157：键盘适配 —— 面板顶边贴在安全区下方一行，底边收进键盘上沿
+        UIView *win = self.view.window;
+        CGFloat topPad = MAX((win ? win.safeAreaInsets.top : 54.0) + 4.0, 54.0);
+        ctr = CGPointMake(_baseCenter.x, round(topPad + h / 2.0));
+    }
     if (!CGPointEqualToPoint(self.panel.center, ctr)) self.panel.center = ctr;
 }
 
@@ -610,9 +620,15 @@
     kb = [self.view convertRect:kb fromView:nil];
     CGFloat overlap = CGRectGetMaxY(self.panel.frame) + 12.0 - CGRectGetMinY(kb);
     if (overlap < 0.0 || CGRectGetMinY(kb) >= self.view.bounds.size.height - 1.0) overlap = 0.0;
-    CGFloat shift = MIN(overlap, MAX(self.view.bounds.size.height - self.panel.bounds.size.height - 24.0, 0.0));
-    if (fabs(shift - _kbShift) < 0.5) return;
-    _kbShift = shift;
+    // v0.1.157：面板整体上移会把标题/胶囊搜索框顶出屏幕外（想搜索时反而看不到搜索框）——
+    // 改为压缩面板高度 + 顶边贴安全区，面板整体收进「安全区顶 ~ 键盘上沿」之间；网格可滚动。
+    UIView *win = self.view.window;
+    CGFloat topPad = MAX((win ? win.safeAreaInsets.top : 54.0) + 4.0, 54.0);
+    CGFloat limit = CGRectGetMinY(kb) - topPad - 10.0;
+    CGFloat newLimit = (overlap > 0.5) ? MAX(limit, 220.0) : 0.0;
+    _kbShift = 0.0;
+    if (fabs(newLimit - _kbHeightLimit) < 0.5) return;
+    _kbHeightLimit = newLimit;
     [UIView animateWithDuration:0.22 delay:0.0 options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState)
                      animations:^{ [self layoutPopup]; } completion:nil];
 }
