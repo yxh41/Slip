@@ -1476,6 +1476,28 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
     CGRect fr = has ? (CGRect){ CGPointZero, size } : SLCanonicalSceneFrame();
     SLUpdateSceneSettingsFramed(_scene, YES, _hostedOrientation, fr);
     [self relayoutHostStackForCanvas];
+    // v0.1.163：QQ 这类聊天 App 在 UIKeyboardWillHide 之后会按自己缓存的 844 高再排一次
+    // （输入框落回屏幕底部被短槽位裁掉、tableView 内容顶部空白）。键盘动画彻底结束后
+    // 补发一次同样的短屏契约，把宿主布局重新压回分屏视口；seq 保证只认最后一次画布。
+    if (has) {
+        static NSUInteger sSLSplitCanvasSeq = 0;
+        NSUInteger seq = ++sSLSplitCanvasSeq;
+        __weak typeof(self) ws = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            SLSceneHost *ss = ws;
+            if (!ss || seq != sSLSplitCanvasSeq || ss->_state != SLHostStateLive ||
+                !ss->_scene || ss->_hostedLandscape ||
+                !CGSizeEqualToSize(ss->_splitCanvasSize, want)) return;
+            SLUpdateSceneSettingsFramed(ss->_scene, YES, ss->_hostedOrientation, fr);
+            static NSUInteger sSLConfirmLogCount = 0;
+            if (sSLConfirmLogCount < 20) {
+                sSLConfirmLogCount++;
+                SLLog(@"[host] 分屏画布二次确认 ⇒ %.0fx%.0f gen=%lu",
+                      fr.size.width, fr.size.height, (unsigned long)ss->_generation);
+            }
+        });
+    }
 }
 
 /// v0.1.137：给远端 scene 一次**真实**的尺寸变化再摆回来（竖↔横互换一下）。

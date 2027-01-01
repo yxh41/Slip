@@ -3882,6 +3882,11 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
             [_card sl_setCanvasSize:SLSceneCanvasSize()];
             _card.bounds = (CGRect){ CGPointZero, SLCardFloatSize() };
             _card.sceneContainer.bounds = (CGRect){ CGPointZero, SLSceneCanvasSize() };
+            // v0.1.163：分屏/键盘收尾可能残留短画布的 mountedSceneStack，重开浮窗时若主栈复用
+            // （didPublishSceneStack 的 mainChanged=NO 不会重设 stack.frame）⇒ 内容只占上半、底部缺一块。
+            if (_mountedSceneStack) {
+                _mountedSceneStack.frame = (CGRect){ CGPointZero, SLSceneCanvasSize() };
+            }
         }
         [_card setNeedsLayout];
         [_card layoutIfNeeded];
@@ -5915,13 +5920,16 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
                             [csnap removeFromSuperview];
                             return;
                         }
-                        SLLog(@"[window] 键盘交接 宿主已重排 ⇒ 淡出快照 槽=%ld", (long)s3->_slot);
-                        [UIView animateWithDuration:0.16 delay:0.0 options:UIViewAnimationOptionCurveEaseOut
+                        // v0.1.163：旧版「快照 1→0 + 真内容 0→1」交叉淡入 = 收键盘那一下「闪」的主因：
+                        // 快照是 390x844 全屏内容等比缩入（顶部对齐），真内容是短屏重排后的布局，
+                        // 两套不同画面交叉溶解，且 alpha 曲线相乘会先暗一帧再亮回来。
+                        // 改为单层渐显：真内容始终不透明地藏在黑底不透明快照之下，只平缓淡出快照，
+                        // 视觉上就是「缩到槽位的画面自然溶出成重排后的内容」，无暗帧、无内容拍跳。
+                        s3->_card.sceneContainer.alpha = 1.0;
+                        SLLog(@"[window] 键盘交接 单层渐显 ⇒ 快照淡出 槽=%ld", (long)s3->_slot);
+                        [UIView animateWithDuration:0.26 delay:0.0 options:UIViewAnimationOptionCurveEaseInOut
                                          animations:^{ csnap.alpha = 0.0; }
-                                         completion:^(BOOL finished){ [csnap removeFromSuperview]; }];
-                        s3->_card.sceneContainer.alpha = 0.0;
-                        [UIView animateWithDuration:0.18 delay:0.0 options:UIViewAnimationOptionCurveEaseOut
-                                         animations:^{ s3->_card.sceneContainer.alpha = 1.0; } completion:nil];
+                                         completion:^(BOOL finished){ (void)finished; [csnap removeFromSuperview]; }];
                     });
                 }
                 SLLog(@"[window] 键盘过渡完成 ⇒ 分屏槽位 可视=%.0fx%.0f 槽=%ld",
@@ -6208,6 +6216,26 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         } completion:nil];
         SLLog(@"[window] 内容淡入 槽=%ld", (long)_slot);
     }
+    // v0.1.163：跨分屏/键盘/交还全屏路径的最终兜底 —— 主栈复用（mainChanged=NO）时
+    // 不走上面的 stack.frame 赋值，若历史路径把 stack 压成短画布(390xH)，浮窗底部就会缺一块。
+    // 无论是否新装入，只要已挂主栈尺寸与当前画布不一致就拉回，保证内容铺满整张卡。
+    if (_mountedSceneStack && canvasNow.width > 1.0 && canvasNow.height > 1.0) {
+        CGRect want = (CGRect){ CGPointZero, canvasNow };
+        if (fabs(_mountedSceneStack.frame.size.width - canvasNow.width) > 0.5 ||
+            fabs(_mountedSceneStack.frame.size.height - canvasNow.height) > 0.5 ||
+            fabs(_mountedSceneStack.frame.origin.x) > 0.5 || fabs(_mountedSceneStack.frame.origin.y) > 0.5) {
+            [UIView performWithoutAnimation:^{
+                _mountedSceneStack.frame = want;
+                [self->_card setNeedsLayout];
+                [self->_card layoutIfNeeded];
+            }];
+            static NSUInteger sSLStackFixLogCount = 0;
+            if (sSLStackFixLogCount < 20) {
+                sSLStackFixLogCount++;
+                SLLog(@"[window] 画布栈复位 ⇒ %.0fx%.0f 槽=%ld", canvasNow.width, canvasNow.height, (long)_slot);
+            }
+        }
+    }
     if (keyboardStack != _mountedKeyboardStack || (keyboardStack && keyboardStack.superview != container)) {
         [_mountedKeyboardStack removeFromSuperview];
         _mountedKeyboardStack = nil;
@@ -6347,6 +6375,17 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
             if (goFull && alive) {
                 w->_state = SLWindowStateFloat;
                 w->_preSplitVisualValid = NO;
+                // v0.1.163：这条路径原本直接 continue，跳过下面 mountedSceneStack.frame 复位；
+                // 关一扇交还全屏后宿主栈仍是短画布(390xH)，之后再用浮窗 ⇒ 底部缺一块（拖角缩放触发重排才恢复）。
+                [w->_card sl_setCanvasSize:SLSceneCanvasSize()];
+                [w->_card setFocusRect:CGRectZero];
+                w->_card.bounds = (CGRect){ CGPointZero, SLCardFloatSize() };
+                w->_card.sceneContainer.bounds = (CGRect){ CGPointZero, SLSceneCanvasSize() };
+                if (w->_mountedSceneStack) {
+                    w->_mountedSceneStack.frame = (CGRect){ CGPointZero, SLSceneCanvasSize() };
+                }
+                [w->_card setNeedsLayout];
+                [w->_card layoutIfNeeded];
                 [w sl_expandSplitToFullscreen];
                 restored = YES;
                 continue;
