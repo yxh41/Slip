@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.196）
+# 轻窗 Slip（PoC · v0.1.197）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -88,6 +88,11 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.197**：**P1 冷启动横屏 App 分屏坍塌（开窗首 0.3s 不翻转宿主）+「更多」选择器补回系统桌面 App（设置/天气等）**
+  - **P1 根因**：195 日志实证 —— 分屏占位选「抖音极速版」冷启动：scene 一进 LIVE 首帧就报横屏（mask=24 / effective=3），`observeHostedOrientationForGeneration:` 因为 `_lastClientOrientation` 初值 Unknown（不是 Portrait）跳过了「竖→横 0.17s 复看确认」，同毫秒回调窗口 `sl_setVideoLandscape:YES` ⇒ 给刚建好的受保护 scene 写横屏契约 ⇒ 0.23s 后 `[keeper] 受保护 scene 被系统销毁` ⇒ `[window] 托管失败` ⇒ `[split] 退出分屏 视觉框已丢 ⇒ 兜底居中浮卡`（分屏塌成单浮卡）。
+  - **修复（SLSceneHost.m）**：① 新增 `_liveSince`（首次进 Live 记 `CFAbsoluteTimeGetCurrent()`，`openBundleId:` / `close` 清零）；② `observeHostedOrientationForGeneration:` 判定出横屏时若 `now - _liveSince < 0.30` ⇒ 直接忽略（不记 `_lastClientOrientation`、不回调窗口、不写宿主契约），记 `[host] 开窗首 0.3s 不翻转宿主 ⇒ 忽略横屏上报 …`，并 `dispatch_after` 到 0.31s 再判一次（既有 0.25s 轮询也会重看）；③ 冷启动首报横屏（`_lastClientOrientation == Unknown`）与「竖→横」一样先走 0.17s 复看确认，不一次采样就翻转；④ `openBundleId:` 顺带清 `_pendingLandscapeOrientation/_pendingLandscapeSince` 防跨会话残留。
+  - **系统 App 缺失根因**：`SLInstalledApps()` 按 `applicationType` 只保留 `User`，系统桌面 App（Settings/Weather/Camera… 类型为 `System`）全被滤掉；「更多」与设置目标列表都用它（收藏添加页用的 `SLAllApps()` 没过滤所以那边看得到）。修复（SLConfig.m）：类型白名单改为 `User` + `System`，仍排除 Hidden/Internal/Placeholder 等隐形组件；日志补后缀 `（含 User+System）`。
+  - **验收**：① 分屏占位选抖音极速版等冷启动/首帧横屏 App：首 0.3s 不再写横屏契约、scene 不被销毁、分屏不塌；0.3s 后若 App 仍报横屏则按既有路径进混合双窗（0.17s 复看确认后翻转）；② 正常 App 进分屏/浮卡、视频 App 手动进全屏、手动退出横屏、抖音/B 站横竖切换复看防抖全部不变；③ 底角扇形「更多」与设置目标列表出现设置、天气、相机、Safari 等系统桌面 App，点开正常；收藏/最近/搜索正常工作。
 - **v0.1.196**：**长按接缝把手替换分屏 App —— 上半/下半分段选择 + 复用分屏会话原地换 App**
   - **交互**：分屏会话（等分或混合双窗，布局生效且未让位）中，**长按接缝把手 ~0.45s（按住不拖）** ⇒ 轻震动（Medium）⇒ 居中弹出选择器：标题「替换分屏 App」+ 顶部 **上半 / 下半** 分段（默认预选**最近活跃那半**），下方照常搜索/收藏/最近/全部选 App；点遮罩/✕/下滑取消，什么都不动。选中后**原位替换**所选半区的 App，另一扇 App、分屏比例、上下互换状态全部保持不变。
   - **触发路径双通道**：① App 前台（系统手势通道）：`globalControlBeganAtPoint:` 识别 `SLControlKindSplitSeam` 时起 0.45s `dispatch_after` 定时器（代次 `sSLSplitLongPressSeq` 在开始拖动/松手/新手势时递增作废），到点仍按住且未拖动（`!sSLGlobalCtlDriving && !sSLSplitSeamDragged`）才弹；② 桌面（本地触摸）：接缝命中视图加 `UILongPressGestureRecognizer`（0.45s / 12pt 容差，`tap requireGestureRecognizerToFail:`），全局通道在跑时让位给全局定时器，两路都有 `picker.isShowing` 互斥。长按触发后松手不再走点按语义（`sl_splitResetRatio` 跳过，比例不回 0.50、`sl_splitResetRatio`/`sl_splitSeamPan`/`sl_splitSeamTap` 在选择器打开期间也直接忽略）。

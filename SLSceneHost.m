@@ -647,6 +647,8 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     BOOL _portraitContractWritten;
     // v0.1.147：手动退出请求代次（旧定时器不得替新点击收尾）
     NSUInteger _portraitExitSeq;
+    // v0.1.197：首次进入 Live 的时刻（开窗首 0.3s 内禁止翻转宿主方向，见 observeHostedOrientationForGeneration:）
+    CFAbsoluteTime _liveSince;
 }
 
 - (instancetype)init {
@@ -691,6 +693,9 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     _sawPortraitMask = NO;   // v0.1.141：新会话重新攒竖屏基线
     _noBaselineLogged = NO;
     _pendingPortraitExit = NO;   // v0.1.143
+    _pendingLandscapeOrientation = UIInterfaceOrientationUnknown;   // v0.1.197：新会话清方向待确认态
+    _pendingLandscapeSince = 0;
+    _liveSince = 0.0;            // v0.1.197：新会话重新计 Live 时刻
     [self invalidatePresenter];
     SLLog(@"[host] open bundle=%@ gen=%lu", bundleId, (unsigned long)gen);
 
@@ -741,6 +746,7 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     _lastClientOrientation = UIInterfaceOrientationUnknown;
     _orientationPollSeq = 0;
     _canvasSwitchSeq = 0;
+    _liveSince = 0.0;   // v0.1.197
     _state = SLHostStateIdle;
 
     if (hm && [hm respondsToSelector:@selector(disableHostingForRequester:)]) {
@@ -786,6 +792,7 @@ static UIView *SLEnableHostingAndGetFallback(FBScene *scene, CGSize canvasSize, 
     _state = SLHostStateLive;
     _publishedGeneration = gen;
     if (first) {
+        _liveSince = CFAbsoluteTimeGetCurrent();   // v0.1.197：开窗首 0.3s 方向保护计时起点
         SLLog(@"[host] LIVE gen=%lu bundle=%@", (unsigned long)gen, _activeBundleId);
         // v0.1.164：曾用过分屏画布 ⇒ 这次规范整屏画布 LIVE 时补一次真实尺寸扰动，
         // 让远端 App 重新按 390x844 排底部工具栏/安全区（否则浮窗底部缺一块，拖角缩放才恢复）。
@@ -1235,7 +1242,27 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
         }
     }
     UIInterfaceOrientation o = SLHostedClientOrientationEx(_scene, !_manualPortraitSticky && _sawPortraitMask);
+    // v0.1.197：开窗首 0.3s 不翻转宿主 —— 冷启动 App 首帧就上报横屏（抖音极速版 mask=24 / effective=3）时，
+    // 一进 LIVE 就给刚建好的保护 scene 写横屏契约，0.2s 后系统销毁该 scene ⇒ 分屏占位塌成单浮卡（195 日志 P1）。
+    // 首 0.3s 内忽略横屏上报（不记 _lastClientOrientation、不通知窗口），到点由既有 0.25s 轮询重新判定。
+    if (UIInterfaceOrientationIsLandscape(o) && _liveSince > 0.0) {
+        CFAbsoluteTime liveElapsed = CFAbsoluteTimeGetCurrent() - _liveSince;
+        if (liveElapsed < 0.30) {
+            static NSUInteger sLiveGuardLog = 0;
+            if (sLiveGuardLog < 8) {
+                sLiveGuardLog++;
+                SLLog(@"[host] 开窗首 0.3s 不翻转宿主 ⇒ 忽略横屏上报 %ld（已托管 %.2fs）gen=%lu",
+                      (long)o, liveElapsed, (unsigned long)gen);
+            }
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((0.31 - liveElapsed) * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                [self observeHostedOrientationForGeneration:gen];
+            });
+            return;
+        }
+    }
     // v0.1.144：竖→横 要先「复看一次」确认（0.17s 后仍是横屏才认）。
+    // v0.1.197：冷启动首报横屏（_lastClientOrientation 还是 Unknown）同样先复看一次，不直接认。
     // v0.1.143 日志实证（哔哩哔哩）：手动退出横屏后 `effective` 每 ~0.25s 在 1↔3 之间来回翻
     // （`方向三元组 变化时 effective=1 preferred=0 mask=8` / `effective=3 preferred=0 mask=8`），
     // 浮窗跟着横↔竖抖了 40 秒（20:15:55.891 → 20:16:36.339 上百次）。那是 Slip 自己写进 settings
@@ -1244,7 +1271,9 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
         _pendingLandscapeOrientation = UIInterfaceOrientationUnknown;
     }
     if (SLOrientationIsConcrete(o) && o != _lastClientOrientation) {
-        if (UIInterfaceOrientationIsLandscape(o) && _lastClientOrientation == UIInterfaceOrientationPortrait) {
+        if (UIInterfaceOrientationIsLandscape(o) &&
+            (_lastClientOrientation == UIInterfaceOrientationPortrait ||
+             _lastClientOrientation == UIInterfaceOrientationUnknown)) {
             CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
             if (_pendingLandscapeOrientation != o) {
                 _pendingLandscapeOrientation = o;

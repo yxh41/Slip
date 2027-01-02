@@ -174,8 +174,10 @@ NSArray<NSDictionary *> *SLInstalledApps(void) {
             SEL typeSel = @selector(applicationType);
             if ([proxy respondsToSelector:typeSel]) {
                 NSString *type = ((id (*)(id, SEL))objc_msgSend)(proxy, typeSel);
-                // 只列用户 App，排除系统组件与越狱插件容器
-                if ([type isKindOfClass:[NSString class]] && ![type isEqualToString:@"User"]) continue;
+                // v0.1.197：含 User（用户 App）+ System（设置/天气/相机等系统桌面 App）——
+                // 「更多」选择器此前只列 User ⇒ 系统 App 全缺；仍排除 Hidden/Internal/Placeholder 等隐形组件
+                if ([type isKindOfClass:[NSString class]] &&
+                    ![type isEqualToString:@"User"] && ![type isEqualToString:@"System"]) continue;
             }
             SEL nameSel = @selector(localizedName);
             NSString *name = ([proxy respondsToSelector:nameSel])
@@ -188,7 +190,7 @@ NSArray<NSDictionary *> *SLInstalledApps(void) {
     [out sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
         return [a[@"name"] localizedCaseInsensitiveCompare:b[@"name"]];
     }];
-    SLLog(@"[config] 已安装 App 列表 count=%lu", (unsigned long)out.count);
+    SLLog(@"[config] 已安装 App 列表 count=%lu（含 User+System）", (unsigned long)out.count);
     return out;
 }
 
