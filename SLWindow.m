@@ -1950,6 +1950,7 @@ static NSString *SLDismissFullscreenForSmallWindow(NSString *bundleId) {
     CGFloat _pendingFullscreenShrinkScale;
     BOOL _liveCoverFlow;       // v0.1.183：live-cover 原地缩流程（卡片先整屏盖住，退桌面藏在盖住之后）
     BOOL _liveCoverRevealed;   // v0.1.183：已经盖着退桌面（reveal 幂等门）
+    UIView *_liveCoverSnap;    // v0.1.185：盖屏用的整屏快照占位（逐像素复刻刚才的屏幕，杜绝「正在打开…」闪黑）
     // v0.1.124：真横屏
     BOOL _handleOnLeft;            // 把手竖条在卡片左侧（默认右侧）
     CGRect _preDockFloatFrame;     // 挂靠前浮卡原位置（挂靠点按恢复时回这里，不再强制居中）
@@ -4466,6 +4467,23 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         if (lcb.width > 0 && lcb.height > 0) {
             coverScale = MAX(lscr.width / lcb.width, lscr.height / lcb.height);
         }
+        // v0.1.185：盖屏占位用「当前屏幕快照」而不是 loading 转圈 —— 真机录屏逐帧定位到
+        // 「缩小前闪一下」的真凶是整屏盖上了黑底「正在打开…」占位（内容要 ~0.11s 后才装上）。
+        // 快照与刚才的屏幕逐像素一致 ⇒ 盖屏瞬间画面零变化；真内容装好后在首帧钩子里撤掉换真内容。
+        [_card setLoading:NO];
+        [_liveCoverSnap removeFromSuperview];
+        _liveCoverSnap = SLCaptureScreenGhostView();
+        if (_liveCoverSnap) {
+            _liveCoverSnap.frame = (CGRect){ CGPointZero, _card.sceneContainer.bounds.size };
+            _liveCoverSnap.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            _liveCoverSnap.userInteractionEnabled = NO;
+            [_card.sceneContainer addSubview:_liveCoverSnap];
+            SLLog(@"[window] live-cover 快照占位 已盖上 (%.0fx%.0f) 槽=%ld",
+                  _liveCoverSnap.bounds.size.width, _liveCoverSnap.bounds.size.height, (long)_slot);
+        } else {
+            [_card setLoading:YES];   // 抓屏失败退回转圈占位（仅此时才会看到「正在打开…」）
+            SLLog(@"[window] live-cover 快照占位 抓取失败 ⇒ 回退转圈 槽=%ld", (long)_slot);
+        }
         _card.center = CGPointMake(lscr.width / 2.0, lscr.height / 2.0);
         _card.transform = CGAffineTransformMakeScale(coverScale, coverScale);
         _card.layer.cornerRadius = 0.0;
@@ -4912,6 +4930,11 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     // v0.1.183：清掉 live-cover 状态（关窗时若还没 reveal，覆盖块随窗口一起消失即可）
     _liveCoverFlow = NO;
     _liveCoverRevealed = NO;
+    // v0.1.185：撤掉还没被真内容替换的快照占位
+    if (_liveCoverSnap) {
+        [_liveCoverSnap removeFromSuperview];
+        _liveCoverSnap = nil;
+    }
     _expandHandoffSent = NO;
     _expandCloseAt = CFAbsoluteTimeGetCurrent();
     _dedupeArmed = NO;
@@ -6989,6 +7012,11 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         // v0.1.184：live-cover 盖屏期间绝不淡入 —— alpha 0 会让整屏黑一下再淡入（「缩小前闪一下」的真凶之一），
         // 盖屏要的是同一画面无缝继续，内容装好直接亮出。
         if (_liveCoverFlow) {
+            // v0.1.185：真内容已装上 ⇒ 撤掉快照占位换真内容（栈在快照之上，先撤更干净）
+            if (_liveCoverSnap) {
+                [_liveCoverSnap removeFromSuperview];
+                _liveCoverSnap = nil;
+            }
             _card.sceneContainer.alpha = 1.0;
             SLLog(@"[window] live-cover 内容直出（跳过淡入防闪黑） 槽=%ld", (long)_slot);
         } else {
