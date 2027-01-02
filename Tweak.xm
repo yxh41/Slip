@@ -1316,16 +1316,14 @@ static void SLSlRegisterHomeSwipeSystemGesture(void) {
         %init;
         SLLog(@"Slip %s ctor (%s) target=%@", SL_VERSION, __DATE__, SLTargetBundleId());
         // v0.1.54 / v0.1.71：下角/卡片控制区保护 + 上滑悬停观察器注册必须在触摸分发给前台 App 之前完成。
-        // v0.1.186：原 dispatch_async 会漏掉启动最初几帧的触摸；改成「主线程直接调、非主线程同步等」。
-        if ([NSThread isMainThread]) {
+        // v0.1.187：⚠️ 这里必须保持 dispatch_async(main)！真机崩溃日志（v0.1.186 误改同步直调）：
+        // %ctor 在 dyld 初始化阶段同步执行时，_UISystemGestureManager sharedInstance 的 init 会直接
+        // 抛 NSException ⇒ abort ⇒ 安全模式（SpringBoard 尚未完成启动，系统手势管理器不可用）。
+        // 延迟到主 runloop 跑起来之后再注册，正是为了等 SpringBoard 启动完成。
+        dispatch_async(dispatch_get_main_queue(), ^{
             SLSlRegisterSystemGesture();
             SLSlRegisterHomeSwipeSystemGesture();
-        } else {
-            dispatch_sync(dispatch_get_main_queue(), ^{
-                SLSlRegisterSystemGesture();
-                SLSlRegisterHomeSwipeSystemGesture();
-            });
-        }
+        });
 
         // v0.1.87：底角手势「场景屏蔽 · 拉起键盘」——SpringBoard 自己的键盘（搜索/输入）显隐
         [[NSNotificationCenter defaultCenter] addObserverForName:UIKeyboardWillShowNotification

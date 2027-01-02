@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.186）
+# 轻窗 Slip（PoC · v0.1.187）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -88,6 +88,12 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.187**：**修 v0.1.186 注销手势同步注册导致的开机安全模式 —— %ctor 必须保持 dispatch_async(main)**
+  - **真机崩溃日志（iPhone13,3 / iOS 16.4.1）**：SpringBoard 启动即 SIGABRT 进安全模式。栈：`Slip %ctor` → `SLSlRegisterSystemGesture` → `+[_UISystemGestureManager sharedInstance]` → `-[_UISystemGestureManager init]` 抛 NSException（dyld 初始化阶段，SpringBoard 尚未完成启动）。
+  - **根因**：v0.1.186 采纳审查报告 P2-5 把 `%ctor` 的 `dispatch_async(main)` 改成同步直调 —— 判断反了。`_UISystemGestureManager` 在 dyld 初始化阶段不可初始化，原来的 `dispatch_async(main)` 不是「漏早期触摸」的缺陷，而是等 SpringBoard 启动完成的**必要延迟**。
+  - **修复**：回退为 `dispatch_async(dispatch_get_main_queue(), ^{ ... })`，并留注释说明为什么不能同步注册。
+  - **保留**：v0.1.186 其余全部修复（KVO 主线程、日志时间戳、设置缓存、粒子数、递归锁、场景匹配、数组长度、calloc 判空、弱引用等）不受影响。
+  - **验收**：① 重启/ldrestart 后 SpringBoard 正常进桌面（不再安全模式）；② 底角手势、悬浮、设置等全功能正常。
 - **v0.1.186**：**按代码审查报告落地一批稳定性/性能修复**
   - **P0**：
     - **KVO 回调切主线程**（SLSceneHost.m `observeValueForKeyPath:`）：不再在 FBS 侧线程直接建 UIView/改窗口内容，非主线程统一 `dispatch_async(main)` 再发布（gen 重校验）。
