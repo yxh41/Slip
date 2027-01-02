@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.170）
+# 轻窗 Slip（PoC · v0.1.171）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -88,6 +88,10 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.171**：**修「v0.1.170 之后右下角整块点不动（桌面角落图标 / 相册右下角搜索 / 各 App 右下角按钮）」**
+  - **根因**：v0.1.170 为阻止主屏翻页，把角区手势的 `cancelsTouchesInView` 在**按下当帧**置 `YES` 且在判定期一直保持 —— 角区里的一切普通点按都被当成手势串取消掉了，图标、App 右下角按钮全都点不动。
+  - **修复**：① 撤销角区 `cancelsTouchesInView` 改动，恢复 `dock && !ctrl`（只有悬挂卡吞串、角区不吞）；拖动越过阈值真正接管扇形时仍保留原有的 `cancelsTouchesInView = YES`（只针对已展开的手势串）；② 新增长按按压期间只锁 SpringBoard 自己的滚动容器：`SLSlArcLockHomeScroll(YES/NO)`（遍历 SpringBoard 窗口树，对 `SBIconScrollView` 或 `pagingEnabled` 的 `UIScrollView` 临时 `scrollEnabled = NO`，`SLSlArcReset()` 里统一恢复）——桌面不跟手翻页，而角落点按/App 按钮完全不受影响。
+  - **验收**：① 右下角扇形手势照常拉出、桌面不移动；② 桌面右下角 App 图标、相册右下角搜索按钮、各 App 右下角操作全部正常可点；③ 扇形滑选/松开交还、悬挂卡吞串行为不变。
 - **v0.1.170**：**修「底角扇形手势触发时主屏桌面跟着一起移动（翻页/图标被拖动）」**
   - **根因（真机录屏）**：底角扇形走系统手势通道 `SLDockSystemGestureRecognizer`。`handleDockGesture:` Began 命中角区后只置 `sSlArcTracking`，**没有当帧设 `cancelsTouchesInView`**——要等手指沿内/上方向拉过判定阈值、`sSlArcClaimed` 置位后才在 Changed 里设 `YES`。判定期间这根手指仍以普通触摸送进 SpringBoard 的 `SBIconScrollView`，手指往内/上拉（扇形展开动作本身就是横向+纵向位移）被主屏当成翻页/拖页，整页图标跟着横移再回弹；录屏里图标列 x 坐标随每次手势在 46~72px 间漂移。且识别器 `minimumPressDuration=0` 起手即 Began，事后补设 `cancelsTouchesInView` 也救不回已经送出去的触摸。
   - **修复**：① `shouldReceiveTouch:` / `gestureRecognizerShouldBegin:` 里 `cancelsTouchesInView = (dock && !ctrl) || radial`，角区按下的**受理当帧**就取消送往桌面视图的触摸串；② `handleDockGesture:` Began 的角区分支再兜底 `g.cancelsTouchesInView = YES`；③ 判定期「反向位移超余量 ⇒ 交还系统」分支复位 `cancelsTouchesInView = NO`（松手路径原本就复位）。桌面 `SBIconScrollView` 拿不到后续 Moved ⇒ 不再翻页/拖动图标。

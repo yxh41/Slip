@@ -178,12 +178,48 @@ static BOOL sSlArcLoggedBlock = NO;
 static BOOL sSlArcFanActive = NO;     // 与 SLTriggerView 的 _fanActive 等价
 static NSUInteger sSlArcClaimLogCount = 0;
 
+static NSMutableArray *sSlArcLockedScrolls = nil;
+/// v0.1.171：角区起手期间只锁 SpringBoard 自己的可滚动容器（主屏 SBIconScrollView / 翻页滚动视图），
+/// 不吞触摸 ⇒ 角落图标点按、App 内右下角按钮照常可点，桌面也不会跟手翻页。
+static void SLSlArcLockHomeScroll(BOOL lock) {
+    if (lock) {
+        if (sSlArcLockedScrolls.count) return;
+        sSlArcLockedScrolls = [NSMutableArray array];
+        NSArray<UIWindow *> *wins = [UIApplication sharedApplication].windows;
+        for (UIWindow *w in wins) {
+            NSMutableArray *stack = [NSMutableArray arrayWithObject:w];
+            NSUInteger guard = 0;
+            while (stack.count && guard++ < 4000) {
+                UIView *v = stack.lastObject;
+                [stack removeLastObject];
+                if ([v isKindOfClass:[UIScrollView class]]) {
+                    UIScrollView *sv = (UIScrollView *)v;
+                    NSString *cn = NSStringFromClass([v class]);
+                    BOOL homePage = [cn containsString:@"IconScroll"] || [cn containsString:@"SBIconScroll"];
+                    if ((homePage || sv.pagingEnabled) && sv.scrollEnabled) {
+                        sv.scrollEnabled = NO;
+                        [sSlArcLockedScrolls addObject:sv];
+                    }
+                }
+                [stack addObjectsFromArray:v.subviews];
+            }
+        }
+        return;
+    }
+    for (UIScrollView *sv in sSlArcLockedScrolls) {
+        if (sv.window) sv.scrollEnabled = YES;
+    }
+    [sSlArcLockedScrolls removeAllObjects];
+    sSlArcLockedScrolls = nil;
+}
+
 static void SLSlArcReset(void) {
     sSlArcTracking = NO;
     sSlArcClaimed = NO;
     sSlArcLastInward = 0.0;
     sSlArcLastUpward = 0.0;
     sSlArcLoggedBlock = NO;
+    SLSlArcLockHomeScroll(NO);
 }
 
 /// 与 SLTriggerView finishArcGesture: 完全一致（保持挂起 / 未选中 / 选中提交）。
@@ -248,9 +284,9 @@ static void SLSlEndDockTapSuppression(void);
     // v0.1.88：底角手势触发区也认领这根手指（抢流）。悬挂卡命中时让位给吞串路径，
     // 否则 docked 卡落在底角时 cancelsTouchesInView 会被算成 NO，点按会漏进卡内 App。
     BOOL radial = !dock && [SLWindow hasRadialCornerAtPoint:p];
-    // v0.1.170：角区按下当帧就吞掉触摸（含判定期）。否则桌面 SBIconScrollView 仍收到这一串触摸，
-    // 手指往内/往上拉时主屏页面跟着横移（用户看到「桌面也在移动」）。
-    g.cancelsTouchesInView = (dock && !ctrl) || radial;
+    // v0.1.171：角区不再整串吞触摸（v0.1.170 会把角落图标/App 右下角按钮一起掐死）；
+    // 桌面不跟手改由 SLSlArcLockHomeScroll() 临时关掉主屏滚动容器实现。
+    g.cancelsTouchesInView = dock && !ctrl;
     return dock || ctrl || radial;
 }
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
@@ -260,7 +296,7 @@ static void SLSlEndDockTapSuppression(void);
     BOOL dock = [SLWindow hasDockedTapAtPoint:p];
     BOOL ctrl = [SLWindow hasSlipControlAtPoint:p];
     BOOL radial = !dock && [SLWindow hasRadialCornerAtPoint:p];
-    g.cancelsTouchesInView = (dock && !ctrl) || radial;
+    g.cancelsTouchesInView = dock && !ctrl;
     return dock || ctrl || radial;
 }
 - (void)handleDockGesture:(UILongPressGestureRecognizer *)g {
@@ -294,8 +330,8 @@ static void SLSlEndDockTapSuppression(void);
             sSlArcLeft = left;
             sSlArcTracking = YES;
             sSlArcFanActive = NO;
-            // v0.1.170：角区起手即刻取消送往桌面视图的触摸串（主屏翻页/图标拖动不再跟手动）
-            g.cancelsTouchesInView = YES;
+            // v0.1.171：只锁主屏滚动容器，不吞触摸（角落点按照常生效、桌面不跟手）
+            SLSlArcLockHomeScroll(YES);
             if (sSlRadialPilferLogCount < 8) {
                 sSlRadialPilferLogCount++;
                 SLLog(@"[arc] 系统通道角区按下 于=(%.0f,%.0f) 角=%@ 触发范围=%.0fpt",
@@ -342,7 +378,6 @@ static void SLSlEndDockTapSuppression(void);
                 if (inward < -24.0 || upward < -24.0) {
                     SLLog(@"[arc] 系统通道 反向位移超余量 (inward=%.0f upward=%.0f) ⇒ 交还系统",
                           inward, upward);
-                    g.cancelsTouchesInView = NO;
                     SLSlArcReset();
                     return;
                 }
