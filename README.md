@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.187）
+# 轻窗 Slip（PoC · v0.1.188）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -88,6 +88,11 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.188**：**低风险加固包 —— 滚动锁看门狗 + CI 版本一致性校验 + CI 权限收窄**
+  - **P2-8 滚动锁看门狗**（Tweak.xm）：角手势锁住主屏滚动后，若手势被系统整段吞掉（handler 一次都没被调用），桌面会一直不能翻页。现在锁定即武装 1.5s 看门狗：仍在跟踪/扇形展开 ⇒ 顺延（最多 2 轮）；否则强制清态 + 解锁并记日志。正常路径走 SLSlArcReset ⇒ 到点时锁已释放，看门狗空转。
+  - **P3-3 CI 版本一致性校验**：build 前先比对 `SLConfig.h SL_VERSION` / `control Version` / `README 标题` 三处，不一致直接 fail（人工同步易漏）。
+  - **P3-1 CI 权限收窄**：顶层 `permissions: contents: write` 撤掉，build job 只读；发布 ci-deb 分支拆成独立 `publish` job（`needs: build`，仅 push main 触发）单独授写权限 —— PR/fork 不再带写 token。
+  - **验收**：① CI 绿（版本校验过、publish 正常出 deb）；② 角手势中断后桌面 4.5s 内必恢复翻页；③ 功能全量回归正常。
 - **v0.1.187**：**修 v0.1.186 注销手势同步注册导致的开机安全模式 —— %ctor 必须保持 dispatch_async(main)**
   - **真机崩溃日志（iPhone13,3 / iOS 16.4.1）**：SpringBoard 启动即 SIGABRT 进安全模式。栈：`Slip %ctor` → `SLSlRegisterSystemGesture` → `+[_UISystemGestureManager sharedInstance]` → `-[_UISystemGestureManager init]` 抛 NSException（dyld 初始化阶段，SpringBoard 尚未完成启动）。
   - **根因**：v0.1.186 采纳审查报告 P2-5 把 `%ctor` 的 `dispatch_async(main)` 改成同步直调 —— 判断反了。`_UISystemGestureManager` 在 dyld 初始化阶段不可初始化，原来的 `dispatch_async(main)` 不是「漏早期触摸」的缺陷，而是等 SpringBoard 启动完成的**必要延迟**。

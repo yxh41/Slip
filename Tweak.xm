@@ -178,6 +178,33 @@ static BOOL sSlArcFanActive = NO;     // 与 SLTriggerView 的 _fanActive 等价
 static NSUInteger sSlArcClaimLogCount = 0;
 
 static NSMutableArray *sSlArcLockedScrolls = nil;
+static void SLSlArcArmUnlockWatchdog(NSUInteger attempt);   // v0.1.188 前向声明
+
+/// v0.1.188：滚动锁看门狗 —— 角手势若被系统整段吞掉（我们的 handler 一次都没被调用），
+/// SLSlArcLockHomeScroll(YES) 锁住的主屏滚动会一直 scrollEnabled=NO（桌面卡住不能翻页）。
+/// 锁定 1.5s 后检查：仍在跟踪/扇形展开 ⇒ 顺延（最多 2 轮，正常手势不会拖这么久）；
+/// 否则强制清态 + 解锁。正常路径都会走 SLSlArcReset ⇒ 看门狗到点时锁已释放，直接返回。
+static void SLSlArcUnlockWatchdogTick(NSUInteger attempt) {
+    if (!sSlArcLockedScrolls.count) return;   // 已正常解锁 ⇒ 看门狗结束
+    BOOL busy = (sSlArcTracking || sSlArcFanActive);
+    if (busy && attempt < 2) {
+        SLSlArcArmUnlockWatchdog(attempt + 1);
+        return;
+    }
+    SLLog(@"[arc] 看门狗 %s ⇒ 强制解锁主屏滚动", busy ? @"跟踪超时仍锁着" : @"锁定后无在途手势");
+    sSlArcTracking = NO;
+    sSlArcClaimed = NO;
+    sSlArcFanActive = NO;
+    SLSlArcLockHomeScroll(NO);
+}
+
+static void SLSlArcArmUnlockWatchdog(NSUInteger attempt) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        SLSlArcUnlockWatchdogTick(attempt);
+    });
+}
+
 /// v0.1.171：角区起手期间只锁 SpringBoard 自己的可滚动容器（主屏 SBIconScrollView / 翻页滚动视图），
 /// 不吞触摸 ⇒ 角落图标点按、App 内右下角按钮照常可点，桌面也不会跟手翻页。
 static void SLSlArcLockHomeScroll(BOOL lock) {
@@ -203,6 +230,7 @@ static void SLSlArcLockHomeScroll(BOOL lock) {
                 [stack addObjectsFromArray:v.subviews];
             }
         }
+        SLSlArcArmUnlockWatchdog(0);   // v0.1.188：锁定即武装看门狗，防手势被系统吞掉后永久锁死
         return;
     }
     for (UIScrollView *sv in sSlArcLockedScrolls) {
