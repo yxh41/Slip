@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.169）
+# 轻窗 Slip（PoC · v0.1.170）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -88,6 +88,10 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.170**：**修「底角扇形手势触发时主屏桌面跟着一起移动（翻页/图标被拖动）」**
+  - **根因（真机录屏）**：底角扇形走系统手势通道 `SLDockSystemGestureRecognizer`。`handleDockGesture:` Began 命中角区后只置 `sSlArcTracking`，**没有当帧设 `cancelsTouchesInView`**——要等手指沿内/上方向拉过判定阈值、`sSlArcClaimed` 置位后才在 Changed 里设 `YES`。判定期间这根手指仍以普通触摸送进 SpringBoard 的 `SBIconScrollView`，手指往内/上拉（扇形展开动作本身就是横向+纵向位移）被主屏当成翻页/拖页，整页图标跟着横移再回弹；录屏里图标列 x 坐标随每次手势在 46~72px 间漂移。且识别器 `minimumPressDuration=0` 起手即 Began，事后补设 `cancelsTouchesInView` 也救不回已经送出去的触摸。
+  - **修复**：① `shouldReceiveTouch:` / `gestureRecognizerShouldBegin:` 里 `cancelsTouchesInView = (dock && !ctrl) || radial`，角区按下的**受理当帧**就取消送往桌面视图的触摸串；② `handleDockGesture:` Began 的角区分支再兜底 `g.cancelsTouchesInView = YES`；③ 判定期「反向位移超余量 ⇒ 交还系统」分支复位 `cancelsTouchesInView = NO`（松手路径原本就复位）。桌面 `SBIconScrollView` 拿不到后续 Moved ⇒ 不再翻页/拖动图标。
+  - **验收**：① 右下角按下往左上/上方拉出扇形 ⇒ 主屏页面与图标纹丝不动（只出扇形菜单）；② 扇形滑选图标、松手开窗、未达标松手交还均正常；③ 主屏其它区域正常翻页不受影响。
 - **v0.1.169**：**修「QuickPanel 右上悬挂后主界面黑屏、没回桌面」**
   - **根因**：`openFullscreenAppAsSmallWindow:dockedTopRight:YES` 会置 `_dockHintWanted=YES`，而 `openWithBundleId:` 把 `_dockHintWanted` 当成「系统手势已收起全屏」的标记，于是跳过 `SLDismissFullscreenForSmallWindow` 退桌面闸门。上滑停驻手势确实由系统收起全屏，但 QuickPanel 按钮触发时系统没收起 —— Slip 直接抓走前台 App 的 scene 挂到右上角，底下既没有桌面也没有真实全屏画面 ⇒ 黑屏。
   - **修复**：新增 `+dockTopRightFrontmostApp:` 作为外部按钮专用入口：① 目标已由某扇 Slip 窗口托管 ⇒ 直接把该窗切到右上角悬挂（`animateCardToFrame:` + `SLRememberLastDockState`），不重开、不模拟 Home；② 目标正全屏前台 ⇒ 先 `SLDismissFullscreenForSmallWindow` 模拟 Home，再 0.05s 轮询系统显示布局与前台，确认真正离开全屏（3s 重试、6s 超时）后才 `openFullscreenAppAsSmallWindow:dockedTopRight:YES` 落右上角；③ 已在桌面 ⇒ 直接挂右上角。`Tweak.xm` 的 `SL_DOCK_TOPRIGHT_FRONT_NOTIFICATION` 改调新入口。日志 `[window] 右上悬挂 当前全屏 ⇒ 先退回桌面再落右上角` / `[window] 右上悬挂 全屏退场完成 ⇒ 落右上角`。

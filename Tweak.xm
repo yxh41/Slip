@@ -248,7 +248,9 @@ static void SLSlEndDockTapSuppression(void);
     // v0.1.88：底角手势触发区也认领这根手指（抢流）。悬挂卡命中时让位给吞串路径，
     // 否则 docked 卡落在底角时 cancelsTouchesInView 会被算成 NO，点按会漏进卡内 App。
     BOOL radial = !dock && [SLWindow hasRadialCornerAtPoint:p];
-    g.cancelsTouchesInView = dock && !ctrl;
+    // v0.1.170：角区按下当帧就吞掉触摸（含判定期）。否则桌面 SBIconScrollView 仍收到这一串触摸，
+    // 手指往内/往上拉时主屏页面跟着横移（用户看到「桌面也在移动」）。
+    g.cancelsTouchesInView = (dock && !ctrl) || radial;
     return dock || ctrl || radial;
 }
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
@@ -258,7 +260,7 @@ static void SLSlEndDockTapSuppression(void);
     BOOL dock = [SLWindow hasDockedTapAtPoint:p];
     BOOL ctrl = [SLWindow hasSlipControlAtPoint:p];
     BOOL radial = !dock && [SLWindow hasRadialCornerAtPoint:p];
-    g.cancelsTouchesInView = dock && !ctrl;
+    g.cancelsTouchesInView = (dock && !ctrl) || radial;
     return dock || ctrl || radial;
 }
 - (void)handleDockGesture:(UILongPressGestureRecognizer *)g {
@@ -292,6 +294,8 @@ static void SLSlEndDockTapSuppression(void);
             sSlArcLeft = left;
             sSlArcTracking = YES;
             sSlArcFanActive = NO;
+            // v0.1.170：角区起手即刻取消送往桌面视图的触摸串（主屏翻页/图标拖动不再跟手动）
+            g.cancelsTouchesInView = YES;
             if (sSlRadialPilferLogCount < 8) {
                 sSlRadialPilferLogCount++;
                 SLLog(@"[arc] 系统通道角区按下 于=(%.0f,%.0f) 角=%@ 触发范围=%.0fpt",
@@ -338,6 +342,7 @@ static void SLSlEndDockTapSuppression(void);
                 if (inward < -24.0 || upward < -24.0) {
                     SLLog(@"[arc] 系统通道 反向位移超余量 (inward=%.0f upward=%.0f) ⇒ 交还系统",
                           inward, upward);
+                    g.cancelsTouchesInView = NO;
                     SLSlArcReset();
                     return;
                 }
