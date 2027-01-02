@@ -141,6 +141,10 @@ static BOOL sSLHasNextOpenOrigin = NO;
 // v0.1.176：下一次开窗只做「浮卡」—— 外部按钮（QuickPanel「Slip 浮窗」）入口用。
 // 开窗时被 openWithBundleId: 消费进 `_floatOnlyOpen`：强制浮卡起步 + 不自动吸附右下角。
 static BOOL sSLNextOpenFloatOnly = NO;
+// v0.1.177：下一次开窗用「经典丝滑缩放」入场（0.88→1.0，0.28s，damping 0.82，无位移偏移）。
+// 快捷面板的「Slip 浮窗」/「Slip 右上悬挂」都置位 —— 之前它们走的是「全屏逆放大」/「整屏缩角」，
+// 起点是一块接近整屏的黑卡，观感是「一大块缩小」而不是用户熟悉的「卡片弹一下出现」。
+static BOOL sSLNextOpenClassicZoom = NO;
 // D1 收纳条：贴右侧边缘的细长条，点按恢复，保留毛玻璃材质
 static const CGFloat SLStowBarWidth = 8.0;
 static const CGFloat SLStowBarHeight = 96.0;
@@ -1794,6 +1798,7 @@ static NSString *SLDismissFullscreenForSmallWindow(NSString *bundleId) {
     BOOL _openHasOrigin;
     BOOL _openFromFullscreen;
     BOOL _floatOnlyOpen;            // v0.1.176：外部「Slip 浮窗」按钮 ⇒ 强制浮卡起步 + 关掉自动吸附右下角
+    BOOL _classicZoomOpen;          // v0.1.177：外部按钮开窗 ⇒ 用经典 0.88→1.0 丝滑缩放入场
     // v0.1.124：真横屏
     BOOL _handleOnLeft;            // 把手竖条在卡片左侧（默认右侧）
     CGRect _preDockFloatFrame;     // 挂靠前浮卡原位置（挂靠点按恢复时回这里，不再强制居中）
@@ -2489,6 +2494,8 @@ static CGRect SLDockMorphStartRect(void) {
         return;
     }
     // v0.1.175：不在全屏（例如本来就在桌面）⇒ 直接用整屏当起点，一样能看到缩进右上角的悬挂动画
+    // v0.1.177：按钮触发改走经典丝滑缩放（卡片在右上角 0.88→1.0 弹出），不再用整屏当起点
+    sSLNextOpenClassicZoom = YES;
     [self openFullscreenAppAsSmallWindow:bundleId dockedTopRight:YES fromCardRect:SLDockMorphStartRect()];
 }
 
@@ -2505,6 +2512,7 @@ static CGRect SLDockMorphStartRect(void) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(SLDismissSettleDelay * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             if (seq != sSLOpenWaitSeq) return;
+            sSLNextOpenClassicZoom = YES;   // v0.1.177：按钮触发 ⇒ 经典丝滑缩放
             [self openFullscreenAppAsSmallWindow:bundleId dockedTopRight:YES fromCardRect:SLDockMorphStartRect()];
         });
         return;
@@ -2576,6 +2584,7 @@ static CGRect SLDockMorphStartRect(void) {
 + (void)openFloatCardFromExternal:(NSString *)bundleId {
     if (bundleId.length == 0) return;
     sSLNextOpenFloatOnly = YES;
+    sSLNextOpenClassicZoom = YES;      // v0.1.177：按钮触发一律走经典丝滑缩放
     [self openOrFocusBundleId:bundleId];
 }
 
@@ -3948,6 +3957,8 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     // 是因为全屏退桌面要异步等一轮（0.3s+），标记得跟着本窗活到真正开窗那一刻。
     _floatOnlyOpen = sSLNextOpenFloatOnly;
     sSLNextOpenFloatOnly = NO;
+    _classicZoomOpen = sSLNextOpenClassicZoom;
+    sSLNextOpenClassicZoom = NO;
     // v0.1.127：消费入场起点（仅手势/弹窗选中入口带；其它入口走通用弹性入场）
     _openHasOrigin = NO;
     _openOrigin = CGPointZero;
@@ -4022,6 +4033,8 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     // v0.1.176：外部「Slip 浮窗」按钮打开 ⇒ 只做浮卡（带走 `_floatOnlyOpen` 并立刻清掉，避免污染下次开窗）
     BOOL floatOnly = _floatOnlyOpen;
     _floatOnlyOpen = NO;
+    BOOL classicZoom = _classicZoomOpen;
+    _classicZoomOpen = NO;
     // v0.1.123：窗口若在竖屏时创建，真横屏下先套用逻辑画布再算几何（否则浮动尺寸按竖屏算出超大卡）
     [self sl_applyDisplayOrientation];
     if (_open && !_closing && [_bundleId isEqualToString:bundleId]) {
@@ -4266,15 +4279,16 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
                       !CGRectIsEmpty(dockStartRect) && !CGRectIsNull(dockStartRect) &&
                       dockStartRect.size.width >= 60.0 && dockStartRect.size.height >= 60.0);
     // v0.1.175：入场动画诊断 —— QuickPanel 触发「没动画」时靠这行区分「走了哪条」和「系统动画被关」
-    SLLog(@"[window] 开窗动画 决策 系统动画=%@ 手势入口=%@ 有起点=%@ 全屏缩回=%@ 停驻=%@ 悬挂=%@ 悬挂起点=%@ ⇒ %@",
+    SLLog(@"[window] 开窗动画 决策 系统动画=%@ 手势入口=%@ 有起点=%@ 全屏缩回=%@ 停驻=%@ 悬挂=%@ 悬挂起点=%@ 经典缩放=%@ ⇒ %@",
           [UIView areAnimationsEnabled] ? @"开" : @"关",
           _openFromGesture ? @"是" : @"否", _openHasOrigin ? @"是" : @"否",
           _openFromFullscreen ? @"是" : @"否", hintOpen ? @"是" : @"否", hintDockTopRight ? @"是" : @"否",
-          NSStringFromCGRect(dockStartRect),
+          NSStringFromCGRect(dockStartRect), classicZoom ? @"是" : @"否",
           splitDirect ? @"分屏直接入场" :
-          (dockMorph ? @"悬挂缩角 0.42s" :
-           (_openFromFullscreen ? @"全屏缩回 0.40s" :
-            (_openHasOrigin ? @"起点弹出" : @"通用弹性入场 0.34s"))));
+          (classicZoom ? @"经典缩放 0.88→1.0 0.28s" :
+           (dockMorph ? @"悬挂缩角 0.42s" :
+            (_openFromFullscreen ? @"全屏缩回 0.40s" :
+             (_openHasOrigin ? @"起点弹出" : @"通用弹性入场 0.28s")))));
     if (splitDirect) {
         // v0.1.157：直接进入分屏槽位 —— 无居中浮卡弹入、无二次跳变
         self.alpha = 1.0;
@@ -4283,6 +4297,30 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         SLLog(@"[split] 分屏直接入场 槽=%ld 卡=(%.0f,%.0f;%.0fx%.0f) 画布=%.0fx%.0f",
               (long)_slot, f.origin.x, f.origin.y, f.size.width, f.size.height,
               splitCanvas.width, splitCanvas.height);
+    } else if (classicZoom) {
+        // v0.1.177：外部按钮（快捷面板「Slip 浮窗」/「Slip 右上悬挂」）⇒ 经典丝滑缩放入场。
+        // 就是 v0.1.34 那套手感：卡片在最终位置以 0.88 倍出现、不带位移偏移，0.28s 弹簧
+        // 放大到 1.0（damping 0.82、初速 0，轻轻收住不过冲），同时 0→1 淡入。
+        _card.center = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f));
+        _card.transform = CGAffineTransformMakeScale(openScale * 0.88, openScale * 0.88);
+        _card.layer.cornerRadius = SLCardCornerRadius();
+        self.alpha = 0.0;
+        [self syncChromeFrame];
+        BOOL vertHandle = (SLDisplayRotationMode() != 0 && !_videoLandscape);
+        [_chrome playRevealFromSide:vertHandle ? !_handleOnLeft : _handleAtBottom vertical:vertHandle];
+        [UIView animateWithDuration:0.28 delay:0
+             usingSpringWithDamping:0.82 initialSpringVelocity:0.0
+                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                         animations:^{
+            self.alpha = 1.0;
+            _card.transform = CGAffineTransformMakeScale(openScale, openScale);
+            [self syncChromeFrame];
+        } completion:^(BOOL finished) {
+            (void)finished;
+            [self syncChromeFrame];
+        }];
+        SLLog(@"[window] 开窗动画 ④ 经典丝滑缩放（0.88→1.0，0.28s，damping 0.82） 目标=%@ 槽=%ld",
+              NSStringFromCGRect(f), (long)_slot);
     } else if (dockMorph) {
         // v0.1.73：上滑停驻松手悬挂过程动画——从系统卡片松手时的矩形开始，
         // 0.42s 弹簧缩小 + 圆角收敛到右上角悬挂位（而不是直接 0.88 缩放入场落位）
@@ -4402,25 +4440,26 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
                   o.x, o.y, NSStringFromCGRect(f), (long)_slot);
         }
     } else {
-        // v0.1.127 ③：通用弹性入场（上移 14pt + 0.82 倍 ⇒ 带回弹过冲落位）
-        _card.center = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f) - 14.0);
-        _card.transform = CGAffineTransformMakeScale(openScale * 0.82, openScale * 0.82);
+        // v0.1.177：通用入场回到 v0.1.34 的经典手感 —— 0.88 倍在最终位置弹出、0.28s、
+        // damping 0.82、初速 0（去掉 v0.1.127 的 14pt 上移与 0.72 过冲，那套会「弹一下」，不够丝滑）
+        _card.center = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f));
+        _card.transform = CGAffineTransformMakeScale(openScale * 0.88, openScale * 0.88);
         [self syncChromeFrame];
         BOOL vertHandle = (SLDisplayRotationMode() != 0 && !_videoLandscape);
         [_chrome playRevealFromSide:vertHandle ? !_handleOnLeft : _handleAtBottom vertical:vertHandle];
-        [UIView animateWithDuration:0.34 delay:0
-             usingSpringWithDamping:0.72 initialSpringVelocity:0.30
+        [UIView animateWithDuration:0.28 delay:0
+             usingSpringWithDamping:0.82 initialSpringVelocity:0.0
                             options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                          animations:^{
             self.alpha = 1.0;
-            _card.center = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f));
             _card.transform = CGAffineTransformMakeScale(openScale, openScale);
             [self syncChromeFrame];
         } completion:^(BOOL finished) {
             (void)finished;
             [self syncChromeFrame];
         }];
-        SLLog(@"[window] 开窗动画 ③ 通用弹性入场 目标=%@ 槽=%ld", NSStringFromCGRect(f), (long)_slot);
+        SLLog(@"[window] 开窗动画 ③ 通用弹性入场（0.88→1.0，0.28s，damping 0.82） 目标=%@ 槽=%ld",
+              NSStringFromCGRect(f), (long)_slot);
     }
 
     // v0.1.5：自动吸附不再从 open 起算 0.45s（冷启动首批 layer 要约 4s，旧版会把黑卡先吸到右下角）。
