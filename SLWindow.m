@@ -1657,8 +1657,15 @@ static BOOL SLGhostActive(void) {
 }
 
 /// 显示整屏虚像（盖在 Slip 卡片窗之上、系统转场之上）。失败返回 NO（老逻辑照常兜底）。
+static NSUInteger sSLGhostWatchdogSeq = 0;
+
 static BOOL SLGhostShow(void) {
     if (SLGhostActive()) return YES;
+    // v0.1.180：抓快照前先把 Slip 自己还在屏上的浮层即时收掉 —— 否则它们会被冻进快照里
+    // （扇形菜单收起动画 / 右上占位框），跟着虚像一起缩，看起来就是「手势残留」。
+    [[SLFanMenu shared] dismissNow];
+    [SLWindow showTopRightDockHint:NO hot:NO];
+    [SLWindow showSplitDockHint:NO hot:NO];
     UIView *snap = SLCaptureScreenGhostView();
     if (!snap) {
         SLLog(@"[window] 整屏虚像 抓取失败 ⇒ 退回原「退桌面再开窗」动画");
@@ -1698,10 +1705,21 @@ static BOOL SLGhostShow(void) {
     sSLGhostView = snap;
     SLLog(@"[window] 整屏虚像 已盖上 逻辑屏=%.0fx%.0f 快照类=%@（退桌面转场被它盖住，后面再原地缩成浮窗）",
           ls.width, ls.height, NSStringFromClass([snap class]));
+    // v0.1.180：看门狗 —— 无论后面哪条路忘了撤（开窗被同目标早退/会话失败/定时器竞态），
+    // 2.0s 后虚像必须从屏幕上消失，绝不允许「整屏冻在快照那一帧」。
+    NSUInteger seq = ++sSLGhostWatchdogSeq;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (seq == sSLGhostWatchdogSeq && SLGhostActive()) {
+            SLLog(@"[window] 整屏虚像 看门狗超时 ⇒ 强制撤下（2.0s 内没等到缩放接管）");
+            SLGhostRemove();
+        }
+    });
     return YES;
 }
 
 static void SLGhostRemove(void) {
+    sSLGhostWatchdogSeq++;   // v0.1.180：正常撤下 ⇒ 作废尚未触发的看门狗
     UIView *v = sSLGhostView;
     UIWindow *w = sSLGhostWindow;
     sSLGhostView = nil;
@@ -4171,6 +4189,9 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         // 同一目标已开着时不再无声返回——收纳态恢复，挂靠态拉回居中浮卡，给出明确反馈。
         _autoDockPending = NO;
         _autoDockSeq++;
+        // v0.1.180：这条早退分支不进任何开窗动画 ⇒ 整屏虚像必须在这里撤掉，
+        // 否则会一直盖在屏幕上（「冻在快照那一帧」的真凶之一）。
+        SLGhostRemove();
         [self activateWindowSlot];
         // v0.1.55：同目标再触发（上滑停驻）⇒ 也重新亮起右上角悬挂提示（提示被上次挂靠消费过）
         if (_dockHintWanted) {
@@ -4627,10 +4648,27 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
 /// 幂等：`_pendingFullscreenShrink` 置 NO 后重复调用直接返回。
 - (void)sl_startPendingFullscreenShrinkIfNeeded {
     if (!_pendingFullscreenShrink) return;
+    // v0.1.180：复用槽位时上一扇的 close 动画可能还没走完（_closing=YES 约 0.3s），
+    // 此时既不能开始缩、也不能把等待状态/虚像吃掉 ⇒ 0.1s 后重试，直到 close 收尾。
+    if (_closing) {
+        __weak SLWindow *weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.10 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [weakSelf sl_startPendingFullscreenShrinkIfNeeded];
+        });
+        return;
+    }
+    if (!_open) {
+        // 窗口真的没了（会话失败/被去重关掉）⇒ 放弃并撤虚像
+        _pendingFullscreenShrink = NO;
+        _pendingFullscreenShrinkHasGhost = NO;
+        SLGhostRemove();
+        return;
+    }
     _pendingFullscreenShrink = NO;
     BOOL hasGhost = _pendingFullscreenShrinkHasGhost;
     _pendingFullscreenShrinkHasGhost = NO;
-    if (!_open || _closing) { if (hasGhost) SLGhostRemove(); return; }
+    if (hasGhost && !SLGhostActive()) hasGhost = NO;   // v0.1.180：虚像已被看门狗/关窗撤掉 ⇒ 退回卡片自缩
     CGRect f = _pendingFullscreenShrinkFrame;
     CGFloat openScale = _pendingFullscreenShrinkScale;
     BOOL vertHandle = (SLDisplayRotationMode() != 0 && !_videoLandscape);
