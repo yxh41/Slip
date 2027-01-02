@@ -155,6 +155,11 @@ static NSInteger sSLActiveSlot = -1;
 /// v0.1.70：同 App 去重 —— 前台监控（参考 flyme 0.35s 轮询 frontmostApplication），绝不在场景降级钩子里同步关窗。
 + (void)startDedupeMonitorIfNeeded;
 + (void)dedupeMonitorTick:(NSTimer *)timer;
+/// v0.1.169：外部按钮右上悬挂的退桌面轮询（等全屏布局真正离开再落右上角）
++ (void)sl_waitFullscreenExitForDockTopRight:(NSString *)bundleId
+                                        seq:(NSUInteger)seq
+                                    retries:(NSInteger)retries
+                                    elapsed:(NSTimeInterval)elapsed;
 - (void)closeKeepingApplicationForeground;
 - (void)closeHandingBack:(BOOL)handBack keepApplicationForeground:(BOOL)keep;
 - (void)closeHandingBack:(BOOL)handBack keepApplicationForeground:(BOOL)keep style:(SLCloseStyle)style;
@@ -2487,10 +2492,10 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
         SLLog(@"[window] 右上悬挂 全屏退场重试 目标=%@ 入口=%@ 等待=%.2fs", bundleId, via, next);
         retries = 1;
     }
-    __weak SLWindow *weakSelf = self;
+    // 类方法里 self 是 Class 对象（不会释放），block 直接捕获即可，不需要 weak
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(step * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        [weakSelf sl_waitFullscreenExitForDockTopRight:bundleId seq:seq retries:retries elapsed:next];
+        [self sl_waitFullscreenExitForDockTopRight:bundleId seq:seq retries:retries elapsed:next];
     });
 }
 
