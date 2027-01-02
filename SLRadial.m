@@ -1,5 +1,6 @@
 #import "SLRadial.h"
 #import "SLConfig.h"
+#import "SLWindow.h"   // v0.1.194：分屏期间暂停底角手势（SLWindow.h 不反向依赖 SLRadial.h，无循环）
 #import <UIKit/UIKit.h>
 #import <math.h>
 #import <unistd.h>
@@ -194,6 +195,12 @@ void SLRadialNoteKeyboard(BOOL up) {
 }
 
 BOOL SLCornerGesturePaused(BOOL *outLandscape, BOOL *outKeyboard) {
+    // v0.1.194：分屏接管期间暂停底角手势（下半屏是 App 画面，角区抢触摸会误触；选中还会挤掉分屏窗）
+    if ([SLWindow splitGestureActiveForRadial]) {
+        if (outLandscape) *outLandscape = NO;
+        if (outKeyboard) *outKeyboard = NO;
+        return YES;
+    }
     BOOL landscape = NO;
     if (SLPauseInLandscape()) {
         UIWindowScene *scene = nil;

@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.193）
+# 轻窗 Slip（PoC · v0.1.194）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -88,6 +88,12 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.194**：**分屏稳定性包 —— 修混合分屏抢触摸（S1）+ 布局自愈（S2）+ 接缝取消误关窗（S3）+ 分屏期间底角手势暂停（S10）**
+  - **S1 混合分屏抢触摸（外部审查 P1）**：`sl_controlWindowForPoint` / `hasSlipControlAtPoint` 的横屏分支在 `cornerGripsVisible`（唯一带 `!_splitActive` 的门）**之前**返回 ⇒ 混合分屏里横屏视频窗漏过门：顶部把手能被全局通道拖出槽位（`_splitActive` 仍 YES，把手/圆弧全收着，布局错位）、隐藏的转屏按钮照样能中（点了画面莫名转 90°）。修复：两处命中判定在横屏分支前加 `_splitActive ⇒ continue`（接缝命中在循环前已拦截，不误伤）。
+  - **S2 布局自愈（外部审查 P1，与 S1 配对）**：`sl_refreshSplitLayout` 的 `needs` 之前只比「求解输入」（比例/屏尺寸/槽矩形/槽标记），不比实际卡框 ⇒ 任何旁路把卡片挪离槽位（S1 拖走 / 动画残影 / `applyCardVisualFrame:` 旁路）都判 `needs=NO`，0.35s 守护 tick 也拉不回，卡永久停在错位处。修复：逐窗算期望槽位（与落位同逻辑，混合态也校验 `_splitSlot`），比对 `visualCardFrame` 偏差 >1pt 或槽标记不符 ⇒ `slotMismatch` 纳入 `needs`，外部位移在下一 tick 自动拉回；suspended（键盘/横屏让位）时本函数提前 return，不干扰让位几何。
+  - **S3 接缝取消误关窗（外部审查 P2）**：全局通道与本地 pan 对手势 Cancelled 都走 `sl_splitDragEnded` ⇒ 拖接缝进顶/底关闭区时来电/控制中心/通知横幅取消，会直接关掉那一扇 App 并交还全屏。修复：新增 `sl_splitDragCancelled` 放弃分支（两处调用点接入）——清 `closeIntent`/`stretch`、比例 cache 清掉回落存盘值（拖动中的实时比例只在内存 `sSLSplitRatioCache`，不写盘）、白条回弹 + 清关闭区视觉，不关窗不存比例。
+  - **S10 分屏期间底角手势暂停（拍板项）**：分屏时下半屏是 App 画面，左/右下角整块被扇形手势抢（还 `cancelsTouchesInView`），扇形选中走 `openOrFocusBundleId:` 两槽已满会挤掉分屏一扇。修复：`SLWindow` 新增 `+splitGestureActiveForRadial`（`sSLSplitApplied && !sSLSplitSuspended`），`SLCornerGesturePaused` 开头询问、分屏期间直接暂停（`SLRadialGesture` 本地路径与系统通道两处调用点都生效）。
+  - **验收**：① 混合分屏拖视频卡顶部把手不再拖出槽位（0.35s 内被拉回）、点击视频卡上方状态栏区域不再触发转 90°；② 等分/混合分屏里手动位移卡片（如有旁路）下一 tick 自动归位；③ 拖接缝到关闭区时来电/下拉控制中心，恢复后不关窗、比例还原；④ 分屏期间左/右下角滑不出扇形、下半屏 App 角落交互正常；⑤ 退出分屏后底角手势恢复。
 - **v0.1.193**：**修滚动锁缓存对账不完备 —— 对账全扫那一刻被外部禁用的容器会漏进缓存（最多 7 轮起手桌面跟手翻页）**
   - **根因（代码审查 + 复检确认）**：v0.1.190 缓存全扫入缓存的条件是 `(homePage || pagingEnabled) && scrollEnabled`；某容器在对账全扫那一刻恰被外部禁用（系统过渡动画/其他 tweak 短暂锁滚动，`scrollEnabled=NO`）就进不了缓存；之后外部解锁恢复，缓存命中路径（只锁缓存里的容器）拿不到它 ⇒ 该容器漏锁。每 8 次起手强制全扫会自愈，漏锁窗口最多 7 轮；窗口数不变时反复出现。另：命中路径不复查 `homePage/pagingEnabled`，容器条件被系统改掉后会「多锁」（无害，解锁恢复，不改）。
   - **修复（Tweak.xm `SLSlArcLockHomeScroll`）**：入缓存与锁定解耦——全扫时「`homePage || pagingEnabled`」即入缓存（不管当时 `scrollEnabled`），锁定动作独立判 `sv.scrollEnabled` 才置 NO 并进 `lockedScrolls`。缓存集 = 条件集，任何时序下命中路径都能覆盖全部满足条件的容器；外部锁着的容器入缓存但不重复锁、解锁路径不碰它（不在 `lockedScrolls`）。
