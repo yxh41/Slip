@@ -1658,6 +1658,7 @@ static BOOL SLGhostActive(void) {
 
 /// 显示整屏虚像（盖在 Slip 卡片窗之上、系统转场之上）。失败返回 NO（老逻辑照常兜底）。
 static NSUInteger sSLGhostWatchdogSeq = 0;
+static void SLGhostRemove(void);   // v0.1.180：前向声明（看门狗块里要用）
 
 static BOOL SLGhostShow(void) {
     if (SLGhostActive()) return YES;
