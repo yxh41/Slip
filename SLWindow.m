@@ -1166,7 +1166,7 @@ static void SLEnsureSplitHintWindow(void) {
     sSLSplitHintView = hint;
 }
 
-/// v0.1.81：细腻沙尘粒子场——2800 枚羽状簇分布的软点纹理细粒，双频湍流慢速上浮飘散。
+/// v0.1.81：细腻沙尘粒子场——羽状簇分布的软点纹理细粒，双频湍流慢速上浮飘散。
 typedef struct {
     CGFloat x, y;
     CGFloat vx, vy;
@@ -2726,7 +2726,7 @@ static CGRect SLDockMorphStartRect(void) {
 }
 
 + (instancetype)windowForSlot:(NSInteger)slot {
-    static SLWindow *slots[2];
+    static SLWindow *slots[SLMaxWindows];
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         for (NSInteger i = 0; i < SLMaxWindows; i++) {
@@ -5276,7 +5276,8 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     return wrapper;
 }
 
-/// v0.1.81：从卡片内容采样 4 档银白/青灰软点纹理，生成 2800 枚羽状簇细沙尘粒，慢速上浮湍流飘散。
+/// v0.1.81：从卡片内容采样 4 档银白/青灰软点纹理，生成羽状簇细沙尘粒，慢速上浮湍流飘散。
+/// v0.1.186：粒子数 2800 → 1200（视觉几乎无差，每帧 CGContextDrawImage 少 ~57%，全屏 2.3s 消散更省）。
 - (void)sl_dustDissolveTarget:(UIView *)target frame:(CGRect)frame
                        reason:(NSString *)reason finish:(void (^)(BOOL finished))finish {
     UIView *root = self.rootViewController.view;
@@ -5286,7 +5287,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     [root addSubview:field];
 
     const int cols = 48, rows = 96;
-    const NSInteger count = 2800;
+    const NSInteger count = 1200;   // v0.1.186：2800 → 1200
     CGContextRef sample = NULL;
     BOOL sampled = NO;
     @try {
@@ -5347,6 +5348,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
                                 frame.origin.y + (CGFloat)arc4random_uniform(10000) / 10000.0 * frame.size.height);
     }
     SLDustParticle *ps = (SLDustParticle *)calloc((size_t)count, sizeof(SLDustParticle));
+    if (!ps) return;   // v0.1.186：分配失败直接放弃消散动画（几乎不会发生，但顺手判空）
     CGFloat cx = CGRectGetMidX(frame), cy = CGRectGetMidY(frame);
     CGFloat hw = MAX(1.0, frame.size.width / 2.0), hh = MAX(1.0, frame.size.height / 2.0);
     for (NSInteger i = 0; i < count; i++) {
@@ -7351,7 +7353,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         SLSplitSolveLayout(scr, ratio, &topR, &botR, &seamR);
         sSLSplitMixedOffset = 0.0;
     }
-    SLWindow *wins[2] = { w0, w1 };
+    SLWindow *wins[SLMaxWindows] = { w0, w1 };
     // v0.1.166：上下互换（sSLSplitSwapped）⇒ 窗口槽位 1 在上、槽位 0 在下
     NSInteger topIdx = sSLSplitSwapped ? 1 : 0;
     BOOL needs = !sSLSplitApplied ||

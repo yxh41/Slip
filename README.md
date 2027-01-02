@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.185）
+# 轻窗 Slip（PoC · v0.1.186）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -88,6 +88,20 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.186**：**按代码审查报告落地一批稳定性/性能修复**
+  - **P0**：
+    - **KVO 回调切主线程**（SLSceneHost.m `observeValueForKeyPath:`）：不再在 FBS 侧线程直接建 UIView/改窗口内容，非主线程统一 `dispatch_async(main)` 再发布（gen 重校验）。
+    - **SLLog 时间戳线程安全**（SLConfig.m）：弃用锁外懒初始化的 NSDateFormatter，改 `gettimeofday + localtime_r` 手拼 HH:mm:ss.SSS，无共享可变状态。
+    - **手势状态机弹窗收尾**（Tweak.xm `handleDockGesture:`）：应用选择器显示期间的 return 改为「先强制收尾在途手势」（控制区/悬挂串/扇形跟踪/桌面滚动锁全部复位），不再吞掉 Changed/Ended 留残留。
+  - **P1**：
+    - **设置读缓存**（SLConfig.m `SLReadSettings`）：首读驻留内存、写盘/重置失效，消除扇形菜单 drawRect 每帧 25~30 次 fopen+parse（60fps 每秒 1500+ 次读盘 → 0）。
+    - **尘粒消散粒子数 2800 → 1200**（SLWindow.m）：视觉几乎无差，每帧 CGContextDrawImage 少 ~57%。
+  - **P2**：
+    - 保护锁改 **PTHREAD_MUTEX_RECURSIVE**（消除锁内消息发送回灌导致的同线程死锁）；`SLClearProtectedScene` 解锁前先取值再记日志。
+    - `SLFindScene` 场景匹配收紧为 `sceneID:<bid>-`，排除扩展/小组件场景误抓。
+    - `%ctor` 手势注册 `dispatch_async` → 主线程直调 / 非主线程 `dispatch_sync`（不漏启动早期触摸）。
+    - `slots[2]`/`wins[2]` → `[SLMaxWindows]`；`calloc` 判空；`sSlHomeSwipeTouch` 改 `__weak`；删除死变量 `sSlDockClaimedTouch`。
+  - **验收**：① 打开/关闭浮窗、底角手势、上滑停驻、设置改项后即时生效；② 全屏 App 开浮窗无闪黑（v0.1.185 快照占位回归）；③ 扇形菜单滑动手感不变但不再每帧读盘。
 - **v0.1.185**：**修「缩小前还是会闪一下」—— 真凶是整屏盖上了黑底「正在打开…」loading 占位，改用整屏快照当盖屏占位**
   - **真机反馈（v0.1.184）**：缩放前还是会闪一下。→ 提供录屏视频逐帧分析。
   - **逐帧定位**：录屏在 4 次 live-cover 处均有 ~200ms 的整屏暗帧（亮度 196→72），抽帧看是**黑底「正在打开…」转圈占位铺满全屏**——v0.1.184 修掉了淡入闪黑和层级闪黑，但盖屏块之前 `setLoading:YES` 的加载占位还在：盖屏（t+0）→ 黑底转圈整屏 ~0.11s → 内容装上 → 缩。这段就是「缩小前闪一下」。

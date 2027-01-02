@@ -153,7 +153,6 @@ static SLTriggerView *SLEnsureTriggerOnView(UIView *hostView) {
 }
 @end
 
-static __unsafe_unretained UITouch *sSlDockClaimedTouch = nil;
 static CGPoint sSlDockClaimedStart = CGPointZero;
 static CFAbsoluteTime sSlDockTailUntil = 0.0;
 static BOOL sSlDockClaimedInTrigger = NO;
@@ -301,13 +300,35 @@ static void SLSlEndDockTapSuppression(void);
 }
 - (void)handleDockGesture:(UILongPressGestureRecognizer *)g {
     if (g != sSlDockSystemGesture) return;
-    if ([[SLAppPicker shared] isShowing]) return;
+    if ([[SLAppPicker shared] isShowing]) {
+        // v0.1.186：弹窗显示期间不再驱动新手势；但若在途手势状态没收尾（底角长按开选择器的路径
+        // 会让后续 Changed/Ended 全被旧 return 吞掉 ⇒ 桌面滚动锁、扇形跟踪态、驱动标记全卡死），
+        // 这里统一强制收尾。
+        if (sSlCtlDriving || sSlDockGestureDriving || sSlArcTracking || sSlArcClaimed || sSlArcFanActive) {
+            CGPoint rp = SLDisplayLogicalPointFromWindowPoint([g locationInView:nil]);
+            if (sSlCtlDriving) {
+                [SLWindow globalControlEndedAtPoint:rp cancelled:YES];
+                sSlCtlDriving = NO;
+            }
+            if (sSlDockGestureDriving) {
+                [SLWindow handleGlobalDockedTouchEndedAtPoint:rp cancelled:YES];
+                sSlDockGestureDriving = NO;
+                SLSlEndDockTapSuppression();
+            }
+            SLSlArcReset();
+            if (sSlArcFanActive) {
+                sSlArcFanActive = NO;
+                [[SLFanMenu shared] retract];
+            }
+            g.cancelsTouchesInView = NO;
+        }
+        return;
+    }
     CGPoint p = SLDisplayLogicalPointFromWindowPoint([g locationInView:nil]);
     if (g.state == UIGestureRecognizerStateBegan) {
         if ([SLWindow hasDockedTapAtPoint:p] && ![SLWindow hasSlipControlAtPoint:p]) {
             sSlDockGestureDriving = YES;
             g.cancelsTouchesInView = YES;   // v0.1.76：Began 兜底置位，确保整串 IOHID 在分发给远程 scene 前被取消
-            sSlDockClaimedTouch = nil;
             sSlDockClaimedStart = p;
             sSlDockTailUntil = CFAbsoluteTimeGetCurrent() + 1.50;
             sSlDockClaimedInTrigger = NO;
@@ -488,7 +509,6 @@ static void SLSlRegisterSystemGesture(void) {
 //   现在：非下角触发区起手 ⇒ 整串（Began/Moved/Ended）无条件吞到抬手，1.00s 时间窗兜底；
 //   下角触发区起手仍保留位移 <15pt 才吞的规则，不破坏下角上滑开新窗。
 static void SLSlEndDockTapSuppression(void) {
-    sSlDockClaimedTouch = nil;
     sSlDockTailUntil = 0.0;
     sSlDockClaimedInTrigger = NO;
     sSlDockBlockSeq++;
@@ -513,7 +533,6 @@ static void SLSlRegisterHomeSwipeSystemGesture(void);
             if ([[SLAppPicker shared] isShowing]) continue;   // v0.1.125：弹窗期间不吞点击
             CGPoint p = SLDisplayLogicalPointFromWindowPoint([t locationInView:nil]);
             if (![SLWindow hasDockedTapAtPoint:p]) continue;
-            sSlDockClaimedTouch = nil;
             sSlDockClaimedStart = p;
             sSlDockTailUntil = CFAbsoluteTimeGetCurrent() + 1.50;
             sSlDockClaimedInTrigger = NO;
@@ -642,7 +661,9 @@ static BOOL SLHomeDockEligible(void) {
 - (void)activateLock;
 @end
 static __unsafe_unretained SLHomeSwipeSystemGestureRecognizer *sSlHomeSwipeSystemGesture = nil;
-static __unsafe_unretained UITouch *sSlHomeSwipeTouch = nil;
+// v0.1.186：改 __weak —— UITouch 在识别器 touchesEnded 后可能被系统释放，__unsafe_unretained 会留野指针；
+// 这里只做指针比对（t == sSlHomeSwipeTouch），弱引用会在对象释放时自动置 nil，比对更安全。
+static __weak UITouch *sSlHomeSwipeTouch = nil;
 static NSString *sSlHomeSwipeFront = nil;
 static CGPoint sSlHomeSwipeStart = CGPointZero;
 static CGPoint sSlHomeSwipeLast = CGPointZero;
@@ -1295,10 +1316,16 @@ static void SLSlRegisterHomeSwipeSystemGesture(void) {
         %init;
         SLLog(@"Slip %s ctor (%s) target=%@", SL_VERSION, __DATE__, SLTargetBundleId());
         // v0.1.54 / v0.1.71：下角/卡片控制区保护 + 上滑悬停观察器注册必须在触摸分发给前台 App 之前完成。
-        dispatch_async(dispatch_get_main_queue(), ^{
+        // v0.1.186：原 dispatch_async 会漏掉启动最初几帧的触摸；改成「主线程直接调、非主线程同步等」。
+        if ([NSThread isMainThread]) {
             SLSlRegisterSystemGesture();
             SLSlRegisterHomeSwipeSystemGesture();
-        });
+        } else {
+            dispatch_sync(dispatch_get_main_queue(), ^{
+                SLSlRegisterSystemGesture();
+                SLSlRegisterHomeSwipeSystemGesture();
+            });
+        }
 
         // v0.1.87：底角手势「场景屏蔽 · 拉起键盘」——SpringBoard 自己的键盘（搜索/输入）显隐
         [[NSNotificationCenter defaultCenter] addObserverForName:UIKeyboardWillShowNotification

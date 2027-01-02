@@ -6,6 +6,8 @@
 #import <stdarg.h>
 #import <stdio.h>
 #import <unistd.h>
+#import <sys/time.h>
+#import <time.h>
 
 static const char *SLPrimaryLogPath = "/var/jb/var/mobile/Library/Preferences/Slip-Diagnostic.log";
 static const char *SLFallbackLogPath = "/var/mobile/Library/Preferences/Slip-Diagnostic.log";
@@ -44,13 +46,16 @@ void SLLog(NSString *fmt, ...) {
     NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:ap];
     va_end(ap);
 
-    NSDate *now = [NSDate date];
-    static NSDateFormatter *fm = nil;
-    if (!fm) {
-        fm = [[NSDateFormatter alloc] init];
-        fm.dateFormat = @"HH:mm:ss.SSS";
-    }
-    NSString *line = [NSString stringWithFormat:@"[%@] %@\n", [fm stringFromDate:now], msg];
+    // v0.1.186：时间戳用 gettimeofday 手拼 HH:mm:ss.SSS —— 之前 NSDateFormatter 在锁外懒初始化，
+    // 多线程并发首次调用会各建一个（NSDateFormatter 非线程安全），偶发崩溃/时间戳乱。这里无共享可变状态。
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    struct tm tmv;
+    localtime_r(&tv.tv_sec, &tmv);
+    char tsbuf[16];
+    snprintf(tsbuf, sizeof(tsbuf), "%02d:%02d:%02d.%03d",
+             tmv.tm_hour, tmv.tm_min, tmv.tm_sec, (int)(tv.tv_usec / 1000));
+    NSString *line = [NSString stringWithFormat:@"[%s] %@\n", tsbuf, msg];
 
     pthread_mutex_lock(&sLogLock);
     const char *path = SLLogPath();
@@ -333,21 +338,36 @@ NSArray<NSDictionary *> *SLAllApps(void) {
 
 #pragma mark - v0.1.30（D2）设置项存储
 
+// v0.1.186：设置读缓存 —— 之前每次 SLReadSettings() 都 fopen 读整文件再逐行拆，
+// 扇形菜单 drawRect 每帧 25~30 次、60fps 每秒 1500+ 次读盘。现在首次读入后驻留内存，
+// 写盘/重置时失效（所有写入都走 SLSetSettingString / SLResetSettings，进程内没有外部写者）。
+static pthread_mutex_t sSettingsLock = PTHREAD_MUTEX_INITIALIZER;
+static NSMutableDictionary<NSString *, NSString *> *sSettingsCache = nil;
+
 /// 设置文件：纯文本 key=value，每行一项；缺省由各读取点的 fallback 决定。
 static NSMutableDictionary<NSString *, NSString *> *SLReadSettings(void) {
+    pthread_mutex_lock(&sSettingsLock);
+    if (sSettingsCache) {
+        NSMutableDictionary<NSString *, NSString *> *cached = sSettingsCache;
+        pthread_mutex_unlock(&sSettingsLock);
+        return cached;   // 缓存命中：零文件 IO
+    }
     NSMutableDictionary<NSString *, NSString *> *out = [NSMutableDictionary dictionary];
     NSError *err = nil;
     NSString *raw = [NSString stringWithContentsOfFile:SLPrefsFile("com.yxh41.slip.settings")
                                              encoding:NSUTF8StringEncoding error:&err];
-    if (err || raw.length == 0) return out;
-    NSCharacterSet *ws = [NSCharacterSet whitespaceCharacterSet];
-    for (NSString *line in [raw componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
-        NSRange eq = [line rangeOfString:@"="];
-        if (eq.location == NSNotFound) continue;
-        NSString *k = [[line substringToIndex:eq.location] stringByTrimmingCharactersInSet:ws];
-        NSString *v = [[line substringFromIndex:eq.location + 1] stringByTrimmingCharactersInSet:ws];
-        if (k.length > 0 && v.length > 0) out[k] = v;
+    if (!err && raw.length > 0) {
+        NSCharacterSet *ws = [NSCharacterSet whitespaceCharacterSet];
+        for (NSString *line in [raw componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+            NSRange eq = [line rangeOfString:@"="];
+            if (eq.location == NSNotFound) continue;
+            NSString *k = [[line substringToIndex:eq.location] stringByTrimmingCharactersInSet:ws];
+            NSString *v = [[line substringFromIndex:eq.location + 1] stringByTrimmingCharactersInSet:ws];
+            if (k.length > 0 && v.length > 0) out[k] = v;
+        }
     }
+    sSettingsCache = out;
+    pthread_mutex_unlock(&sSettingsLock);
     return out;
 }
 
@@ -359,6 +379,10 @@ static void SLWriteSettings(NSDictionary<NSString *, NSString *> *dict) {
     NSError *err = nil;
     BOOL ok = [content writeToFile:SLPrefsFile("com.yxh41.slip.settings")
                         atomically:YES encoding:NSUTF8StringEncoding error:&err];
+    // v0.1.186：写盘后失效缓存，下次读按新内容重载
+    pthread_mutex_lock(&sSettingsLock);
+    sSettingsCache = nil;
+    pthread_mutex_unlock(&sSettingsLock);
     if (err || !ok) SLLog(@"[config] 设置写入失败: %@", err.localizedDescription ?: @"unknown");
 }
 
@@ -381,7 +405,8 @@ BOOL SLSettingBool(NSString *key, BOOL fallback) {
 
 void SLSetSettingString(NSString *key, NSString *value) {
     if (key.length == 0 || value.length == 0) return;
-    NSMutableDictionary *dict = SLReadSettings();
+    // v0.1.186：mutableCopy，避免直接在共享缓存字典上原地改（多线程读到脏值）
+    NSMutableDictionary *dict = [SLReadSettings() mutableCopy];
     dict[key] = value;
     SLWriteSettings(dict);
     SLLog(@"[config] 设置 %@=%@", key, value);
@@ -394,6 +419,10 @@ void SLSetSettingBool(NSString *key, BOOL value) {
 void SLResetSettings(void) {
     NSString *path = SLPrefsFile("com.yxh41.slip.settings");
     if (access(path.UTF8String, F_OK) == 0) unlink(path.UTF8String);
+    // v0.1.186：重置后失效缓存
+    pthread_mutex_lock(&sSettingsLock);
+    sSettingsCache = nil;
+    pthread_mutex_unlock(&sSettingsLock);
     SLLog(@"[config] 设置恢复默认");
 }
 
@@ -704,7 +733,18 @@ static NSMutableArray *sSLProtectedSceneIdents = nil;  // identifier 或 NSNull
 static NSMutableArray *sSLProtectedVetoCounts = nil;   // NSNumber（每槽命中计数）
 static int sSLProtectedVetoLogs = 0;
 static int sSLDeactivationHookLogs = 0;
-static pthread_mutex_t sSLProtectLock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t sSLProtectLock;
+/// v0.1.186：保护锁改成递归锁 —— 锁内会调用 scene 的 respondsToSelector:/sceneIfExists/scene/identifier
+/// 等外部方法，任何一条路若回调进 SLIsProtectedScene / SLProtectScene（同线程），非递归锁直接死锁
+/// （SpringBoard 卡死）。构造函数在 dylib 加载时先于一切业务代码跑，把锁初始化为递归型。
+__attribute__((constructor))
+static void SLProtectLockCtor(void) {
+    pthread_mutexattr_t attr;
+    pthread_mutexattr_init(&attr);
+    pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init(&sSLProtectLock, &attr);
+    pthread_mutexattr_destroy(&attr);
+}
 
 /// 只在方法返回类型确实是对象（编码以 '@' 开头）时才调用，避免把私有方法返回值误当对象持有。
 static id SLObjectReturningValue(id obj, SEL sel) {
@@ -834,9 +874,10 @@ void SLClearProtectedScene(id sceneOrNil) {
             [sSLProtectedVetoCounts removeObjectAtIndex:(NSUInteger)i];
         }
     }
+    NSUInteger remaining = sSLProtectedScenes.count;   // v0.1.186：先取值再解锁，解锁后不再读共享数组
     pthread_mutex_unlock(&sSLProtectLock);
     for (id sc in cleared) SLLog(@"[keeper] 解除保护 scene=%@（剩 %lu）", SLSceneBrief(sc),
-                               (unsigned long)sSLProtectedScenes.count);
+                               (unsigned long)remaining);
 }
 
 /// v0.1.7：除了指针相等，也认「handle → 场景」与场景 identifier。

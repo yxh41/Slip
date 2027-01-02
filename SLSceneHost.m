@@ -101,8 +101,12 @@ static FBScene *SLFindScene(NSString *bundleId) {
                 if (ident.length == 0) return;
                 NSString *canonical = [NSString stringWithFormat:@"sceneID:%@-default", bundleId];
                 if ([ident isEqualToString:canonical]) { best = scene; *stop = YES; return; }
-                if (![ident containsString:bundleId]) return;
-                NSInteger score = [ident hasPrefix:bundleId] ? 100 : 10;
+                // v0.1.186：只认「同一 App 自己的 scene」（sceneID:<bid>-xxx），把扩展/小组件场景
+                // （sceneID:<bid>.widget-xxx、sceneID:<bid>.share-extension-xxx 之类）排除掉，
+                // 避免目标 bundleID 是另一 App 前缀时误抓扩展场景。
+                NSString *appScenePrefix = [NSString stringWithFormat:@"sceneID:%@-", bundleId];
+                if (![ident hasPrefix:appScenePrefix]) return;
+                NSInteger score = 100;
                 if ([scene respondsToSelector:@selector(isValid)] && [scene isValid]) score += 10;
                 if ([scene respondsToSelector:@selector(isActive)] && [scene isActive]) score += 5;
                 if (score > bestScore) { bestScore = score; best = scene; }
@@ -1810,8 +1814,17 @@ static NSString *SLLayerStableToken(FBSceneLayer *layer) {
         }
         return;
     }
-    // 同一组 layer（含仍是空 layers）不重复构造；等 layer 期间（Activating）也能直接推成 LIVE。
-    [self tryPublishFromLayersForGeneration:_generation];
+    // v0.1.186：KVO 是在「改属性的那个线程」同步回调的（FBSceneLayerManager.layers 常由 FBS 侧线程改），
+    // 不能直接建 UIView / addSubview / 改窗口内容 —— 统一切到主线程再发布（同文件其它钩子早就这么做了）。
+    // tryPublishFromLayersForGeneration: 内部会再校验 gen，防陈旧回调。
+    NSUInteger gen = _generation;
+    if ([NSThread isMainThread]) {
+        [self tryPublishFromLayersForGeneration:gen];
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self tryPublishFromLayersForGeneration:gen];
+        });
+    }
 }
 
 @end
