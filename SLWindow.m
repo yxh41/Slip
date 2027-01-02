@@ -4926,9 +4926,11 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         if (now - _grabPanBeganAt > SLSwipeMorphDownEntryWindow) return;
         if (ay < SLSwipeMorphDownMinTranslation || ay > SLSwipeMorphDownMaxEntryTranslation) return;
         if (ay <= ax * SLSwipeMorphDownMinRatio) return;
-        if (vy < SLSwipeMorphDownMinVelocity && ay < 64.0) return;
-        if (v.y < 0.0 && ay < 64.0) return;
-        if (fabs(v.x) > MAX(160.0, vy * 0.90) && ay < 64.0) return;
+        // v0.1.174：向下移动必须先有足够速度才进入「浮窗变大」的跟手展开过程；
+        // 慢速向下只是移动浮窗（不再变大再弹回），只有明显快速下甩（>=650pt/s）才进入。
+        if (vy < SLSwipeMorphDownCompleteVelocity) return;
+        if (v.y <= 0.0) return;                                   // 速度必须向下
+        if (fabs(v.x) > MAX(160.0, vy * 0.90)) return;            // 横向甩动不算下拉
     } else {
         if (now - _grabPanBeganAt > SLSwipeMorphEntryWindow) return;
         if (ay < SLSwipeMorphMinTranslation || ay > SLSwipeMorphMaxEntryTranslation) return;
