@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.178）
+# 轻窗 Slip（PoC · v0.1.179）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -88,6 +88,20 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.179**：**「全屏 App 原地缩成浮窗」（整屏虚像过渡，不再先缩回桌面再冒出来）+ 修回抖音全屏悬挂/快捷面板悬挂触发系统画中画**
+  - **真机反馈（v0.1.178）**：① 怎么不是原地缩成浮窗，是缩回桌面、再出来成浮窗？② 之前的一个问题：抖音全屏上滑悬挂又会触发画中画了，用快捷面板的悬挂也一样。
+  - **根因 ①（为什么必须先退桌面）**：目标就是当前全屏 App 时，Slip 必须先把 App 退回桌面 —— 否则系统全屏宿主与 Slip 卡片会同时显示同一个 App（v0.1.95~98 的既有约束）。于是观感只能是「App 缩回桌面 → 停顿 → 又冒出一张整屏卡再缩」。光改卡片动画解决不了，因为那一下「退桌面」本身就看得见。
+  - **改动 ①（整屏虚像）**：退桌面**之前**先抓一张整屏快照盖在最上层（`SLGhostShow()`：独立 `UIWindow`，`UIWindowLevelStatusBar + 3`，与卡片同一套逻辑画布，`userInteractionEnabled = NO` 不吃触摸；快照优先 `UIScreen.snapshotViewAfterScreenUpdates:`，兜底 `_UICreateScreenUIImage()`）。
+    - 系统「退桌面」转场全程被虚像盖住 → 用户看到的是 App 还在原地的静止画面；
+    - 卡片内容首帧就绪（或 0.22s 兜底）后，**虚像从整屏原地缩到目标位**（0.38s / damping 0.88 / 初速 0，无过冲；圆角 0 → 卡片圆角）；桌面只在虚像缩小的过程中从后面露出来；
+    - 虚像落位那一刻真卡片接管（位置/尺寸/圆角完全一致 ⇒ 看不出切换），随后 `SLGhostRemove()` 撤虚像；卡片无虚像时仍走 v0.1.178 的「卡片自己在整屏位缩」兜底。
+    - 有虚像时落位等待从 0.32s 降到 0.08s（转场已被盖住，不用等它收尾）⇒ 缩动画立刻接上。
+    - 清理：关窗 / 全屏退场超时 / 非该分支开窗 / 抓取失败都会撤虚像，杜绝残留在屏上。
+  - **根因 ②（画中画又回来了）**：v0.1.103 那套「临时抑制系统自动画中画（`SBAllowAutoPIP`）」在 **v0.1.114 回到 v0.1.102 基线时被整体去掉**（README 当时写明「明确不包含 v0.1.103~111」），所以抖音全屏一退桌面/一上滑悬挂就会请求自动 PiP；快捷面板的悬挂走 `SLDismissFullscreenForSmallWindow`（模拟 Home）更是必然触发。
+  - **改动 ②（移植回来 + 覆盖新路径）**：`SLConfig` 补回 `SLSuppressAutoPiPEnabled / SLSlSetAutoPIPSuppressed / SLSlScheduleAutoPIPRestore`（键 `suppressAutoPiP` 默认开，写 `com.apple.springboard` 的 `SBAllowAutoPIP`，结束恢复用户原值/删键），新增 `SLSlSuppressAutoPiPForDismiss()` = 立刻抑制 + 2.5s 后恢复。
+    - `Tweak.xm`：上滑停驻「悬停确认」处 `SLSlSetAutoPIPSuppressed(YES)`，`SLSlResetHomeSwipe` 里 `SLSlScheduleAutoPIPRestore()`（与原 v0.1.103 一致）。
+    - `SLDismissFullscreenForSmallWindow` 开头统一 `SLSlSuppressAutoPiPForDismiss()` ⇒ **全屏 App 手势开窗、快捷面板「浮窗」「右上悬挂」、选择器选中**全部覆盖。
+  - **验收**：① 全屏抖音/QQ 手势触发（或快捷面板点浮窗/悬挂）⇒ 屏幕**不闪回桌面**，整屏画面原地顺滑缩成浮窗/缩进右上角；② 抖音全屏上滑悬挂不再额外弹出系统画中画小窗，快捷面板悬挂同样不弹；③ 手动点 App 内画中画按钮仍正常；④ 目标不在全屏时行为不变。
 - **v0.1.178**：**「全屏 App 缩成小窗」动画重做 —— 正好整屏起缩、等内容首帧、无淡入无过冲**
   - **真机反馈（v0.1.177）**：比如当前全屏 App 是 QQ，手势触发 QQ，动画应该是缩成浮窗啊，丝滑、顺滑。
   - **根因**：目标就是当前全屏 App 时走 ②「全屏逆放大」，但它有三处不像「缩成浮窗」：① 起点只有 **0.94 倍屏高**（凭空冒出一块比屏略小的大卡，不是「App 在缩」）；② `self.alpha = 0` ⇒ **淡入**，观感是「淡入一块新画面」而不是「同一个画面在缩」；③ 弹簧 `damping 0.80 / 初速 0.18` 带**过冲回弹**，且开窗立刻起动画 —— 那时场景层还没挂上，缩的是**加载占位**（黑卡）。

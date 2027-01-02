@@ -5,7 +5,7 @@
 extern "C" {
 #endif
 
-#define SL_VERSION "0.1.178"
+#define SL_VERSION "0.1.179"
 
 /// 外部唤起通知名（可在越狱终端 `notifyutil -p com.yxh41.slip.open` 触发）
 #define SL_OPEN_NOTIFICATION "com.yxh41.slip.open"
@@ -124,6 +124,17 @@ void SLSetCardShadowLevel(CGFloat level);
 /// 存 com.yxh41.slip.settings 键 videoLandscape，默认开。
 BOOL SLVideoLandscapeEnabled(void);
 void SLSetVideoLandscapeEnabled(BOOL enabled);
+
+/// v0.1.179（移植回 v0.1.103 的能力）：临时抑制系统「设置→通用→画中画→自动启动画中画」
+/// （SpringBoard 偏好 `SBAllowAutoPIP`）。抖音/哔哩哔哩全屏视频在「退桌面 / 上滑悬挂」那一刻会请求
+/// 自动 PiP，与 Slip 收成小窗撞车；只在 Slip 自己收窗这段时间临时关掉，之后延时恢复用户原值，
+/// 手动点 App 内画中画按钮不受影响。存 com.yxh41.slip.settings 键 suppressAutoPiP，默认开。
+BOOL SLSuppressAutoPiPEnabled(void);
+void SLSetSuppressAutoPiPEnabled(BOOL enabled);
+void SLSlSetAutoPIPSuppressed(BOOL suppress);
+void SLSlScheduleAutoPIPRestore(void);
+/// 退桌面开小窗用：立刻抑制 + 2.5s 后恢复（覆盖模拟 Home 的整段转场与失败重试）
+void SLSlSuppressAutoPiPForDismiss(void);
 
 /// v0.1.137：每个 App 记住用户上次手动选的画面旋转（0=原样 1=顺时针90° -1=逆时针90°）。
 /// 存纯文本 com.yxh41.slip.canvasRotation，每行 `bundleID=值`；下次进横屏自动套用，不必再手点。

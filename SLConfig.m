@@ -516,6 +516,68 @@ void SLSetVideoLandscapeEnabled(BOOL enabled) {
     SLSetSettingBool(@"videoLandscape", enabled);
 }
 
+#pragma mark - v0.1.179：系统「自动启动画中画」临时抑制（移植回 v0.1.103）
+
+BOOL SLSuppressAutoPiPEnabled(void) {
+    return SLSettingBool(@"suppressAutoPiP", YES);
+}
+
+void SLSetSuppressAutoPiPEnabled(BOOL enabled) {
+    SLSetSettingBool(@"suppressAutoPiP", enabled);
+}
+
+static BOOL sSlAutoPIPSuppressed = NO;
+static BOOL sSlAutoPIPOriginal = YES;
+static BOOL sSlAutoPIPKeyExisted = NO;
+static NSUInteger sSlAutoPIPRestoreSeq = 0;
+
+void SLSlSetAutoPIPSuppressed(BOOL suppress) {
+    if (!SLSuppressAutoPiPEnabled()) return;
+    CFStringRef domain = CFSTR("com.apple.springboard");
+    CFStringRef key = CFSTR("SBAllowAutoPIP");
+    if (suppress) {
+        sSlAutoPIPRestoreSeq++;
+        if (sSlAutoPIPSuppressed) return;
+        CFPropertyListRef cur = CFPreferencesCopyAppValue(key, domain);
+        sSlAutoPIPKeyExisted = (cur != NULL);
+        sSlAutoPIPOriginal = (cur == kCFBooleanFalse) ? NO : YES;
+        if (cur) CFRelease(cur);
+        CFPreferencesSetAppValue(key, kCFBooleanFalse, domain);
+        Boolean ok = CFPreferencesAppSynchronize(domain);
+        sSlAutoPIPSuppressed = YES;
+        SLLog(@"[config] 临时抑制系统自动画中画 SBAllowAutoPIP=0 原值=%d 同步=%d 键存在=%d",
+              sSlAutoPIPOriginal, (int)ok, sSlAutoPIPKeyExisted);
+    } else if (sSlAutoPIPSuppressed) {
+        sSlAutoPIPSuppressed = NO;
+        if (sSlAutoPIPKeyExisted) {
+            CFPreferencesSetAppValue(key, sSlAutoPIPOriginal ? kCFBooleanTrue : kCFBooleanFalse, domain);
+        } else {
+            CFPreferencesSetAppValue(key, NULL, domain);
+        }
+        Boolean ok = CFPreferencesAppSynchronize(domain);
+        SLLog(@"[config] 恢复系统自动画中画 SBAllowAutoPIP=%d 同步=%d",
+              sSlAutoPIPOriginal, (int)ok);
+    }
+}
+
+static void SLSlScheduleAutoPIPRestoreAfter(NSTimeInterval delay) {
+    if (!sSlAutoPIPSuppressed) return;
+    NSUInteger seq = ++sSlAutoPIPRestoreSeq;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (seq == sSlAutoPIPRestoreSeq) SLSlSetAutoPIPSuppressed(NO);
+    });
+}
+
+void SLSlScheduleAutoPIPRestore(void) {
+    SLSlScheduleAutoPIPRestoreAfter(1.5);
+}
+
+void SLSlSuppressAutoPiPForDismiss(void) {
+    SLSlSetAutoPIPSuppressed(YES);
+    SLSlScheduleAutoPIPRestoreAfter(2.5);
+}
+
 /// v0.1.137：每 App 记住手动画面旋转（每行 `bundleID=值`，值 1 / -1；0 = 不记，删掉该行）
 static NSString *SLCanvasRotationPath(void) {
     return SLPrefsFile("com.yxh41.slip.canvasRotation");

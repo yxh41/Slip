@@ -1617,9 +1617,107 @@ static void SLProbeHomeSelectorsOnce(void) {
     }
 }
 
+/// ===== v0.1.179：全屏「原地缩成浮窗」用的整屏虚像 =====
+/// 问题：目标就是当前全屏 App 时，Slip 必须先把 App 退回桌面（否则系统全屏宿主与卡片会同时显示同一 App），
+/// 于是用户看到的是「App 缩回桌面 → 停顿 → 又冒出一张浮窗再缩」。
+/// 方案：退桌面之前先抓一张整屏快照（虚像）盖在最上层 —— 用户在虚像后面看不到系统退桌面转场；
+/// 等卡片内容就绪（或 0.22s 兜底）后，让**虚像从整屏原地缩到目标位置**，缩到位再把真卡片换上（同一几何位置）。
+/// 观感就是「全屏 App 原地缩成浮窗」，桌面只在虚像缩小过程中从后面露出来。
+static UIWindow *sSLGhostWindow = nil;
+static UIView *sSLGhostView = nil;
+
+/// 抓整屏快照视图：优先 UIScreen 私有 snapshotViewAfterScreenUpdates:，兜底 _UICreateScreenUIImage()
+static UIView *SLCaptureScreenGhostView(void) {
+    UIView *v = nil;
+    @try {
+        UIScreen *scr = [UIScreen mainScreen];
+        SEL sel = NSSelectorFromString(@"snapshotViewAfterScreenUpdates:");
+        if ([scr respondsToSelector:sel]) {
+            v = ((id (*)(id, SEL, BOOL))objc_msgSend)(scr, sel, NO);
+        }
+    } @catch (NSException *e) {
+        SLLog(@"[window] 整屏虚像 UIScreen 快照异常: %@", e.reason);
+    }
+    if (v) return v;
+    @try {
+        void *h = dlopen("/System/Library/PrivateFrameworks/UIKitCore.framework/UIKitCore", RTLD_NOW);
+        UIImage *(*create)(void) = h ? (UIImage *(*)(void))dlsym(h, "_UICreateScreenUIImage") : NULL;
+        if (create) {
+            UIImage *img = create();
+            if (img) return [[UIImageView alloc] initWithImage:img];
+        }
+    } @catch (NSException *e) {
+        SLLog(@"[window] 整屏虚像兜底快照异常: %@", e.reason);
+    }
+    return nil;
+}
+
+static BOOL SLGhostActive(void) {
+    return sSLGhostView != nil && sSLGhostWindow != nil;
+}
+
+/// 显示整屏虚像（盖在 Slip 卡片窗之上、系统转场之上）。失败返回 NO（老逻辑照常兜底）。
+static BOOL SLGhostShow(void) {
+    if (SLGhostActive()) return YES;
+    UIView *snap = SLCaptureScreenGhostView();
+    if (!snap) {
+        SLLog(@"[window] 整屏虚像 抓取失败 ⇒ 退回原「退桌面再开窗」动画");
+        return NO;
+    }
+    CGSize ls = SLDisplayLogicalSize();
+    CGSize winSize = [UIScreen mainScreen].bounds.size;
+    UIWindowScene *ws = nil;
+    CGRect wsBounds = CGRectZero;
+    for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+        if (![sc isKindOfClass:[UIWindowScene class]]) continue;
+        ws = (UIWindowScene *)sc;
+        if (ws.activationState == UISceneActivationStateForegroundActive) break;
+    }
+    if (!ws) {
+        SLLog(@"[window] 整屏虚像 无可用 windowScene ⇒ 放弃");
+        return NO;
+    }
+    wsBounds = ws.coordinateSpace.bounds;
+    if (wsBounds.size.width > 1.0 && wsBounds.size.height > 1.0) winSize = wsBounds.size;
+    UIWindow *w = [[UIWindow alloc] initWithWindowScene:ws];
+    w.frame = (CGRect){ CGPointZero, winSize };
+    w.windowLevel = UIWindowLevelStatusBar + 3.0;   // 高于 Slip 卡片窗（+1.x）与选择器/设置（+2）
+    w.backgroundColor = [UIColor clearColor];
+    w.userInteractionEnabled = NO;   // 纯展示：万一来不及撤也不挡任何触摸
+    UIViewController *vc = [[UIViewController alloc] init];
+    vc.view.backgroundColor = [UIColor clearColor];
+    vc.view.frame = (CGRect){ CGPointZero, winSize };
+    w.rootViewController = vc;
+    SLApplyDisplayLogicalOrientation(vc.view, winSize);   // 与卡片同一套逻辑画布坐标
+    snap.frame = (CGRect){ CGPointZero, ls };
+    snap.layer.cornerRadius = 0.0;
+    snap.layer.masksToBounds = YES;
+    [vc.view addSubview:snap];
+    w.hidden = NO;
+    sSLGhostWindow = w;
+    sSLGhostView = snap;
+    SLLog(@"[window] 整屏虚像 已盖上 逻辑屏=%.0fx%.0f 快照类=%@（退桌面转场被它盖住，后面再原地缩成浮窗）",
+          ls.width, ls.height, NSStringFromClass([snap class]));
+    return YES;
+}
+
+static void SLGhostRemove(void) {
+    UIView *v = sSLGhostView;
+    UIWindow *w = sSLGhostWindow;
+    sSLGhostView = nil;
+    sSLGhostWindow = nil;
+    if (v) [v removeFromSuperview];
+    if (w) { w.hidden = YES; w.rootViewController = nil; }
+    if (v || w) SLLog(@"[window] 整屏虚像 已撤下");
+}
+
 /// v0.1.95 ~ v0.1.98：把当前全屏前台的目标 App 退回桌面，避免「全屏 + 浮窗」同时存在。
 /// 按可用私有入口依次降级，全部 respondsToSelector + @try 包裹；返回实际使用的入口名。
 static NSString *SLDismissFullscreenForSmallWindow(NSString *bundleId) {
+    // v0.1.179：退桌面这一下会让抖音/哔哩哔哩等全屏视频请求「自动启动画中画」，
+    // 与 Slip 自己的小窗撞车（快捷面板两个按钮、全屏 App 手势开窗都经过这里）。
+    // 临时把 SBAllowAutoPIP 关掉，2.5s 后恢复原值 —— 手动点 App 内画中画按钮不受影响。
+    SLSlSuppressAutoPiPForDismiss();
     UIApplication *sb = [UIApplication sharedApplication];
     NSMutableArray<NSString *> *tried = [NSMutableArray array];
 
@@ -1808,6 +1906,7 @@ static NSString *SLDismissFullscreenForSmallWindow(NSString *bundleId) {
     BOOL _classicZoomOpen;          // v0.1.177：外部按钮开窗 ⇒ 用经典 0.88→1.0 丝滑缩放入场
     // v0.1.178：全屏缩成小窗 —— 卡片先停在「正好整屏」等首帧就绪，再一次性丝滑缩到目标位
     BOOL _pendingFullscreenShrink;
+    BOOL _pendingFullscreenShrinkHasGhost;   // v0.1.179：这次有整屏虚像（虚像缩，卡片在目标位等着接管）
     CGRect _pendingFullscreenShrinkFrame;
     CGFloat _pendingFullscreenShrinkScale;
     // v0.1.124：真横屏
@@ -2498,6 +2597,7 @@ static CGRect SLDockMorphStartRect(void) {
         return;
     }
     if (SLTargetIsFullscreenForeground(bundleId)) {
+        SLGhostShow();   // v0.1.179：先盖整屏虚像，退桌面转场看不见
         NSString *via = SLDismissFullscreenForSmallWindow(bundleId);
         NSUInteger seq = ++sSLOpenWaitSeq;
         SLLog(@"[window] 右上悬挂 当前全屏 ⇒ 先退回桌面再落右上角 目标=%@ 入口=%@", bundleId, via);
@@ -2519,9 +2619,10 @@ static CGRect SLDockMorphStartRect(void) {
     const NSTimeInterval step = 0.05;
     NSTimeInterval next = elapsed + step;
     if (!SLTargetIsFullscreenForeground(bundleId)) {
-        SLLog(@"[window] 右上悬挂 全屏退场完成 ⇒ 落右上角 目标=%@ 等待=%.2fs（再等 %.2fs 让系统退桌面转场收尾，悬挂动画才看得见）",
-              bundleId, next, SLDismissSettleDelay);
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(SLDismissSettleDelay * NSEC_PER_SEC)),
+        NSTimeInterval settle = SLGhostActive() ? 0.08 : SLDismissSettleDelay;   // v0.1.179：有虚像就立刻落位
+        SLLog(@"[window] 右上悬挂 全屏退场完成 ⇒ 落右上角 目标=%@ 等待=%.2fs（再等 %.2fs %@）",
+              bundleId, next, settle, SLGhostActive() ? @"整屏虚像盖着，直接落位" : @"让系统退桌面转场收尾，悬挂动画才看得见");
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(settle * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             if (seq != sSLOpenWaitSeq) return;
             sSLNextOpenClassicZoom = YES;   // v0.1.177：按钮触发 ⇒ 经典丝滑缩放
@@ -2532,6 +2633,7 @@ static CGRect SLDockMorphStartRect(void) {
     }
     if (next >= 6.0) {
         SLLog(@"[window] 右上悬挂 全屏退场超时 ⇒ 放弃 目标=%@ 等待=%.2fs", bundleId, next);
+        SLGhostRemove();   // v0.1.179：放弃开窗必须撤掉整屏虚像
         SLProbeHomeSelectorsOnce();
         return;
     }
@@ -3991,6 +4093,8 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     // 上滑停驻系统转化路径已把 _dockHintWanted 置位，由系统自己收起全屏，跳过这里。
     if (!_dockHintWanted && SLTargetIsFullscreenForeground(bundleId)) {
         _openFromFullscreen = YES;   // v0.1.178 ②：全屏前台退回桌面 ⇒ 卡片从整屏缩成小窗
+        // v0.1.179：先盖整屏虚像再退桌面 ⇒ 用户看不到「App 缩回桌面」那一下
+        SLGhostShow();
         NSString *via = SLDismissFullscreenForSmallWindow(bundleId);
         SLLog(@"[window] 全屏前台同名 App ⇒ 请求退回桌面，等布局离开后再开浮窗 目标=%@ 入口=%@", bundleId, via);
         [self sl_waitFullscreenExitForBundleId:bundleId retryCount:0 elapsed:0.0 seq:seq];
@@ -4017,10 +4121,12 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     const NSTimeInterval timeout = 6.0;
     NSTimeInterval next = elapsed + step;
     if (!SLTargetIsFullscreenForeground(bundleId)) {
-        SLLog(@"[window] 全屏退场完成 ⇒ 开浮窗 目标=%@ 等待=%.2fs（再等 %.2fs 让系统退桌面转场收尾，入场动画才看得见）",
-              bundleId, next, SLDismissSettleDelay);
+        // v0.1.179：有整屏虚像时不用等转场收尾（虚像把转场盖住了）⇒ 落位等待 0.32 → 0.08，缩动画立刻接上
+        NSTimeInterval settle = SLGhostActive() ? 0.08 : SLDismissSettleDelay;
+        SLLog(@"[window] 全屏退场完成 ⇒ 开浮窗 目标=%@ 等待=%.2fs（再等 %.2fs %@）",
+              bundleId, next, settle, SLGhostActive() ? @"整屏虚像盖着，直接落位" : @"让系统退桌面转场收尾，入场动画才看得见");
         __weak SLWindow *weakSelf = self;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(SLDismissSettleDelay * NSEC_PER_SEC)),
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(settle * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             SLWindow *s = weakSelf;
             if (!s || seq != sSLOpenWaitSeq || s->_dockHintWanted) return;
@@ -4030,6 +4136,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     }
     if (next >= timeout) {
         SLLog(@"[window] 全屏退场超时 ⇒ 放弃开窗避免双份 目标=%@ 等待=%.2fs", bundleId, next);
+        SLGhostRemove();   // v0.1.179：放弃开窗必须撤掉整屏虚像，否则一直盖在屏幕上
         SLProbeHomeSelectorsOnce();
         return;
     }
@@ -4055,6 +4162,9 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     _classicZoomOpen = NO;
     // v0.1.178：上一次开窗若还挂着「等首帧再缩」，在这里作废（换动画分支时不能留旧定时器效果）
     _pendingFullscreenShrink = NO;
+    _pendingFullscreenShrinkHasGhost = NO;
+    // v0.1.179：非「全屏缩成浮窗」分支开窗时，残留的整屏虚像必须撤掉（否则一直盖在屏幕上）
+    if (!_openFromFullscreen && !sSLNextOpenShrinkFromFullscreen) SLGhostRemove();
     // v0.1.123：窗口若在竖屏时创建，真横屏下先套用逻辑画布再算几何（否则浮动尺寸按竖屏算出超大卡）
     [self sl_applyDisplayOrientation];
     if (_open && !_closing && [_bundleId isEqualToString:bundleId]) {
@@ -4358,11 +4468,23 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         CGSize cb = _card.bounds.size;
         CGFloat fullScale = cb.height > 0 ? scr.height / cb.height : openScale;
         if (fullScale < openScale) fullScale = openScale;
-        _card.center = CGPointMake(scr.width / 2.0, scr.height / 2.0);
-        _card.transform = CGAffineTransformMakeScale(fullScale, fullScale);
-        _card.layer.cornerRadius = 0.0;
-        self.alpha = 0.0;
-        [self syncChromeFrame];
+        // v0.1.179：有整屏虚像 ⇒ 虚像继续盖着整屏并负责「缩」；卡片先停在**目标位**隐藏等接管。
+        // 没有虚像（抓取失败）⇒ 退回老路：卡片自己在整屏位等首帧再缩。
+        BOOL hasGhost = SLGhostActive();
+        _pendingFullscreenShrinkHasGhost = hasGhost;
+        if (hasGhost) {
+            _card.center = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f));
+            _card.transform = CGAffineTransformMakeScale(openScale, openScale);
+            _card.layer.cornerRadius = SLCardCornerRadius();
+            self.alpha = 0.0;
+            [self syncChromeFrame];
+        } else {
+            _card.center = CGPointMake(scr.width / 2.0, scr.height / 2.0);
+            _card.transform = CGAffineTransformMakeScale(fullScale, fullScale);
+            _card.layer.cornerRadius = 0.0;
+            self.alpha = 0.0;
+            [self syncChromeFrame];
+        }
         _pendingFullscreenShrink = YES;
         _pendingFullscreenShrinkFrame = f;
         _pendingFullscreenShrinkScale = openScale;
@@ -4371,8 +4493,8 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
                        dispatch_get_main_queue(), ^{
             [weakShrink sl_startPendingFullscreenShrinkIfNeeded];
         });
-        SLLog(@"[window] 开窗动画 ② 整屏缩成小窗 待首帧 起始=整屏(×%.2f) 目标=%@ 槽=%ld",
-              fullScale, NSStringFromCGRect(f), (long)_slot);
+        SLLog(@"[window] 开窗动画 ② 整屏缩成小窗 待首帧 起始=整屏(×%.2f) 虚像缩=%@ 目标=%@ 槽=%ld",
+              fullScale, hasGhost ? @"是" : @"否（卡片自己缩）", NSStringFromCGRect(f), (long)_slot);
     } else if (classicZoom) {
         // v0.1.177：外部按钮（快捷面板「Slip 浮窗」/「Slip 右上悬挂」）⇒ 经典丝滑缩放入场。
         // 就是 v0.1.34 那套手感：卡片在最终位置以 0.88 倍出现、不带位移偏移，0.28s 弹簧
@@ -4506,11 +4628,42 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
 - (void)sl_startPendingFullscreenShrinkIfNeeded {
     if (!_pendingFullscreenShrink) return;
     _pendingFullscreenShrink = NO;
-    if (!_open || _closing) return;
+    BOOL hasGhost = _pendingFullscreenShrinkHasGhost;
+    _pendingFullscreenShrinkHasGhost = NO;
+    if (!_open || _closing) { if (hasGhost) SLGhostRemove(); return; }
     CGRect f = _pendingFullscreenShrinkFrame;
     CGFloat openScale = _pendingFullscreenShrinkScale;
-    self.alpha = 1.0;                    // 直接亮出来（不做淡入）
     BOOL vertHandle = (SLDisplayRotationMode() != 0 && !_videoLandscape);
+    if (hasGhost && SLGhostActive()) {
+        // v0.1.179：虚像从整屏原地缩到目标位（0.38s / damping 0.88 / 初速 0 ⇒ 无过冲），
+        // 圆角 0 → 卡片圆角；卡片一直在目标位等着，虚像到位那一刻直接换上真内容（同一几何位置，看不出切换）。
+        UIView *ghost = sSLGhostView;
+        CGSize gb = ghost.bounds.size;
+        CGFloat s = gb.width > 1.0 ? f.size.width / gb.width : openScale;
+        ghost.layer.cornerRadius = 0.0;
+        ghost.layer.masksToBounds = YES;
+        [UIView animateWithDuration:0.38 delay:0
+             usingSpringWithDamping:0.88 initialSpringVelocity:0.0
+                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                         animations:^{
+            ghost.center = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f));
+            ghost.transform = CGAffineTransformMakeScale(s, s);
+            ghost.layer.cornerRadius = SLCardCornerRadius() / MAX(0.05, s);
+        } completion:^(BOOL finished) {
+            (void)finished;
+            self.alpha = 1.0;              // 真卡片接管（位置/尺寸/圆角与虚像落点一致）
+            _card.center = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f));
+            _card.transform = CGAffineTransformMakeScale(openScale, openScale);
+            _card.layer.cornerRadius = SLCardCornerRadius();
+            [self syncChromeFrame];
+            [_chrome playRevealFromSide:vertHandle ? !_handleOnLeft : _handleAtBottom vertical:vertHandle];
+            SLGhostRemove();
+        }];
+        SLLog(@"[window] 开窗动画 ② 整屏虚像原地缩成小窗 0.38s damping 0.88 无过冲 缩放=%.2f 目标=%@ 槽=%ld",
+              s, NSStringFromCGRect(f), (long)_slot);
+        return;
+    }
+    self.alpha = 1.0;                    // 直接亮出来（不做淡入）
     [_chrome playRevealFromSide:vertHandle ? !_handleOnLeft : _handleAtBottom vertical:vertHandle];
     [UIView animateWithDuration:0.38 delay:0
          usingSpringWithDamping:0.88 initialSpringVelocity:0.0
@@ -4585,6 +4738,12 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     // 分屏画布不在这里交还：关窗后会话整体释放，下次开窗由 open 路径复位卡片画布/逻辑 bounds
     if (wasSplit) [SLWindow sl_refreshSplitLayout:NO];
     [self sl_clearCollapseSnap];   // v0.1.159：关窗时清掉收键盘残留快照（若有）
+    // v0.1.179：撤掉还没落位的整屏虚像（否则关闭动画被盖住、甚至一直留在屏上）
+    if (_pendingFullscreenShrink || SLGhostActive()) {
+        _pendingFullscreenShrink = NO;
+        _pendingFullscreenShrinkHasGhost = NO;
+        SLGhostRemove();
+    }
     _expandHandoffSent = NO;
     _expandCloseAt = CFAbsoluteTimeGetCurrent();
     _dedupeArmed = NO;
