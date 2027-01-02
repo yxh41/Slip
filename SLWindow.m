@@ -138,6 +138,9 @@ static BOOL sSLOpenFromCornerGesture = NO;
 static CGPoint sSLNextOpenOrigin = { 0.0, 0.0 };
 static CGFloat sSLNextOpenDiameter = 0.0;
 static BOOL sSLHasNextOpenOrigin = NO;
+// v0.1.176：下一次开窗只做「浮卡」—— 外部按钮（QuickPanel「Slip 浮窗」）入口用。
+// 开窗时被 openWithBundleId: 消费进 `_floatOnlyOpen`：强制浮卡起步 + 不自动吸附右下角。
+static BOOL sSLNextOpenFloatOnly = NO;
 // D1 收纳条：贴右侧边缘的细长条，点按恢复，保留毛玻璃材质
 static const CGFloat SLStowBarWidth = 8.0;
 static const CGFloat SLStowBarHeight = 96.0;
@@ -1790,6 +1793,7 @@ static NSString *SLDismissFullscreenForSmallWindow(NSString *bundleId) {
     CGFloat _openDiameter;   // v0.1.128：>0 = 从该直径的圆形 App 图标内部弹出
     BOOL _openHasOrigin;
     BOOL _openFromFullscreen;
+    BOOL _floatOnlyOpen;            // v0.1.176：外部「Slip 浮窗」按钮 ⇒ 强制浮卡起步 + 关掉自动吸附右下角
     // v0.1.124：真横屏
     BOOL _handleOnLeft;            // 把手竖条在卡片左侧（默认右侧）
     CGRect _preDockFloatFrame;     // 挂靠前浮卡原位置（挂靠点按恢复时回这里，不再强制居中）
@@ -2564,6 +2568,15 @@ static CGRect SLDockMorphStartRect(void) {
 /// ③ 两槽都开着 ⇒ 关掉最早打开的那个，复用它的槽。
 + (void)openOrFocusBundleId:(NSString *)bundleId {
     [self openOrFocusBundleId:bundleId fromCornerGesture:NO];
+}
+
+/// v0.1.176：外部按钮（QuickPanel「Slip 浮窗」）入口 —— 打开就是浮卡、不自动吸附右下角。
+/// 与 `openOrFocusBundleId:` 的唯一差别就是 `sSLNextOpenFloatOnly`，其余（全屏退桌面闸门、
+/// 同目标聚焦、双窗口腾位）完全共用。
++ (void)openFloatCardFromExternal:(NSString *)bundleId {
+    if (bundleId.length == 0) return;
+    sSLNextOpenFloatOnly = YES;
+    [self openOrFocusBundleId:bundleId];
 }
 
 + (void)setNextOpenOrigin:(CGPoint)point diameter:(CGFloat)diameter hasOrigin:(BOOL)hasOrigin {
@@ -3931,6 +3944,10 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     if (bundleId.length == 0) return;
     _openFromGesture = sSLOpenFromCornerGesture;
     sSLOpenFromCornerGesture = NO;
+    // v0.1.176：消费「只做浮卡」标记（外部按钮入口）。这里消费而非 sl_openWithBundleId:，
+    // 是因为全屏退桌面要异步等一轮（0.3s+），标记得跟着本窗活到真正开窗那一刻。
+    _floatOnlyOpen = sSLNextOpenFloatOnly;
+    sSLNextOpenFloatOnly = NO;
     // v0.1.127：消费入场起点（仅手势/弹窗选中入口带；其它入口走通用弹性入场）
     _openHasOrigin = NO;
     _openOrigin = CGPointZero;
@@ -4002,6 +4019,9 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
 /// 实际开窗主体（与全屏退场分离，避免延迟路径递归触发退场判断）
 - (void)sl_openWithBundleId:(NSString *)bundleId {
     if (bundleId.length == 0) return;
+    // v0.1.176：外部「Slip 浮窗」按钮打开 ⇒ 只做浮卡（带走 `_floatOnlyOpen` 并立刻清掉，避免污染下次开窗）
+    BOOL floatOnly = _floatOnlyOpen;
+    _floatOnlyOpen = NO;
     // v0.1.123：窗口若在竖屏时创建，真横屏下先套用逻辑画布再算几何（否则浮动尺寸按竖屏算出超大卡）
     [self sl_applyDisplayOrientation];
     if (_open && !_closing && [_bundleId isEqualToString:bundleId]) {
@@ -4153,6 +4173,11 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     else if ([openMode isEqualToString:@"dockedTopRight"]) startState = SLWindowStateDockedTopRight;
     else if ([openMode isEqualToString:@"dockedTopLeft"]) startState = SLWindowStateDockedTopLeft;
     if (hintOpen) startState = SLWindowStateFloat;
+    // v0.1.176：外部「Slip 浮窗」按钮 ⇒ 不受 openMode 影响，强制浮卡起步（按钮语义就是「浮窗」）
+    if (floatOnly) {
+        startState = SLWindowStateFloat;
+        SLLog(@"[window] 外部浮窗按钮 ⇒ 强制浮卡起步（忽略 openMode=%@） 槽=%ld", openMode, (long)_slot);
+    }
     // v0.1.60：同一次系统原生上滑悬停、手指移入右上角占位框松手 ⇒ 直接右上挂靠
     if (hintOpen && hintDockTopRight) startState = SLWindowStateDockedTopRight;
     _state = startState;
@@ -4169,7 +4194,8 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     _stowBar.hidden = YES;
     // v0.1.125：底角手势触发的浮窗停在手势起点（真横屏贴左），不再 0.45s 后自动吸附右下角
     BOOL gestureOpen = _openFromGesture;
-    _autoDockPending = (startState == SLWindowStateFloat) && !hintOpen && !gestureOpen && !splitDirect;
+    _autoDockPending = (startState == SLWindowStateFloat) && !hintOpen && !gestureOpen && !splitDirect && !floatOnly;
+    if (floatOnly) SLLog(@"[window] 外部浮窗按钮 ⇒ 不自动吸附右下角（打开就停在浮卡） 槽=%ld", (long)_slot);
     if (gestureOpen && startState == SLWindowStateFloat && !hintOpen) {
         SLLog(@"[window] 底角手势触发 ⇒ 不自动吸附（停留浮卡 %@） 槽=%ld",
               SLDisplayRotationMode() != 0 ? @"贴左" : @"居中", (long)_slot);

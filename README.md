@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.175）
+# 轻窗 Slip（PoC · v0.1.176）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -88,6 +88,16 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.176**：**快捷面板「Slip 浮窗」打开就停在浮卡（不再 0.45s 后自动吸附右下角）+ 其他入口转场压动画排查 + 设置页补入场淡入**
+  - **真机反馈（v0.1.175）**：① 快捷面板打开的浮窗会自动吸附悬挂右下角，这个不用，打开浮窗就浮窗就行；② 再查查其他按钮有没有被转场压住的动画。
+  - **根因 ①（自动吸附）**：v0.1.125 只把「底角手势」排除在自动吸附外（`_autoDockPending` 里 `!gestureOpen`），QuickPanel 的 `floatFrontmost` 走的是 `openOrFocusBundleId:`（`fromCornerGesture:NO`）⇒ `gestureOpen=NO` ⇒ 内容首帧就绪后 0.45s 自动 `animateCardToFrame:dockFrame(DockedRight)`，也就是用户看到的「自己吸到右下角」。
+  - **修复 ①**：新增 `openFloatCardFromExternal:`（`SLWindow.h` 暴露）+ 静态标记 `sSLNextOpenFloatOnly`，在 `openWithBundleId:` 消费进 `_floatOnlyOpen`（全屏退桌面要异步等一轮，标记必须跟着窗活到真正开窗）。效果：**强制 `startState = Float`（忽略 openMode）+ `_autoDockPending = NO`**；快捷面板的浮窗按钮改调它。其余入口（扇形手势、选择器、上滑停驻、`notify open`）行为不变。
+  - **排查 ②（其他入口的动画有没有被系统转场压住）**：
+    - 所有「先退桌面再开窗」的入口（扇形手势选中、App 选择器选中、快捷面板三个开窗按钮、`notify open`）都收敛到同一个 `SLDismissFullscreenForSmallWindow` + `sl_waitFullscreenExitFor*` 闸门 ⇒ **v0.1.175 加的 0.32s `SLDismissSettleDelay` 已覆盖全部**，不是只有那两个按钮。
+    - 扇形手势/上滑停驻：手势本身在桌面（目标非全屏前台）⇒ 不走退场闸门，`_openHasOrigin` 图标弹出 与 系统卡片矩形 `dockMorph` 都不受影响。
+    - 选择器：自身有 0.26s 入场 / 0.16s 收起；快捷面板的通知是在 `afterHidden` + 0.08s 之后才发（面板 0.22s 收起已结束）⇒ 不可能互相压住。
+    - **唯一真缺陷**：快捷面板「Slip 设置」打开的设置页压根没有入场动画（`makeKeyAndVisible` 直接出现，不是被压住而是从来没有）⇒ 补 0.22s 淡入（`SLAppSettings show` 先 `alpha=0` 再动画到 1），与选择器收起 0.16s 交叠成交叉溶解。
+  - **验收**：① 快捷面板点「Slip 浮窗」⇒ 浮窗以浮卡出现并**一直停在浮卡**（不吸右下角）；② 快捷面板点「Slip 设置」⇒ 设置页淡入出现；③ 其余入口（扇形手势、选择器、上滑停驻、右上悬挂）动画与吸附行为不变。
 - **v0.1.175**：**下滑全屏速度门槛 650→480 + 修「快捷面板触发的浮窗 / 右上悬挂没有入场动画」**
   - **真机反馈（v0.1.174）**：650pt/s 太高，想下拉全屏要甩得很用力，可以调低一点；另外用快捷面板（QuickPanel）的「Slip 浮窗」/「Slip 右上悬挂」按钮触发的窗口完全没有入场动画（直接就出现）。
   - **根因 ①（速度门槛）**：`SLSwipeMorphDownCompleteVelocity = 650.0` 同时作用于「进入跟手」「松手完成」「兜底快滑」三处 —— 650pt/s ≈ 每帧 11pt，属于很短的爆发甩动，正常下拉很难稳定打到。

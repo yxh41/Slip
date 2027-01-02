@@ -24,6 +24,9 @@ typedef NS_ENUM(NSInteger, SLControlKind) {
 + (void)openOrFocusBundleId:(NSString *)bundleId;
 /// v0.1.123：底角手势打开（真横屏下初始浮卡贴左不居中）。
 + (void)openOrFocusBundleId:(NSString *)bundleId fromCornerGesture:(BOOL)fromCorner;
+/// v0.1.176：外部按钮入口（QuickPanel「Slip 浮窗」）—— 开成**浮卡**且**不自动吸附右下角**，
+/// 不受 openMode 设置影响（按钮语义就是「打开成浮窗」，不是「开完再吸到右下角」）。
++ (void)openFloatCardFromExternal:(NSString *)bundleId;
 /// v0.1.127：设置下一次开窗的入场弹出起点（逻辑屏坐标；底角扇形选中格心 / 弹窗选中行）
 /// v0.1.128：diameter>0 表示起点是圆形 App 图标（浮窗从图标内部按图标直径弹出再放大）
 + (void)setNextOpenOrigin:(CGPoint)point diameter:(CGFloat)diameter hasOrigin:(BOOL)hasOrigin;

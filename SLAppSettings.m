@@ -760,7 +760,17 @@ typedef NS_ENUM(NSInteger, SLSettingsSection) {
 
     UIWindow *prev = _window.isKeyWindow ? nil : (scene.keyWindow ?: [UIApplication sharedApplication].keyWindow);
     _previousKeyWindow = (prev && prev != _window) ? prev : nil;
+    // v0.1.176：入场淡入 —— 以前是 makeKeyAndVisible 直接「啪」一下出现，快捷面板「Slip 设置」
+    // 按钮点完看不到任何过渡；淡入 0.22s 与选择器收起（0.16s）交叠，观感是个顺滑的交叉溶解。
+    _window.alpha = 0.0;
     [_window makeKeyAndVisible];
+    __weak SLAppSettings *weakSelf = self;
+    [UIView animateWithDuration:0.22 delay:0.0
+                        options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState)
+                     animations:^{
+        SLAppSettings *s = weakSelf;
+        if (s && s->_window) s->_window.alpha = 1.0;
+    } completion:nil];
     SLLog(@"[settings] 显示 目标=%@ openMode=%@ scale=%.0f%% corner=%d autoDock=%d stow=%d tap=%d videoLandscape=%d arcGesture=%d radius=%.0f° shadow=%.0f%% 收藏=%lu",
           SLTargetBundleId(), SLSettingString(@"openMode", @"float"), SLCardScale() * 100.0,
           SLSettingBool(@"cornerResize", YES), SLSettingBool(@"autoDock", YES),

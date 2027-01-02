@@ -1328,8 +1328,10 @@ static void SLSlRegisterHomeSwipeSystemGesture(void) {
             NSString *front = SLFrontmostAppBundleId();
             SLLog(@"[notify] floatFrontmost 前台=%@", front ?: @"(读不到)");
             if (front.length == 0) return;
-            // 已是浮窗目标就聚焦、不重复开（openOrFocusBundleId 内部已处理）
-            [SLWindow openOrFocusBundleId:front];
+            // v0.1.176：按钮语义是「打开成浮窗」—— 走 openFloatCardFromExternal: 强制浮卡起步、
+            // 不自动吸附右下角（旧的 openOrFocusBundleId: 会在内容就绪 0.45s 后自己吸到右下角）。
+            // 已是浮窗目标就聚焦、不重复开（内部已处理）
+            [SLWindow openFloatCardFromExternal:front];
         });
         // v0.1.168：把「当前全屏的 App」直接收成右上角悬挂小窗（QuickPanel「Slip 右上悬挂」）
         notify_register_dispatch(SL_DOCK_TOPRIGHT_FRONT_NOTIFICATION, &dockTopRightToken, dispatch_get_main_queue(), ^(int token) {
