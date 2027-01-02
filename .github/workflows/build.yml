@@ -81,11 +81,14 @@ jobs:
         run: |
           set -e
           DEB=$(ls "$GITHUB_WORKSPACE"/packages/*.deb | head -1)
-          NAME=$(basename "$DEB")
+          # v0.1.192：THEOS 打包对三位版本号会截断文件名（0.1.190/191 都变 0.1.90），
+          # 改用 control 里的真实版本显式重命名，避免相邻版本文件名撞车
+          VER=$(dpkg-deb -f "$DEB" Version)
+          NAME="com.yxh41.slip_${VER}_iphoneos-arm64e.deb"
           SHORT=$(echo "${{ github.sha }}" | cut -c1-7)
           echo "发布：$NAME (commit $SHORT)"
           rm -rf /tmp/pub && mkdir -p /tmp/pub
-          cp "$DEB" /tmp/pub/
+          cp "$DEB" "/tmp/pub/$NAME"
           cd /tmp/pub
           git init -q -b ci-deb
           git config user.name "github-actions[bot]"
