@@ -178,6 +178,7 @@ static BOOL sSlArcFanActive = NO;     // 与 SLTriggerView 的 _fanActive 等价
 static NSUInteger sSlArcClaimLogCount = 0;
 
 static NSMutableArray *sSlArcLockedScrolls = nil;
+static NSUInteger sSlArcLockPerfCount = 0;   // v0.1.189：角区起手遍历耗时埋点（限次日志，为 P1-5 缓存拿基线）
 static void SLSlArcLockHomeScroll(BOOL lock);   // v0.1.188 前向声明（看门狗要用）
 static void SLSlArcArmUnlockWatchdog(NSUInteger attempt);   // v0.1.188 前向声明
 
@@ -212,11 +213,14 @@ static void SLSlArcLockHomeScroll(BOOL lock) {
     if (lock) {
         if (sSlArcLockedScrolls.count) return;
         sSlArcLockedScrolls = [NSMutableArray array];
+        CFAbsoluteTime lockT0 = CFAbsoluteTimeGetCurrent();   // v0.1.189：起手遍历耗时基线
+        NSUInteger visitedTotal = 0;
         NSArray<UIWindow *> *wins = [UIApplication sharedApplication].windows;
         for (UIWindow *w in wins) {
             NSMutableArray *stack = [NSMutableArray arrayWithObject:w];
             NSUInteger guard = 0;
             while (stack.count && guard++ < 4000) {
+                visitedTotal++;
                 UIView *v = stack.lastObject;
                 [stack removeLastObject];
                 if ([v isKindOfClass:[UIScrollView class]]) {
@@ -230,6 +234,13 @@ static void SLSlArcLockHomeScroll(BOOL lock) {
                 }
                 [stack addObjectsFromArray:v.subviews];
             }
+        }
+        CFAbsoluteTime lockT1 = CFAbsoluteTimeGetCurrent();
+        if (sSlArcLockPerfCount < 8) {
+            sSlArcLockPerfCount++;
+            SLLog(@"[perf] 角区起手 锁滚动遍历 耗时=%.2fms 遍历=%ld视图 锁住=%lu个滚动容器 窗口=%lu",
+                  (lockT1 - lockT0) * 1000.0, (long)visitedTotal,
+                  (unsigned long)sSlArcLockedScrolls.count, (unsigned long)wins.count);
         }
         SLSlArcArmUnlockWatchdog(0);   // v0.1.188：锁定即武装看门狗，防手势被系统吞掉后永久锁死
         return;
@@ -711,6 +722,8 @@ static CGPoint sSlHomeSwipeSamples[SLHomeSwipeStillSamples];
 static NSInteger sSlHomeSwipeSampleCount = 0;
 static dispatch_source_t sSlHomeSwipeTimer = nil;
 static __weak UIView *sSlHomeSwipeCardView = nil;
+static NSUInteger sSlHomeSwipeScanPerfCount = 0;   // v0.1.189：全窗口扫描耗时埋点（限次）
+static NSUInteger sSlHomeSwipeHitPerfCount = 0;    // v0.1.189：缓存命中校验耗时埋点（限次）
 static NSUInteger sSlHomeSwipeCardDiagCount = 0;
 static NSUInteger sSlHomeSwipeCardRectLogCount = 0;
 static NSUInteger sSlHomeSwipeNoCardLogCount = 0;
@@ -984,13 +997,21 @@ static void SLSlScanForSwipeCard(UIView *v, CGRect screen, CGPoint finger,
 static UIView *SLSlHomeSwipeCardView(CGPoint finger) {
     CGRect screen = [UIScreen mainScreen].bounds;
     if (sSlHomeSwipeCardView && sSlHomeSwipeCardView.window) {
+        // v0.1.189：缓存命中路径耗时埋点（PresentationRect 变换链也是成本，为缓存优化拿基线）
+        CFAbsoluteTime hitT0 = CFAbsoluteTimeGetCurrent();
         CGRect r = SLSlPresentationRectInWindow(sSlHomeSwipeCardView);
         UIWindow *win = (UIWindow *)([sSlHomeSwipeCardView isKindOfClass:[UIWindow class]]
             ? (UIWindow *)sSlHomeSwipeCardView : sSlHomeSwipeCardView.window);
         if (win) { r.origin.x += win.frame.origin.x; r.origin.y += win.frame.origin.y; }
+        BOOL onScreen = SLSlCardRectOnScreen(r, screen);
+        CFAbsoluteTime hitT1 = CFAbsoluteTimeGetCurrent();
+        if (sSlHomeSwipeHitPerfCount < 10) {
+            sSlHomeSwipeHitPerfCount++;
+            SLLog(@"[perf] 上滑停驻 缓存命中 校验耗时=%.2fms", (hitT1 - hitT0) * 1000.0);
+        }
         // v0.1.73：不再要求手指落在卡片 40pt 内——拖向右上角时手指常在卡片下方，
         // 旧条件会把缓存判失效→重扫时选不到/读不到卡片（日志 23 次「卡片未识别」高亮闪烁）
-        if (SLSlCardRectOnScreen(r, screen)) {
+        if (onScreen) {
             return sSlHomeSwipeCardView;
         }
         sSlHomeSwipeCardView = nil;
@@ -1005,11 +1026,20 @@ static UIView *SLSlHomeSwipeCardView(CGPoint finger) {
     CGFloat bestScore = -CGFLOAT_MAX;
     NSMutableArray *diag = [NSMutableArray array];
     NSInteger visited = 0;
+    // v0.1.189：全窗口扫描耗时埋点（P1-4 优化的基线数字）
+    CFAbsoluteTime scanT0 = CFAbsoluteTimeGetCurrent();
     for (UIWindow *w in app.windows) {
         if (w.hidden || w.alpha < 0.01) continue;
         if ([w isKindOfClass:[SLWindow class]]) continue;
         if ([NSStringFromClass([w class]) rangeOfString:@"SLDockHintWindow"].location != NSNotFound) continue;
         SLSlScanForSwipeCard(w, screen, finger, 0, &visited, &best, &bestRect, &bestScore, diag);
+    }
+    CFAbsoluteTime scanT1 = CFAbsoluteTimeGetCurrent();
+    if (sSlHomeSwipeScanPerfCount < 12) {
+        sSlHomeSwipeScanPerfCount++;
+        SLLog(@"[perf] 上滑停驻 全窗口扫描 耗时=%.2fms 扫过=%ld视图 窗口=%lu 命中=%@",
+              (scanT1 - scanT0) * 1000.0, (long)visited,
+              (unsigned long)app.windows.count, best ? @"是" : @"否");
     }
     if (best) {
         sSlHomeSwipeCardView = best;
