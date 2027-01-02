@@ -1661,6 +1661,14 @@ static NSUInteger sSLGhostWatchdogSeq = 0;
 static void SLGhostRemove(void);   // v0.1.180：前向声明（看门狗块里要用）
 
 static BOOL SLGhostShow(void) {
+    // v0.1.181：整屏虚像默认关闭（设置键 fsGhost，默认 0）—— 用户反馈快照的「冻结画面再缩」
+    // 不如原来自然。关掉后回到 v0.1.178 的自然路径：系统自己把 App 缩回桌面（真实动画），
+    // 卡片在落位等待后再从整屏缩成小窗（真内容、无淡入、无过冲）。画中画抑制等其余修复全部保留。
+    // 快照代码与看门狗都保留，改设置键 fsGhost=1 可随时重新启用。
+    if (!SLSettingBool(@"fsGhost", NO)) {
+        SLLog(@"[window] 整屏虚像 已关闭（fsGhost=0）⇒ 走自然路径：系统退桌面 + 卡片整屏缩入");
+        return NO;
+    }
     if (SLGhostActive()) return YES;
     // v0.1.180：抓快照前先把 Slip 自己还在屏上的浮层即时收掉 —— 否则它们会被冻进快照里
     // （扇形菜单收起动画 / 右上占位框），跟着虚像一起缩，看起来就是「手势残留」。
