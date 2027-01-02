@@ -2398,6 +2398,8 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
         sSLSplitPendingSlot = -1;
         sSLSplitPendingApplied = NO;
         sSLSplitSession = NO;
+        sSLSplitCloseToFullscreen = NO;
+        [self sl_refreshSplitLayout:NO];
         if ([SLAppPicker shared].isShowing) [[SLAppPicker shared] hide];
     }
     SLWindow *target = nil;
