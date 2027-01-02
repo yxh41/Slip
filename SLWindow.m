@@ -4460,7 +4460,12 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     // 整屏卡 ⇒ 不露黑；「退桌面」完全藏在盖住之后（sl_liveCoverRevealIfNeeded）⇒ 原地缩。
     if (_liveCoverFlow) {
         CGSize lscr = [self slScreenSize];
-        CGFloat coverScale = _card.bounds.size.height > 0 ? lscr.height / _card.bounds.size.height : 1.0;
+        CGSize lcb = _card.bounds.size;
+        // 取宽/高比里较大的一个 ⇒ 无论竖横屏都保证整屏被完全盖住（略微出屏无碍，圆角 0 看不出来）
+        CGFloat coverScale = 1.0;
+        if (lcb.width > 0 && lcb.height > 0) {
+            coverScale = MAX(lscr.width / lcb.width, lscr.height / lcb.height);
+        }
         _card.center = CGPointMake(lscr.width / 2.0, lscr.height / 2.0);
         _card.transform = CGAffineTransformMakeScale(coverScale, coverScale);
         _card.layer.cornerRadius = 0.0;
