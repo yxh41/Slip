@@ -2452,7 +2452,6 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
         }
         [w animateCardToFrame:[w dockFrame:SLWindowStateDockedTopRight]
                         state:SLWindowStateDockedTopRight];
-        SLRememberLastDockState(SLWindowStateDockedTopRight);
         SLLog(@"[window] 右上悬挂 已有窗口直接切右上角 槽=%ld 目标=%@", (long)w->_slot, bundleId);
         return;
     }
