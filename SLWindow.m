@@ -231,6 +231,10 @@ static NSInteger sSLActiveSlot = -1;
 - (SLWindow *)sl_splitPeerWindow;
 + (void)sl_splitSeamPan:(UIPanGestureRecognizer *)g;   // v0.1.195（S8）：target 改绑类
 + (void)sl_splitSeamTap:(UITapGestureRecognizer *)g;   // v0.1.195（S8）：target 改绑类
++ (void)sl_splitSeamLongPress:(UILongPressGestureRecognizer *)g;   // v0.1.196：长按接缝把手换 App
++ (NSInteger)sl_splitActiveHalfForReplace;   // v0.1.196：最近活跃分屏窗所在半区（0 上 / 1 下）
++ (SLWindow *)sl_splitWindowAtHalf:(NSInteger)half;   // v0.1.196：按视觉半区找分屏窗
++ (void)sl_splitPromptReplaceAppAtHalf:(NSInteger)half;   // v0.1.196：弹选择器替换指定半区 App
 - (void)sl_splitPrepareFloatForLayout;
 @end
 
@@ -1352,6 +1356,12 @@ static BOOL sSLSplitAppliedMixed = NO;             // 上次已套用的布局�
 static CGFloat sSLSplitMixedOffset = 0.0;          // 混合态上下拖的 ±8pt 弹性偏移（不改比例）
 static const CGFloat SLSplitMixedElasticMax = 8.0; // 弹性偏移上限（pt）
 static CGRect sSLSplitSeamHitRectCache = { { 0.0, 0.0 }, { 0.0, 0.0 } };   // 当前接缝命中区（等分/混合统一缓存）
+// ===== v0.1.196：长按接缝把手 ⇒ 弹选择器原位替换上半/下半 App =====
+static NSUInteger sSLSplitLongPressSeq = 0;       // 定时器代次（拖走/松手/新手势 ⇒ 递增作废）
+static BOOL sSLSplitLongPressFired = NO;          // 本次全局通道触摸已触发长按（松手不再按点按改比例）
+static NSInteger sSLSplitLongPressHalf = 0;       // 本次长按默认预选的半区（0 上 / 1 下）
+static const NSTimeInterval SLSplitLongPressDuration = 0.45;
+static NSUInteger sSLSplitReplaceLogCount = 0;
 
 /// v0.1.166：上下互换后位于上槽的窗口槽位（0/1）
 static NSInteger SLSplitTopWindowSlot(void) {
@@ -1532,6 +1542,14 @@ static UIView *SLSplitSeamHostView(SLWindow *host) {
         tap.cancelsTouchesInView = NO;
         [tap requireGestureRecognizerToFail:pan];
         [box addGestureRecognizer:tap];
+        // v0.1.196：长按接缝把手 ⇒ 替换上半/下半分屏 App（桌面/本地触摸路径）
+        UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:[SLWindow class]
+                                                                                         action:@selector(sl_splitSeamLongPress:)];
+        lp.minimumPressDuration = 0.45;
+        lp.allowableMovement = 12.0;
+        lp.cancelsTouchesInView = NO;
+        [box addGestureRecognizer:lp];
+        [tap requireGestureRecognizerToFail:lp];
         sSLSplitSeamView = box;
         sSLSplitSeamBar = bar;
     }
@@ -2217,12 +2235,16 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     sSLGlobalCtlDriving = NO;
     sSLGlobalCtlEnded = NO;
     sSLGlobalCtlVelocity = CGPointZero;
+    sSLSplitLongPressSeq++;     // v0.1.196：新手势 ⇒ 作废上一次长按定时器
+    sSLSplitLongPressFired = NO;
     sSLSplitSeamDragged = NO;   // v0.1.150：新的一根手指，接缝拖动标记先清零
     sSLSplitSeamSwiped = NO;    // v0.1.166：横向轻扫判定也清零
     sSLSplitMixedOffset = 0.0;  // v0.1.167：混合态弹性偏移复位
     SLControlKind kind = SLControlKindNone;
     SLWindow *w = [self sl_controlWindowForPoint:point kind:&kind];
     if (!w) return;
+    // v0.1.196：长按默认预选「最近活跃那半」—— 必须在 activateWindowSlot 之前取（接缝宿主是槽 0 窗）
+    NSInteger lpHalf = (kind == SLControlKindSplitSeam) ? [self sl_splitActiveHalfForReplace] : 0;
     sSLGlobalCtlWindow = w;
     sSLGlobalCtlKind = kind;
     sSLGlobalCtlDown = point;
@@ -2231,6 +2253,20 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     [w activateWindowSlot];
     // v0.1.92：全局通道成为本根手指的唯一驱动；本地 pan/tap 暂停，避免双倍位移
     [w sl_suspendLocalControls];
+    if (kind == SLControlKindSplitSeam) {
+        // v0.1.196：长按接缝把手（0.45s 未拖动）⇒ 弹选择器替换上半/下半分屏 App
+        sSLSplitLongPressHalf = lpHalf;
+        NSUInteger seq = ++sSLSplitLongPressSeq;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(SLSplitLongPressDuration * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (seq != sSLSplitLongPressSeq || sSLSplitLongPressFired) return;
+            if (sSLGlobalCtlKind != SLControlKindSplitSeam) return;
+            if (sSLGlobalCtlWindow == nil || sSLGlobalCtlDownTime <= 0.0 || sSLGlobalCtlEnded) return;
+            if (sSLGlobalCtlDriving || sSLSplitSeamDragged) return;
+            sSLSplitLongPressFired = YES;
+            [SLWindow sl_splitPromptReplaceAppAtHalf:sSLSplitLongPressHalf];
+        });
+    }
     if (kind == SLControlKindCornerRight || kind == SLControlKindCornerLeft) {
         // v0.1.90 圆弧默认隐藏、碰到才显示；App 前台 sendEvent 可能收不到 ⇒ 全局通道按下即亮出
         CGPoint lp = point;
@@ -2258,6 +2294,7 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
             sSLGlobalCtlDriving = YES;
             sSLSplitSeamDragged = YES;
             sSLSplitSeamSwiped = NO;
+            sSLSplitLongPressSeq++;   // v0.1.196：开始拖动 ⇒ 作废长按定时器
             SLLog(@"[split] 接缝开始拖动 于=(%.0f,%.0f)", point.x, point.y);
         }
         // v0.1.166：横向占优 ⇒ 判定为「左右轻扫换位」：只拉长白条，不改比例、不进关闭区
@@ -2311,6 +2348,8 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     BOOL driving = sSLGlobalCtlDriving;
     if (!w || sSLGlobalCtlEnded) {
         if (w) [w sl_resumeLocalControls];
+        sSLSplitLongPressSeq++;
+        sSLSplitLongPressFired = NO;
         sSLGlobalCtlWindow = nil; sSLGlobalCtlKind = SLControlKindNone;
         sSLGlobalCtlDriving = NO; sSLGlobalCtlEnded = NO;
         sSLGlobalCtlDownTime = 0.0;
@@ -2324,6 +2363,9 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
         CGPoint t = CGPointMake(viewP.x - downView.x, viewP.y - downView.y);
         BOOL isCorner = (kind == SLControlKindCornerRight || kind == SLControlKindCornerLeft);
         if (kind == SLControlKindSplitSeam) {
+            sSLSplitLongPressSeq++;   // v0.1.196：松手/取消 ⇒ 作废长按定时器
+            BOOL lpFired = sSLSplitLongPressFired;
+            sSLSplitLongPressFired = NO;
             // v0.1.150：接缝把手——真拖过 ⇒ 存盘；只是点按 ⇒ 比例回 0.50
             // v0.1.166：未进关闭区且横向轻扫（位移或速度门限，横向占优）⇒ 交换上下两窗（不改比例）
             // v0.1.167：混合态左右 / 下滑 = 视频卡与大卡换位；上滑 = 退出双窗保留大卡；否则弹性回弹
@@ -2353,7 +2395,7 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
             } else if (sSLSplitSeamDragged && seamSwipe) [SLWindow sl_splitSwipeSwap];
             else if (sSLSplitSeamDragged && cancelled) [SLWindow sl_splitDragCancelled];   // v0.1.194：来电/控制中心取消 ⇒ 放弃，不按松手提交
             else if (sSLSplitSeamDragged) [SLWindow sl_splitDragEnded];
-            else if (!cancelled) [SLWindow sl_splitResetRatio];
+            else if (!cancelled && !lpFired) [SLWindow sl_splitResetRatio];   // v0.1.196：长按换 App 后松手不改比例
             sSLSplitSeamDragged = NO;
             sSLSplitSeamSwiped = NO;
         } else if (driving) {
@@ -7653,6 +7695,51 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     [target openWithBundleId:bundleId];
 }
 
+/// v0.1.196：当前活跃窗口在分屏里的半区（0 上半 / 1 下半）；无活跃分屏窗回落上半
++ (NSInteger)sl_splitActiveHalfForReplace {
+    if (sSLActiveSlot < 0 || sSLActiveSlot >= SLMaxWindows) return 0;
+    SLWindow *aw = [self windowForSlot:sSLActiveSlot];
+    if (aw && aw->_open && !aw->_closing && aw->_splitActive) return (aw->_splitSlot == 1) ? 1 : 0;
+    return 0;
+}
+
+/// v0.1.196：按视觉半区找分屏窗（0 上半 / 1 下半）
++ (SLWindow *)sl_splitWindowAtHalf:(NSInteger)half {
+    if (half != 0 && half != 1) return nil;
+    for (NSInteger i = 0; i < SLMaxWindows; i++) {
+        SLWindow *w = [self windowForSlot:i];
+        if (w && w->_open && !w->_closing && w->_splitActive && w->_splitSlot == half) return w;
+    }
+    return nil;
+}
+
+/// v0.1.196：长按接缝把手 ⇒ 轻震动 + 弹选择器（标题「替换分屏 App」+ 上半/下半分段，默认预选半区 half）
++ (void)sl_splitPromptReplaceAppAtHalf:(NSInteger)half {
+    if (half != 1) half = 0;
+    if (!sSLSplitSession || !SLSplitEnabledSetting()) {
+        SLLog(@"[split] 长按接缝换 App 忽略：当前不在分屏会话");
+        return;
+    }
+    if (!sSLSplitApplied || sSLSplitSuspended || sSLSplitPending) {
+        SLLog(@"[split] 长按接缝换 App 忽略：分屏未生效/已让位/占位中");
+        return;
+    }
+    SLAppPicker *picker = [SLAppPicker shared];
+    if (picker.isShowing) return;
+    UIImpactFeedbackGenerator *fb = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+    [fb prepare];
+    [fb impactOccurred];
+    if (sSLSplitReplaceLogCount < 12) {
+        sSLSplitReplaceLogCount++;
+        SLLog(@"[split] 长按接缝把手 ⇒ 替换%@分屏 App", (half == 0) ? @"上半" : @"下半");
+    }
+    picker.onPickSplitApp = ^(NSString *bid, NSString *name, NSInteger h) {
+        SLLog(@"[split] 替换%@分屏 App 选中 %@ (%@)", (h == 1) ? @"下半" : @"上半", name, bid);
+        [SLWindow replaceSplitAppWithBundleId:bid half:h];
+    };
+    [picker showForReplacingSplitHalf:half];
+}
+
 /// v0.1.168：分屏会话中弹 App 选择器，选中后替换「上分屏」App（QuickPanel「Slip 换上分屏」）
 + (void)promptReplaceTopSplitApp {
     if (!sSLSplitSession || !SLSplitEnabledSetting()) {
@@ -7663,75 +7750,79 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     if (picker.isShowing) return;
     picker.onPickApp = ^(NSString *bid, NSString *name) {
         SLLog(@"[split] 替换上分屏 App 选中 %@ (%@)", name, bid);
-        [SLWindow replaceTopSplitAppWithBundleId:bid];
+        [SLWindow replaceSplitAppWithBundleId:bid half:0];
     };
     [picker showForReplacingTopSplit];
 }
 
 /// v0.1.168：原地把上分屏窗口的托管 App 换成 bundleId —— 复用原会话（generation 递增 ⇒ 新画面淡入），
 /// 不关窗、不重播粒子消散、不动下分屏 App 与当前分屏比例/换位状态。
+/// v0.1.196：泛化为任意半区（0 上半 / 1 下半），长按接缝把手换 App 复用同一套。
 + (void)replaceTopSplitAppWithBundleId:(NSString *)bundleId {
+    [self replaceSplitAppWithBundleId:bundleId half:0];
+}
+
++ (void)replaceSplitAppWithBundleId:(NSString *)bundleId half:(NSInteger)half {
     if (bundleId.length == 0) return;
+    if (half != 1) half = 0;
+    NSString *halfName = (half == 1) ? @"下半" : @"上半";
     if (!sSLSplitSession) {
-        SLLog(@"[split] 替换上分屏 App 忽略：当前不在分屏会话");
+        SLLog(@"[split] 替换%@分屏 App 忽略：当前不在分屏会话", halfName);
         return;
     }
-    // 上分屏窗口槽位随 sSLSplitSwapped 变（未交换=槽 0 上，交换后=槽 1 上）
-    NSInteger preferred = sSLSplitSwapped ? 1 : 0;
-    SLWindow *top = [self windowForSlot:preferred];
-    if (!top || !top->_open || top->_closing || !top->_splitActive) {
-        top = nil;
-        for (NSInteger i = 0; i < SLMaxWindows; i++) {
-            SLWindow *w = [self windowForSlot:i];
-            if (w && w->_open && !w->_closing && w->_splitActive && w->_splitSlot == 0) { top = w; break; }
-        }
+    SLWindow *target = [self sl_splitWindowAtHalf:half];
+    if (!target) {
+        // 兜底：布局槽标记未对齐时按「是否上下互换」找物理窗口槽
+        NSInteger preferred = (half == 0) ? (sSLSplitSwapped ? 1 : 0) : (sSLSplitSwapped ? 0 : 1);
+        SLWindow *w = [self windowForSlot:preferred];
+        if (w && w->_open && !w->_closing && w->_splitActive) target = w;
     }
-    if (!top || !top->_open || top->_closing) {
-        SLLog(@"[split] 替换上分屏 App 忽略：找不到上槽窗口");
+    if (!target || !target->_open || target->_closing) {
+        SLLog(@"[split] 替换%@分屏 App 忽略：找不到%@槽窗口", halfName, halfName);
         return;
     }
-    if ([top->_bundleId isEqualToString:bundleId]) {
-        SLLog(@"[split] 替换上分屏 App 跳过：上槽已是 %@", bundleId);
+    if ([target->_bundleId isEqualToString:bundleId]) {
+        SLLog(@"[split] 替换%@分屏 App 跳过：%@槽已是 %@", halfName, halfName, bundleId);
         return;
     }
-    SLWindow *peer = [top sl_splitPeerWindow];
+    SLWindow *peer = [target sl_splitPeerWindow];
     if (peer && [peer->_bundleId isEqualToString:bundleId]) {
-        SLLog(@"[split] 替换上分屏 App 忽略：%@ 已在下分屏（避免同 App 双份宿主）", bundleId);
+        SLLog(@"[split] 替换%@分屏 App 忽略：%@ 已在另一扇（避免同 App 双份宿主）", halfName, bundleId);
         return;
     }
-    NSString *old = [top->_bundleId copy];
-    SLLog(@"[split] 替换上分屏 App %@ ⇒ %@ 槽=%ld", old ?: @"(空)", bundleId, (long)top->_slot);
+    NSString *old = [target->_bundleId copy];
+    SLLog(@"[split] 替换%@分屏 App %@ ⇒ %@ 槽=%ld", halfName, old ?: @"(空)", bundleId, (long)target->_slot);
     SLHostedRemoveBundleId(old);
     SLHostedAddBundleId(bundleId);
     SLRememberTarget(bundleId);
     SLRememberRecentApp(bundleId);
-    top->_bundleId = [bundleId copy];
-    top->_openStamp = [NSDate timeIntervalSinceReferenceDate];
-    top->_dedupeArmed = NO;
-    top->_dedupeArmLogged = NO;
-    top->_dedupeHitCount = 0;
-    top->_keyboardFullscreen = NO;
-    top->_keyboardSeen = NO;
-    top->_keyboardDesired = NO;
-    top->_kbEarlyCanvasSwitch = NO;
-    top->_kbReturning = NO;
-    top->_videoLandscape = NO;
-    top->_videoChromeHidden = NO;
-    top->_videoLandscapeOrientation = UIInterfaceOrientationPortrait;
-    top->_videoLandscapeSeq++;
-    top->_rotateCanvasButton.hidden = YES;
-    [top->_card setFocusRect:CGRectZero];
-    [top sl_clearCollapseSnap];
-    [top sl_setSplitVeil:0.0 frame:CGRectZero];
+    target->_bundleId = [bundleId copy];
+    target->_openStamp = [NSDate timeIntervalSinceReferenceDate];
+    target->_dedupeArmed = NO;
+    target->_dedupeArmLogged = NO;
+    target->_dedupeHitCount = 0;
+    target->_keyboardFullscreen = NO;
+    target->_keyboardSeen = NO;
+    target->_keyboardDesired = NO;
+    target->_kbEarlyCanvasSwitch = NO;
+    target->_kbReturning = NO;
+    target->_videoLandscape = NO;
+    target->_videoChromeHidden = NO;
+    target->_videoLandscapeOrientation = UIInterfaceOrientationPortrait;
+    target->_videoLandscapeSeq++;
+    target->_rotateCanvasButton.hidden = YES;
+    [target->_card setFocusRect:CGRectZero];
+    [target sl_clearCollapseSnap];
+    [target sl_setSplitVeil:0.0 frame:CGRectZero];
     // 复用会话原地换目标；若会话异常丢失则新开一条
-    if (top->_session) {
-        [top->_session openBundleId:bundleId];
+    if (target->_session) {
+        [target->_session openBundleId:bundleId];
     } else {
-        top->_session = [[SLSceneHost shared] openSessionForBundleId:bundleId delegate:top];
+        target->_session = [[SLSceneHost shared] openSessionForBundleId:bundleId delegate:target];
     }
-    CGSize cv = SLSplitCanvasForSlot(top->_splitCardFrame, SLSceneCanvasSize());
-    if (top->_session && cv.width > 1.0 && cv.height > 1.0) {
-        [top->_session setSplitCanvas:cv kick:NO];
+    CGSize cv = SLSplitCanvasForSlot(target->_splitCardFrame, SLSceneCanvasSize());
+    if (target->_session && cv.width > 1.0 && cv.height > 1.0) {
+        [target->_session setSplitCanvas:cv kick:NO];
     }
     [self sl_refreshSplitLayout:NO];
 }
@@ -7990,6 +8081,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
 /// 点按接缝把手 ⇒ 比例回 0.50（并存盘）；混合态不改比例，只清弹性偏移。
 + (void)sl_splitResetRatio {
     if (!sSLSplitApplied) return;
+    if ([[SLAppPicker shared] isShowing]) return;   // v0.1.196：选择器弹着时松手不算点按
     if (sSLSplitMixed) {
         if (fabs(sSLSplitMixedOffset) > 0.01) [self sl_splitMixedOffsetEnded];
         return;
@@ -8021,6 +8113,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
 /// 接缝把手本地拖动（桌面态/本地路径；App 前台时由系统手势通道驱动同一套函数）
 /// v0.1.195（S8）：改类方法 —— target 不再绑宿主实例，坐标基准每次从槽 0 现取。
 + (void)sl_splitSeamPan:(UIPanGestureRecognizer *)g {
+    if ([[SLAppPicker shared] isShowing]) return;   // v0.1.196：选择器弹着时不吃接缝拖动
     if (sSLGlobalCtlKind == SLControlKindSplitSeam && sSLGlobalCtlDownTime > 0.0) return;   // 全局通道在驱动
     SLWindow *host = [self windowForSlot:0];
     UIView *root = host.rootViewController.view;
@@ -8090,8 +8183,18 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
 /// 接缝把手本地点按 ⇒ 比例回 0.50
 + (void)sl_splitSeamTap:(UITapGestureRecognizer *)g {
     if (g.state != UIGestureRecognizerStateEnded) return;
+    if ([[SLAppPicker shared] isShowing]) return;   // v0.1.196：选择器弹着时松手不算点按
     if (sSLGlobalCtlKind == SLControlKindSplitSeam && sSLGlobalCtlDownTime > 0.0) return;
     [SLWindow sl_splitResetRatio];
+}
+
+/// v0.1.196：长按接缝把手（桌面/本地触摸路径）⇒ 弹选择器替换上半/下半分屏 App。
+/// App 前台时由全局通道的 0.45s 定时器负责（这里只在非全局通道时兜底）。
++ (void)sl_splitSeamLongPress:(UILongPressGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateBegan) return;
+    if (sSLGlobalCtlKind == SLControlKindSplitSeam && sSLGlobalCtlDownTime > 0.0) return;
+    if ([[SLAppPicker shared] isShowing]) return;
+    [SLWindow sl_splitPromptReplaceAppAtHalf:[self sl_splitActiveHalfForReplace]];
 }
 
 @end

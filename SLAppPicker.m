@@ -127,6 +127,9 @@
 @property (nonatomic, assign) NSInteger columns;
 @property (nonatomic, assign) CGFloat iconSide;
 @property (nonatomic, copy) NSString *titleText;   // v0.1.168：替换上分屏等场景覆写标题
+@property (nonatomic, assign) BOOL halfChooser;       // v0.1.196：替换分屏 App 时显示「上半/下半」分段
+@property (nonatomic, assign) NSInteger halfInitial;  // v0.1.196：分段初始选中（0 上 / 1 下）
+@property (nonatomic, strong) UISegmentedControl *halfSegmented;
 @property (nonatomic, copy) void (^onClose)(void);
 @property (nonatomic, copy) void (^onSettings)(void);
 @property (nonatomic, copy) void (^onOpenApp)(NSString *bid, NSString *name, CGPoint centerInGrid, CGFloat iconSide);
@@ -213,6 +216,23 @@
     }
     [_segmented addTarget:self action:@selector(segmentChanged) forControlEvents:UIControlEventValueChanged];
     [self.view addSubview:_segmented];
+
+    if (self.halfChooser) {
+        _halfSegmented = [[UISegmentedControl alloc] initWithItems:@[ @"上半", @"下半" ]];
+        _halfSegmented.selectedSegmentIndex = (self.halfInitial == 1) ? 1 : 0;
+        _halfSegmented.apportionsSegmentWidthsByContent = NO;
+        if (@available(iOS 13.0, *)) {
+            _halfSegmented.selectedSegmentTintColor = [UIColor labelColor];
+            [_halfSegmented setTitleTextAttributes:@{ NSForegroundColorAttributeName: [UIColor secondaryLabelColor],
+                                                      NSFontAttributeName: [UIFont systemFontOfSize:12.0] }
+                                          forState:UIControlStateNormal];
+            [_halfSegmented setTitleTextAttributes:@{ NSForegroundColorAttributeName: [UIColor systemBackgroundColor],
+                                                      NSFontAttributeName: [UIFont systemFontOfSize:12.0 weight:UIFontWeightMedium] }
+                                          forState:UIControlStateSelected];
+        }
+        [_halfSegmented addTarget:self action:@selector(halfChanged) forControlEvents:UIControlEventValueChanged];
+        [self.view addSubview:_halfSegmented];
+    }
 
     UICollectionViewFlowLayout *fl = [[UICollectionViewFlowLayout alloc] init];
     fl.minimumInteritemSpacing = 6.0;
@@ -355,6 +375,11 @@
     // v0.1.130：真横屏（面板很宽）把搜索框与分段并排一行，省出一整行给网格（多 1 行 = 7 个 App）
     BOOL wide = (w > h * 1.35);
     CGFloat y = 12.0 + 28.0 + 10.0;
+    if (self.halfSegmented) {
+        // v0.1.196：替换分屏 App —— 标题下加一行「上半 / 下半」选择器
+        self.halfSegmented.frame = CGRectMake(pad, 12.0 + 28.0 + 4.0, MIN(180.0, w - pad * 2.0), 30.0);
+        y += 34.0;
+    }
     if (wide) {
         CGFloat segW = MIN(216.0, round(w * 0.40));
         self.segmented.frame = CGRectMake(w - pad - segW, y + 2.0, segW, 30.0);
@@ -417,6 +442,12 @@
     SLSlSelectionFeedback();
     [self reloadGrid];
     SLLog(@"[picker] 段切换 ⇒ %@ 条目=%lu", [self segmentName], (unsigned long)self.items.count);
+}
+
+/// v0.1.196：替换分屏 App 的「上半 / 下半」切换（只换目标半区，不重排网格）
+- (void)halfChanged {
+    SLSlSelectionFeedback();
+    SLLog(@"[picker] 替换目标切到%@", (self.halfSegmented.selectedSegmentIndex == 1) ? @"下半" : @"上半");
 }
 
 - (void)searchChanged {
@@ -711,6 +742,8 @@
     CGRect _pendingFrame;     // v0.1.152：非零 ⇒ 分屏占位模式，面板只铺在这个矩形里
     BOOL _splitMode;
     BOOL _replacementMode;    // v0.1.168：替换上分屏 App（居中弹窗 + onPickApp）
+    BOOL _splitReplaceMode;   // v0.1.196：替换分屏 App（标题 + 上半/下半分段 + onPickSplitApp）
+    NSInteger _replacingHalf; // v0.1.196：替换分屏 App 初始选中的半区（0 上 / 1 下）
     BOOL _picked;             // 本次是「选中 App ⇒ 关闭」还是「取消 ⇒ 关闭」
 }
 
@@ -728,6 +761,8 @@
 - (void)show {
     _pendingFrame = CGRectZero;
     _splitMode = NO;
+    _replacementMode = NO;
+    _splitReplaceMode = NO;
     [self showWithFrameOverride];
 }
 
@@ -735,6 +770,7 @@
     _pendingFrame = frame;
     _splitMode = !CGRectIsEmpty(frame) && !CGRectIsNull(frame);
     _replacementMode = NO;
+    _splitReplaceMode = NO;
     [self showWithFrameOverride];
 }
 
@@ -742,6 +778,16 @@
     _pendingFrame = CGRectZero;
     _splitMode = NO;
     _replacementMode = YES;
+    _splitReplaceMode = NO;
+    [self showWithFrameOverride];
+}
+
+- (void)showForReplacingSplitHalf:(NSInteger)half {
+    _pendingFrame = CGRectZero;
+    _splitMode = NO;
+    _replacementMode = NO;
+    _splitReplaceMode = YES;
+    _replacingHalf = (half == 1) ? 1 : 0;
     [self showWithFrameOverride];
 }
 
@@ -763,7 +809,9 @@
     _window.backgroundColor = [UIColor clearColor];
 
     SLAppGridController *grid = [[SLAppGridController alloc] initWithNibName:nil bundle:nil];
-    grid.titleText = _replacementMode ? @"替换上分屏 App" : nil;
+    grid.titleText = _splitReplaceMode ? @"替换分屏 App" : (_replacementMode ? @"替换上分屏 App" : nil);
+    grid.halfChooser = _splitReplaceMode;
+    grid.halfInitial = _replacingHalf;
     _gridVC = grid;
     (void)grid.view;   // 先把网格视图加载出来（popup 要拿它的 collectionView 判下滑关闭）
 
@@ -839,10 +887,18 @@
         SLLog(@"[picker] 弹窗选中 %@ (%@) 图标=%.0f 圆心=(%.0f,%.0f)", name, bid, side, inRoot.x, inRoot.y);
         BOOL forSplit = strongSelf->_splitMode;
         void (^pickCb)(NSString *, NSString *) = strongSelf->_onPickApp;
+        void (^pickSplitCb)(NSString *, NSString *, NSInteger) = strongSelf->_onPickSplitApp;
+        NSInteger half = strongSelf->_replacingHalf;
+        if (strongSelf->_splitReplaceMode && strongGrid.halfSegmented) {
+            half = (strongGrid.halfSegmented.selectedSegmentIndex == 1) ? 1 : 0;
+        }
         strongSelf->_picked = YES;
         SLRememberTarget(bid);
         [strongSelf hide];
-        if (pickCb) {
+        if (pickSplitCb) {
+            // v0.1.196：长按接缝把手替换分屏 —— 带上当前选中的上半/下半
+            pickSplitCb(bid, name, half);
+        } else if (pickCb) {
             // v0.1.168：自定义选中回调（替换上分屏 App）—— 不由选择器决定开窗位置
             pickCb(bid, name);
         } else if (forSplit) {
@@ -911,21 +967,27 @@
     if (!_window) {
         _splitMode = NO;
         _replacementMode = NO;
+        _splitReplaceMode = NO;
+        _replacingHalf = 0;
         _pendingFrame = CGRectZero;
         _picked = NO;
         _onCancel = nil;
         _onPickApp = nil;
+        _onPickSplitApp = nil;
         return;
     }
     // v0.1.152：分屏占位里「没选中 App 就关掉」⇒ 通知外面收回上半屏那扇窗
     BOOL canceled = (_splitMode && !_picked);
     _splitMode = NO;
     _replacementMode = NO;
+    _splitReplaceMode = NO;
+    _replacingHalf = 0;
     _pendingFrame = CGRectZero;
     _picked = NO;
     void (^cancelCb)(void) = _onCancel;
     _onCancel = nil;
     _onPickApp = nil;
+    _onPickSplitApp = nil;
     UIWindow *prev = _previousKeyWindow;
     _previousKeyWindow = nil;
     _popup.onBackdropTap = nil;

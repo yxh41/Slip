@@ -13,6 +13,11 @@
 - (void)showInFrame:(CGRect)frame;
 /// v0.1.168：替换上分屏 App —— 居中弹窗 + 标题「替换上分屏 App」，选中走 onPickApp 而不是默认开窗
 - (void)showForReplacingTopSplit;
+/// v0.1.196：长按接缝把手替换分屏 —— 标题「替换分屏 App」+ 上半/下半分段（默认预选 half：0 上 / 1 下），
+/// 选中走 onPickSplitApp（带当前所选的半区）
+- (void)showForReplacingSplitHalf:(NSInteger)half;
+/// v0.1.196：长按替换分屏选中回调（bid, name, 半区 0 上 / 1 下）
+@property (nonatomic, copy) void (^onPickSplitApp)(NSString *bid, NSString *name, NSInteger half);
 /// v0.1.152：面板没选中 App 就关掉（取消 / 点面板外 / ✕ / 下滑）时回调
 @property (nonatomic, copy) void (^onCancel)(void);
 /// v0.1.168：通用「选中了某个 App」回调（非空时优先，调用方自行决定开到哪；选中后 _picked=YES）

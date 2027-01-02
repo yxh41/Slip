@@ -90,6 +90,10 @@ typedef NS_ENUM(NSInteger, SLControlKind) {
 + (void)promptReplaceTopSplitApp;
 /// v0.1.168：原地把上分屏窗口的托管 App 换成 bundleId（复用同一条会话，不关窗、不打断分屏）
 + (void)replaceTopSplitAppWithBundleId:(NSString *)bundleId;
+/// v0.1.196：长按接缝把手弹选择器 —— 选中后原位替换指定半区（0 上半 / 1 下半）的分屏 App
++ (void)sl_splitPromptReplaceAppAtHalf:(NSInteger)half;
+/// v0.1.196：原地把指定半区（0 上半 / 1 下半）分屏窗口的托管 App 换成 bundleId
++ (void)replaceSplitAppWithBundleId:(NSString *)bundleId half:(NSInteger)half;
 /// v0.1.60：系统原生上滑悬停时的右上角占位提示框（纯视觉、全穿透，不截系统手势）
 + (void)showTopRightDockHint:(BOOL)show hot:(BOOL)hot;
 /// v0.1.60：手指是否进入右上角占位提示框投放区（外扩 24pt）

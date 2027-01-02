@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.195）
+# 轻窗 Slip（PoC · v0.1.196）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -88,6 +88,12 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.196**：**长按接缝把手替换分屏 App —— 上半/下半分段选择 + 复用分屏会话原地换 App**
+  - **交互**：分屏会话（等分或混合双窗，布局生效且未让位）中，**长按接缝把手 ~0.45s（按住不拖）** ⇒ 轻震动（Medium）⇒ 居中弹出选择器：标题「替换分屏 App」+ 顶部 **上半 / 下半** 分段（默认预选**最近活跃那半**），下方照常搜索/收藏/最近/全部选 App；点遮罩/✕/下滑取消，什么都不动。选中后**原位替换**所选半区的 App，另一扇 App、分屏比例、上下互换状态全部保持不变。
+  - **触发路径双通道**：① App 前台（系统手势通道）：`globalControlBeganAtPoint:` 识别 `SLControlKindSplitSeam` 时起 0.45s `dispatch_after` 定时器（代次 `sSLSplitLongPressSeq` 在开始拖动/松手/新手势时递增作废），到点仍按住且未拖动（`!sSLGlobalCtlDriving && !sSLSplitSeamDragged`）才弹；② 桌面（本地触摸）：接缝命中视图加 `UILongPressGestureRecognizer`（0.45s / 12pt 容差，`tap requireGestureRecognizerToFail:`），全局通道在跑时让位给全局定时器，两路都有 `picker.isShowing` 互斥。长按触发后松手不再走点按语义（`sl_splitResetRatio` 跳过，比例不回 0.50、`sl_splitResetRatio`/`sl_splitSeamPan`/`sl_splitSeamTap` 在选择器打开期间也直接忽略）。
+  - **Picker 扩展**：`SLAppPicker` 新增 `showForReplacingSplitHalf:` + `onPickSplitApp(bid,name,half)`；`SLAppGridController` 加 `halfChooser/halfInitial`，在标题下多排一行「上半/下半」分段（`layoutContent` 顺延 34pt），切换有轻震动与日志；既有 `showForReplacingTopSplit`（QuickPanel「换上分屏」）语义不变。
+  - **替换逻辑泛化**：`replaceTopSplitAppWithBundleId:` 改为 `replaceSplitAppWithBundleId:half:`（0 上半 / 1 下半）——按 `_splitSlot`（混合态也按视觉上下标）找目标窗，找不到按 `sSLSplitSwapped` 物理槽兜底；同半区已是该 App 跳过、另一扇已是该 App 忽略（避免同 App 双份宿主）；清键盘/视频横屏状态后复用原会话 `openBundleId:` + `setSplitCanvas:kick:NO` + `sl_refreshSplitLayout:NO`（混合态替换视频窗后自然回等分）。QuickPanel 旧入口改走 `half:0`。
+  - **验收**：① 等分分屏长按接缝把手 0.45s 弹「替换分屏 App」面板，分段默认预选最近活跃那半；选 App 后该半原位换新 App，另一扇/比例/换位（轻扫交换后）不变，松手比例不回 0.50；② 切换「下半」再选 ⇒ 只换下半；选到另一扇已开的 App ⇒ 忽略并日志；③ 混合双窗长按接缝同样可用，替换视频窗后回等分；④ 点按接缝仍回 0.50、拖动/左右轻扫/混合态上滑退出/拖进关闭区全都不受长按影响；⑤ App 前台（全局通道）与桌面（本地）两条路径都能弹，不重复弹。
 - **v0.1.195**：**边角修复包（外部审查报告 v2 第二批）—— 占位比例跟随（S5）+ TopInset 缓存 TTL（S6）+ 混合 clamp 保底（S4）+ 换位动画收窄（S7）+ 接缝手势改绑类（S8）+ 看门狗简化（N1）+ 设置缓存只读契约（N3）+ CI 版本正则加固（N4）**
   - **S5 占位槽位跟随存盘比例**：`sl_applySplitPendingForWindow` 上半屏占位硬编码 0.5 求解，选中第 2 个 App 后 refresh 走 `SLSplitCurrentRatio()` 重排 ⇒ 存盘比例 ≠0.5 时上半屏预览跳一下。改为占位即用 `SLSplitCurrentRatio()` 求解，占位几何 = 双窗终态几何。
   - **S6 TopInset 缓存加 5s TTL**：v0.1.154 的 `SLSplitTopInsetForScreen` 按逻辑屏尺寸缓存永不失效，状态栏高度会话中途变化（刘海 App 进出等）后分屏顶部让位错位。加 5s TTL：过期重算（每 5s 一次 connectedScenes 遍历），拖动每帧仍走缓存，不回退性能收益。
