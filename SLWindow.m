@@ -4473,6 +4473,9 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         _previousKeyWindow = (lprev && lprev != self) ? lprev : nil;
         [self makeKeyAndVisible];
         [self activateWindowSlot];
+        // v0.1.184：盖屏期间把窗口抬到 StatusBar+3（与整屏虚像同层）—— 系统退桌面转场窗在
+        // Slip 常规层级(1001.x)之上，不抬的话退桌面动画会从盖子上方「闪一下」再开始缩。
+        self.windowLevel = UIWindowLevelStatusBar + 3.0;
         self.alpha = 1.0;
         [self syncChromeFrame];
         SLLog(@"[window] live-cover 整屏覆盖 就绪 缩放=%.2f 覆盖=%.0fx%.0f 槽=%ld",
@@ -4787,6 +4790,9 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     _pendingFullscreenShrink = NO;
     BOOL hasGhost = _pendingFullscreenShrinkHasGhost;
     _pendingFullscreenShrinkHasGhost = NO;
+    // v0.1.184：live-cover 盖屏期间窗口曾被抬到 StatusBar+3，开始缩时恢复常规层级
+    // （refreshWindowLevels 按活跃槽回归 1001.x；对非 live-cover 路径只是无害的重刷）
+    [SLWindow refreshWindowLevels];
     if (hasGhost && !SLGhostActive()) hasGhost = NO;   // v0.1.180：虚像已被看门狗/关窗撤掉 ⇒ 退回卡片自缩
     CGRect f = _pendingFullscreenShrinkFrame;
     CGFloat openScale = _pendingFullscreenShrinkScale;
@@ -4998,18 +5004,8 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         if (ghost) {
             ghost.alpha = (style == SLCloseStyleExpand) ? 1.0 : ghostStartAlpha;
             ghost.userInteractionEnabled = NO;
-            if (style == SLCloseStyleExpand && !keep) {
-                // 把手下滑展开用纯黑垫底（真实全屏尚未起来，卡片等比放大铺满全屏后由真实 App 顶替）
-                if (!_morphBackdrop) {
-                    _morphBackdrop = [[UIView alloc] initWithFrame:[self slScreenBounds]];
-                    _morphBackdrop.backgroundColor = [UIColor blackColor];
-                    _morphBackdrop.userInteractionEnabled = NO;
-                }
-                _morphBackdrop.frame = [self slScreenBounds];
-                _morphBackdrop.hidden = NO;
-                _morphBackdrop.alpha = (_swipeMorphMode == 2) ? _swipeMorphProgress : 0.0;
-                [self.rootViewController.view insertSubview:_morphBackdrop belowSubview:ghost];
-            }
+            // v0.1.184：去掉展开全屏的黑垫（用户反馈「下拉全屏的黑色透明去掉一下」）——
+            // 展开时直接露出底下的桌面，真实全屏 App 接管后自然顶替，不再垫黑。
             [self.rootViewController.view addSubview:ghost];
             _card.hidden = YES;
             _chrome.hidden = YES;
@@ -5418,17 +5414,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     _swipeMorphProgress = 0.0;
     _swipeMorphBaseFrame = [self visualCardFrame];
     _swipeMorphBaseRadius = _card.layer.cornerRadius;
-    if (_swipeMorphMode == 2) {
-        if (!_morphBackdrop) {
-            _morphBackdrop = [[UIView alloc] initWithFrame:[self slScreenBounds]];
-            _morphBackdrop.backgroundColor = [UIColor blackColor];
-            _morphBackdrop.userInteractionEnabled = NO;
-            [self.rootViewController.view insertSubview:_morphBackdrop belowSubview:_card];
-        }
-        _morphBackdrop.frame = [self slScreenBounds];
-        _morphBackdrop.hidden = NO;
-        _morphBackdrop.alpha = 0.0;
-    }
+    // v0.1.184：跟手下滑不再建黑垫（用户要求去掉展开时的黑色透明；桌面直接从卡片四周露出）
     SLLog(@"[window] 把手跟手%@ 起始卡片=(%.0f,%.0f;%.0fx%.0f) 槽=%ld",
           _swipeMorphMode == 1 ? @"上滑缩小（松手关闭）" : @"下滑展开（松手全屏）",
           CGRectGetMinX(_swipeMorphBaseFrame), CGRectGetMinY(_swipeMorphBaseFrame),
@@ -5493,10 +5479,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         _chrome.alpha = MAX(0.0, 1.0 - MAX(0.0, (p - 0.65) / 0.35));
         _cornerGripR.alpha = 0.0;
         _cornerGripL.alpha = 0.0;
-        if (_morphBackdrop) {
-            _morphBackdrop.hidden = NO;
-            _morphBackdrop.alpha = p;
-        }
+        // v0.1.184：跟手下滑不再把黑垫淡入（已去掉展开黑垫）
     }
 }
 
@@ -7003,13 +6986,20 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         [container addSubview:stack];
         _mountedSceneStack = stack;
         // v0.1.127 ④：内容装入 ⇒ 画布轻淡入 0.20s，消除空卡「正在打开…」到内容的突兀切换
-        _card.sceneContainer.alpha = 0.0;
-        [UIView animateWithDuration:0.20 delay:0.0
-                              options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction)
-                         animations:^{
+        // v0.1.184：live-cover 盖屏期间绝不淡入 —— alpha 0 会让整屏黑一下再淡入（「缩小前闪一下」的真凶之一），
+        // 盖屏要的是同一画面无缝继续，内容装好直接亮出。
+        if (_liveCoverFlow) {
             _card.sceneContainer.alpha = 1.0;
-        } completion:nil];
-        SLLog(@"[window] 内容淡入 槽=%ld", (long)_slot);
+            SLLog(@"[window] live-cover 内容直出（跳过淡入防闪黑） 槽=%ld", (long)_slot);
+        } else {
+            _card.sceneContainer.alpha = 0.0;
+            [UIView animateWithDuration:0.20 delay:0.0
+                                  options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction)
+                             animations:^{
+                _card.sceneContainer.alpha = 1.0;
+            } completion:nil];
+            SLLog(@"[window] 内容淡入 槽=%ld", (long)_slot);
+        }
     }
     // v0.1.163：跨分屏/键盘/交还全屏路径的最终兜底 —— 主栈复用（mainChanged=NO）时
     // 不走上面的 stack.frame 赋值，若历史路径把 stack 压成短画布(390xH)，浮窗底部就会缺一块。
