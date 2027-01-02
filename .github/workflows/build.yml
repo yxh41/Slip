@@ -5,12 +5,13 @@ on:
   pull_request:
   workflow_dispatch:
 
-permissions:
-  contents: write
-
+# v0.1.188（P3-1）：顶层不再授写权限 —— push/PR 默认只读；
+# 发布 deb 需要的 contents: write 收进单独的 publish job（仅 push 到 main 触发）。
 jobs:
   build:
     runs-on: macos-15
+    permissions:
+      contents: read
     env:
       THEOS: ${{ github.workspace }}/theos
     steps:
@@ -28,6 +29,19 @@ jobs:
           git clone --filter=blob:none --sparse --depth 1 https://github.com/theos/sdks.git "$THEOS/sdks"
           git -C "$THEOS/sdks" sparse-checkout set iPhoneOS16.5.sdk
           ls "$THEOS/sdks"
+
+      # v0.1.188（P3-3）：三处版本号必须一致，不一致直接 fail（人工同步易漏）
+      - name: Verify version consistency
+        run: |
+          set -e
+          CFG=$(sed -n 's/^#define SL_VERSION "\(.*\)"/\1/p' SLConfig.h)
+          CTL=$(sed -n 's/^Version: \(.*\)$/\1/p' control)
+          RD=$(sed -n '1s/^# 轻窗 Slip（PoC · \(.*\)）$/\1/p' README.md)
+          echo "SLConfig.h=$CFG control=$CTL README=$RD"
+          if [ -z "$CFG" ] || [ "$CFG" != "$CTL" ] || [ "$CFG" != "$RD" ]; then
+            echo "::error::版本三处不一致 SLConfig.h=$CFG control=$CTL README=$RD"
+            exit 1
+          fi
 
       - name: Build package (roothide, arm64e)
         run: make package FINALPACKAGE=1
@@ -47,15 +61,27 @@ jobs:
           path: packages/*.deb
           if-no-files-found: error
 
+  publish:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download deb artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: slip-deb
+          path: packages
+
       - name: Publish deb to ci-deb branch
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -e
           DEB=$(ls "$GITHUB_WORKSPACE"/packages/*.deb | head -1)
           NAME=$(basename "$DEB")
-          SHORT=$(git rev-parse --short HEAD)
+          SHORT=$(echo "${{ github.sha }}" | cut -c1-7)
           echo "发布：$NAME (commit $SHORT)"
           rm -rf /tmp/pub && mkdir -p /tmp/pub
           cp "$DEB" /tmp/pub/
