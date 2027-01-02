@@ -145,6 +145,11 @@ static BOOL sSLNextOpenFloatOnly = NO;
 // 快捷面板的「Slip 浮窗」/「Slip 右上悬挂」都置位 —— 之前它们走的是「全屏逆放大」/「整屏缩角」，
 // 起点是一块接近整屏的黑卡，观感是「一大块缩小」而不是用户熟悉的「卡片弹一下出现」。
 static BOOL sSLNextOpenClassicZoom = NO;
+// v0.1.178：下一次开窗按「整屏缩成小窗」入场（目标 App 刚才是全屏前台）。
+// QuickPanel「右上悬挂」自己把全屏退了桌面（走 openFullscreenAppAsSmallWindow:dockedTopRight:YES，
+// 那条路 `_dockHintWanted=YES` 会跳过 openWithBundleId: 里的退场闸门）⇒ 闸门里设的
+// `_openFromFullscreen` 不会置位，这里用一次性标记补上，让悬挂也能从整屏缩进右上角。
+static BOOL sSLNextOpenShrinkFromFullscreen = NO;
 // D1 收纳条：贴右侧边缘的细长条，点按恢复，保留毛玻璃材质
 static const CGFloat SLStowBarWidth = 8.0;
 static const CGFloat SLStowBarHeight = 96.0;
@@ -192,6 +197,8 @@ static NSInteger sSLActiveSlot = -1;
 - (void)sl_swipeMorphApplyProgress:(CGFloat)p;
 - (void)sl_swipeMorphFinish:(CGPoint)t velocity:(CGPoint)v cancelled:(BOOL)cancelled;
 - (void)sl_bounceBackSwipeMorphWithReason:(NSString *)reason progress:(CGFloat)p;
+/// v0.1.178：把「整屏 → 小窗」的丝滑缩小真正播出来（首帧就绪 / 0.22s 兜底各调一次，幂等）
+- (void)sl_startPendingFullscreenShrinkIfNeeded;
 - (void)sl_waitFullscreenHandoffBundle:(NSString *)bundle ghost:(UIView *)ghost
                                 finish:(void (^)(BOOL finished))finish attempts:(NSInteger)attempts;
 - (void)sl_dustDissolveTarget:(UIView *)target frame:(CGRect)frame
@@ -1799,6 +1806,10 @@ static NSString *SLDismissFullscreenForSmallWindow(NSString *bundleId) {
     BOOL _openFromFullscreen;
     BOOL _floatOnlyOpen;            // v0.1.176：外部「Slip 浮窗」按钮 ⇒ 强制浮卡起步 + 关掉自动吸附右下角
     BOOL _classicZoomOpen;          // v0.1.177：外部按钮开窗 ⇒ 用经典 0.88→1.0 丝滑缩放入场
+    // v0.1.178：全屏缩成小窗 —— 卡片先停在「正好整屏」等首帧就绪，再一次性丝滑缩到目标位
+    BOOL _pendingFullscreenShrink;
+    CGRect _pendingFullscreenShrinkFrame;
+    CGFloat _pendingFullscreenShrinkScale;
     // v0.1.124：真横屏
     BOOL _handleOnLeft;            // 把手竖条在卡片左侧（默认右侧）
     CGRect _preDockFloatFrame;     // 挂靠前浮卡原位置（挂靠点按恢复时回这里，不再强制居中）
@@ -2496,6 +2507,7 @@ static CGRect SLDockMorphStartRect(void) {
     // v0.1.175：不在全屏（例如本来就在桌面）⇒ 直接用整屏当起点，一样能看到缩进右上角的悬挂动画
     // v0.1.177：按钮触发改走经典丝滑缩放（卡片在右上角 0.88→1.0 弹出），不再用整屏当起点
     sSLNextOpenClassicZoom = YES;
+    sSLNextOpenShrinkFromFullscreen = YES;   // v0.1.178：整屏缩进右上角
     [self openFullscreenAppAsSmallWindow:bundleId dockedTopRight:YES fromCardRect:SLDockMorphStartRect()];
 }
 
@@ -2513,6 +2525,7 @@ static CGRect SLDockMorphStartRect(void) {
                        dispatch_get_main_queue(), ^{
             if (seq != sSLOpenWaitSeq) return;
             sSLNextOpenClassicZoom = YES;   // v0.1.177：按钮触发 ⇒ 经典丝滑缩放
+            sSLNextOpenShrinkFromFullscreen = YES;   // v0.1.178：整屏缩进右上角
             [self openFullscreenAppAsSmallWindow:bundleId dockedTopRight:YES fromCardRect:SLDockMorphStartRect()];
         });
         return;
@@ -3977,11 +3990,16 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     // 否则系统全屏宿主与我们的小窗会同时显示同一 App（此前只处理了「悬挂时从别处全屏重开」）。
     // 上滑停驻系统转化路径已把 _dockHintWanted 置位，由系统自己收起全屏，跳过这里。
     if (!_dockHintWanted && SLTargetIsFullscreenForeground(bundleId)) {
-        _openFromFullscreen = YES;   // v0.1.127 ②：全屏前台退回桌面 ⇒ 卡片从近似全屏缩回浮窗（逆放大）
+        _openFromFullscreen = YES;   // v0.1.178 ②：全屏前台退回桌面 ⇒ 卡片从整屏缩成小窗
         NSString *via = SLDismissFullscreenForSmallWindow(bundleId);
         SLLog(@"[window] 全屏前台同名 App ⇒ 请求退回桌面，等布局离开后再开浮窗 目标=%@ 入口=%@", bundleId, via);
         [self sl_waitFullscreenExitForBundleId:bundleId retryCount:0 elapsed:0.0 seq:seq];
         return;
+    }
+    // v0.1.178：外部路径已自行退了桌面（QuickPanel 右上悬挂）⇒ 补上「整屏缩成小窗」入场标记
+    if (sSLNextOpenShrinkFromFullscreen) {
+        sSLNextOpenShrinkFromFullscreen = NO;
+        _openFromFullscreen = YES;
     }
     [self sl_openWithBundleId:bundleId];
 }
@@ -4035,6 +4053,8 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     _floatOnlyOpen = NO;
     BOOL classicZoom = _classicZoomOpen;
     _classicZoomOpen = NO;
+    // v0.1.178：上一次开窗若还挂着「等首帧再缩」，在这里作废（换动画分支时不能留旧定时器效果）
+    _pendingFullscreenShrink = NO;
     // v0.1.123：窗口若在竖屏时创建，真横屏下先套用逻辑画布再算几何（否则浮动尺寸按竖屏算出超大卡）
     [self sl_applyDisplayOrientation];
     if (_open && !_closing && [_bundleId isEqualToString:bundleId]) {
@@ -4285,9 +4305,9 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
           _openFromFullscreen ? @"是" : @"否", hintOpen ? @"是" : @"否", hintDockTopRight ? @"是" : @"否",
           NSStringFromCGRect(dockStartRect), classicZoom ? @"是" : @"否",
           splitDirect ? @"分屏直接入场" :
-          (classicZoom ? @"经典缩放 0.88→1.0 0.28s" :
-           (dockMorph ? @"悬挂缩角 0.42s" :
-            (_openFromFullscreen ? @"全屏缩回 0.40s" :
+          (_openFromFullscreen ? @"整屏缩成小窗 0.38s 无过冲" :
+           (classicZoom ? @"经典缩放 0.88→1.0 0.28s" :
+            (dockMorph ? @"悬挂缩角 0.42s" :
              (_openHasOrigin ? @"起点弹出" : @"通用弹性入场 0.28s")))));
     if (splitDirect) {
         // v0.1.157：直接进入分屏槽位 —— 无居中浮卡弹入、无二次跳变
@@ -4297,30 +4317,6 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         SLLog(@"[split] 分屏直接入场 槽=%ld 卡=(%.0f,%.0f;%.0fx%.0f) 画布=%.0fx%.0f",
               (long)_slot, f.origin.x, f.origin.y, f.size.width, f.size.height,
               splitCanvas.width, splitCanvas.height);
-    } else if (classicZoom) {
-        // v0.1.177：外部按钮（快捷面板「Slip 浮窗」/「Slip 右上悬挂」）⇒ 经典丝滑缩放入场。
-        // 就是 v0.1.34 那套手感：卡片在最终位置以 0.88 倍出现、不带位移偏移，0.28s 弹簧
-        // 放大到 1.0（damping 0.82、初速 0，轻轻收住不过冲），同时 0→1 淡入。
-        _card.center = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f));
-        _card.transform = CGAffineTransformMakeScale(openScale * 0.88, openScale * 0.88);
-        _card.layer.cornerRadius = SLCardCornerRadius();
-        self.alpha = 0.0;
-        [self syncChromeFrame];
-        BOOL vertHandle = (SLDisplayRotationMode() != 0 && !_videoLandscape);
-        [_chrome playRevealFromSide:vertHandle ? !_handleOnLeft : _handleAtBottom vertical:vertHandle];
-        [UIView animateWithDuration:0.28 delay:0
-             usingSpringWithDamping:0.82 initialSpringVelocity:0.0
-                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
-                         animations:^{
-            self.alpha = 1.0;
-            _card.transform = CGAffineTransformMakeScale(openScale, openScale);
-            [self syncChromeFrame];
-        } completion:^(BOOL finished) {
-            (void)finished;
-            [self syncChromeFrame];
-        }];
-        SLLog(@"[window] 开窗动画 ④ 经典丝滑缩放（0.88→1.0，0.28s，damping 0.82） 目标=%@ 槽=%ld",
-              NSStringFromCGRect(f), (long)_slot);
     } else if (dockMorph) {
         // v0.1.73：上滑停驻松手悬挂过程动画——从系统卡片松手时的矩形开始，
         // 0.42s 弹簧缩小 + 圆角收敛到右上角悬挂位（而不是直接 0.88 缩放入场落位）
@@ -4352,33 +4348,55 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
               dockStartRect.size.width, dockStartRect.size.height,
               CGRectGetMinX(f), CGRectGetMinY(f), f.size.width, f.size.height, (long)_slot);
     } else if (_openFromFullscreen) {
-        // v0.1.127 ②：全屏 App 退回桌面打开 ⇒ 卡片从近似全屏（逆放大）0.40s 弹簧缩回浮窗落位
+        // v0.1.178 ②：全屏 App 缩成小窗 —— 三条改动的目的都是让它看起来是「同一个画面在缩」：
+        //   ① 起点从 0.94 屏高改成**正好整屏**（scale = 屏高 / 画布高 ⇒ 内容与全屏完全重合）；
+        //   ② 圆角 0（整屏无圆角）平滑收到卡片圆角；
+        //   ③ 不做整窗淡入（alpha 0→1 会变成「淡入一块新画面」），改成 **等内容首帧就绪那一刻**
+        //      直接把卡片亮出来再缩（最多等 0.22s，超时照样开始缩，不会卡在整屏不动）；
+        //   ④ 弹簧改 damping 0.88 / 初速 0（无过冲），时长 0.38s ⇒ 顺滑收进浮卡。
         CGSize scr = [self slScreenSize];
         CGSize cb = _card.bounds.size;
-        CGFloat startScale = cb.height > 0 ? (scr.height * 0.94) / cb.height : openScale;
-        if (startScale < openScale) startScale = openScale;
+        CGFloat fullScale = cb.height > 0 ? scr.height / cb.height : openScale;
+        if (fullScale < openScale) fullScale = openScale;
         _card.center = CGPointMake(scr.width / 2.0, scr.height / 2.0);
-        _card.transform = CGAffineTransformMakeScale(startScale, startScale);
-        _card.layer.cornerRadius = MIN(SLCardCornerRadius(), 14.0) / MAX(0.05, startScale);
+        _card.transform = CGAffineTransformMakeScale(fullScale, fullScale);
+        _card.layer.cornerRadius = 0.0;
+        self.alpha = 0.0;
+        [self syncChromeFrame];
+        _pendingFullscreenShrink = YES;
+        _pendingFullscreenShrinkFrame = f;
+        _pendingFullscreenShrinkScale = openScale;
+        __weak SLWindow *weakShrink = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.22 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [weakShrink sl_startPendingFullscreenShrinkIfNeeded];
+        });
+        SLLog(@"[window] 开窗动画 ② 整屏缩成小窗 待首帧 起始=整屏(×%.2f) 目标=%@ 槽=%ld",
+              fullScale, NSStringFromCGRect(f), (long)_slot);
+    } else if (classicZoom) {
+        // v0.1.177：外部按钮（快捷面板「Slip 浮窗」/「Slip 右上悬挂」）⇒ 经典丝滑缩放入场。
+        // 就是 v0.1.34 那套手感：卡片在最终位置以 0.88 倍出现、不带位移偏移，0.28s 弹簧
+        // 放大到 1.0（damping 0.82、初速 0，轻轻收住不过冲），同时 0→1 淡入。
+        _card.center = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f));
+        _card.transform = CGAffineTransformMakeScale(openScale * 0.88, openScale * 0.88);
+        _card.layer.cornerRadius = SLCardCornerRadius();
         self.alpha = 0.0;
         [self syncChromeFrame];
         BOOL vertHandle = (SLDisplayRotationMode() != 0 && !_videoLandscape);
         [_chrome playRevealFromSide:vertHandle ? !_handleOnLeft : _handleAtBottom vertical:vertHandle];
-        [UIView animateWithDuration:0.40 delay:0
-             usingSpringWithDamping:0.80 initialSpringVelocity:0.18
+        [UIView animateWithDuration:0.28 delay:0
+             usingSpringWithDamping:0.82 initialSpringVelocity:0.0
                             options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                          animations:^{
             self.alpha = 1.0;
-            _card.center = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f));
             _card.transform = CGAffineTransformMakeScale(openScale, openScale);
-            _card.layer.cornerRadius = SLCardCornerRadius();
             [self syncChromeFrame];
         } completion:^(BOOL finished) {
             (void)finished;
             [self syncChromeFrame];
         }];
-        SLLog(@"[window] 开窗动画 ② 全屏缩回（逆放大） 起始=%.0f%% 目标=%@ 槽=%ld",
-              startScale / MAX(0.05, openScale) * 100.0, NSStringFromCGRect(f), (long)_slot);
+        SLLog(@"[window] 开窗动画 ④ 经典丝滑缩放（0.88→1.0，0.28s，damping 0.82） 目标=%@ 槽=%ld",
+              NSStringFromCGRect(f), (long)_slot);
     } else if (_openHasOrigin) {
         CGPoint o = _openOrigin;
         CGSize scr = [self slScreenSize];
@@ -4480,6 +4498,34 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     CGFloat gripHit = (SLCornerGripArcHi() - SLCornerGripArcLo()) * gripR + SLCornerGripHitIn + SLCornerGripHitOut;
     SLLog(@"[window] 角落拉伸手柄 左右下角各一 卡外同心圆弧 r=%.1f 弧长=%.0f° 线粗%.1f 外偏移%.1f 命中%.0fx%.0f（仅浮卡显示，挂靠/收纳隐藏，拖角等比缩放 60%%~135%%，圆弧与卡片圆角同心同曲率）",
           gripR, SLCornerGripArcHalfSpanDeg * 2.0, SLCornerGripThick, SLCornerGripOuterGap, gripHit, gripHit);
+}
+
+/// v0.1.178：把「整屏 → 小窗」的丝滑缩小真正播出来。
+/// 由两处触发：① 内容首帧就绪（didPublishSceneStack 的首帧块）；② 0.22s 兜底超时。
+/// 幂等：`_pendingFullscreenShrink` 置 NO 后重复调用直接返回。
+- (void)sl_startPendingFullscreenShrinkIfNeeded {
+    if (!_pendingFullscreenShrink) return;
+    _pendingFullscreenShrink = NO;
+    if (!_open || _closing) return;
+    CGRect f = _pendingFullscreenShrinkFrame;
+    CGFloat openScale = _pendingFullscreenShrinkScale;
+    self.alpha = 1.0;                    // 直接亮出来（不做淡入）
+    BOOL vertHandle = (SLDisplayRotationMode() != 0 && !_videoLandscape);
+    [_chrome playRevealFromSide:vertHandle ? !_handleOnLeft : _handleAtBottom vertical:vertHandle];
+    [UIView animateWithDuration:0.38 delay:0
+         usingSpringWithDamping:0.88 initialSpringVelocity:0.0
+                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                     animations:^{
+        _card.center = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f));
+        _card.transform = CGAffineTransformMakeScale(openScale, openScale);
+        _card.layer.cornerRadius = SLCardCornerRadius();
+        [self syncChromeFrame];
+    } completion:^(BOOL finished) {
+        (void)finished;
+        [self syncChromeFrame];
+    }];
+    SLLog(@"[window] 开窗动画 ② 整屏缩成小窗 开始缩 0.38s damping 0.88 无过冲 目标=%@ 槽=%ld",
+          NSStringFromCGRect(f), (long)_slot);
 }
 
 /// 内容首帧就绪后才启动「0.45s 后自动吸附右下角」；若用户此前已点按/拖动胶囊则不再自动吸附。
@@ -6705,6 +6751,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
               canvas.width, canvas.height, cf.size.width, cf.size.height,
               cf.size.width / MAX(1.0, canvas.width), (long)_slot);
         [self scheduleAutoDockIfPending];
+        [self sl_startPendingFullscreenShrinkIfNeeded];   // v0.1.178：首帧就绪 ⇒ 整屏缩成小窗开始
     }
     SLLog(@"[window] 已装入 sceneStack gen=%lu 主栈=%@ 键盘=%@ 槽=%ld", (unsigned long)generation,
           mainChanged ? @"重挂" : @"复用", keyboardStack ? @"有" : @"无", (long)_slot);
