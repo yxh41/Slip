@@ -189,16 +189,18 @@ static void SLSlArcArmUnlockWatchdog(NSUInteger attempt);   // v0.1.188 前向�
 
 /// v0.1.188：滚动锁看门狗 —— 角手势若被系统整段吞掉（我们的 handler 一次都没被调用），
 /// SLSlArcLockHomeScroll(YES) 锁住的主屏滚动会一直 scrollEnabled=NO（桌面卡住不能翻页）。
-/// 锁定 1.5s 后检查：仍在跟踪/扇形展开 ⇒ 顺延（最多 2 轮）；
+/// 锁定 1.5s 后检查：仍在跟踪 ⇒ 顺延（最多 2 轮）；
 /// v0.1.192：扇形有持续触摸交互 ⇒ 正常长滑选，无限顺延（真机日志：滑选 4s+ 被旧 2 轮上限
 /// 误伤 ⇒ 状态被清 ⇒ 松手时 finish 因 !fanActive 提前 return ⇒ 扇形挂驻）。
-/// 只有真正无交互挂死才强制清态 + 解锁 + 收起扇形。正常路径走 SLSlArcReset ⇒ 看门狗空转。
+/// v0.1.195（N1）：判定简化 —— 扇形还在屏上就无限顺延，不再依赖交互心跳（192 心跳已退役）。
+/// 依据：① 滚动锁本来就是角手势期间的设计意图；② fan 永不永久挂驻由 191 idleGuard
+///（5s 无交互强制收起）保证；③ holdOpen 挂起时滚动早已解锁，不在本看门狗管辖内。
+/// 扇形不在屏（正常收起/已被 idleGuard 收走）才走超时清态 + 解锁。
 static void SLSlArcUnlockWatchdogTick(NSUInteger attempt) {
     if (!sSlArcLockedScrolls.count) return;   // 已正常解锁 ⇒ 看门狗结束
     SLFanMenu *fan = [SLFanMenu shared];
-    // v0.1.192：扇形在屏且有近期触摸交互（<2s）⇒ 手势活跃，重置计数无限顺延
-    if (sSlArcFanActive && [fan isShowing] && [fan secondsSinceLastInteraction] < 2.0) {
-        SLSlArcArmUnlockWatchdog(0);
+    if (sSlArcFanActive && [fan isShowing]) {
+        SLSlArcArmUnlockWatchdog(0);   // 扇形在屏 ⇒ 手势在途（或等 idleGuard 收）⇒ 无限顺延
         return;
     }
     BOOL busy = (sSlArcTracking || sSlArcFanActive);

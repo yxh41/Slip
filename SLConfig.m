@@ -345,10 +345,14 @@ static pthread_mutex_t sSettingsLock = PTHREAD_MUTEX_INITIALIZER;
 static NSMutableDictionary<NSString *, NSString *> *sSettingsCache = nil;
 
 /// 设置文件：纯文本 key=value，每行一项；缺省由各读取点的 fallback 决定。
-static NSMutableDictionary<NSString *, NSString *> *SLReadSettings(void) {
+/// v0.1.195（N3）：返回类型收窄为 NSDictionary —— 只读契约。缓存字典本身**绝不原地改**
+///（写入方 mutableCopy 出副本改完再整体换入 + 失效），读者持旧指针看到的是一致快照；
+/// 编译器层面堵住未来调用方直接改返回字典引入竞态。不返回逐次 copy：读路径（drawRect
+/// 每帧 25~30 次）保持 v0.1.186 的零分配收益。
+static NSDictionary<NSString *, NSString *> *SLReadSettings(void) {
     pthread_mutex_lock(&sSettingsLock);
     if (sSettingsCache) {
-        NSMutableDictionary<NSString *, NSString *> *cached = sSettingsCache;
+        NSDictionary<NSString *, NSString *> *cached = sSettingsCache;
         pthread_mutex_unlock(&sSettingsLock);
         return cached;   // 缓存命中：零文件 IO
     }

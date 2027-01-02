@@ -22,8 +22,6 @@
 @property (nonatomic, readonly) BOOL entrySettled;
 /// 菜单是否在屏幕上（含收回动画中）
 @property (nonatomic, readonly) BOOL isShowing;
-/// v0.1.192：距最近一次触摸交互（展开/跟手移动/点选）的秒数 —— 看门狗区分「正常长滑选」与「事件被吞挂死」用
-@property (nonatomic, readonly) CFTimeInterval secondsSinceLastInteraction;
 /// 展开/收回动画进度（诊断用）
 @property (nonatomic, readonly) CGFloat progress;
 

@@ -229,8 +229,8 @@ static NSInteger sSLActiveSlot = -1;
 + (void)sl_splitMixedExitKeepingBig;
 - (BOOL)sl_splitIsLandscape;
 - (SLWindow *)sl_splitPeerWindow;
-- (void)sl_splitSeamPan:(UIPanGestureRecognizer *)g;
-- (void)sl_splitSeamTap:(UITapGestureRecognizer *)g;
++ (void)sl_splitSeamPan:(UIPanGestureRecognizer *)g;   // v0.1.195（S8）：target 改绑类
++ (void)sl_splitSeamTap:(UITapGestureRecognizer *)g;   // v0.1.195（S8）：target 改绑类
 - (void)sl_splitPrepareFloatForLayout;
 @end
 
@@ -1395,11 +1395,15 @@ static void SLSplitSetRatio(CGFloat r) {
 
 /// 顶部让位：竖屏取状态栏/灵动岛底 + 6pt（取不到用 54pt）；逻辑横屏（844x390）只留 8pt。
 /// v0.1.154：按逻辑屏尺寸缓存 —— 接缝拖动每帧都会调求解器，不再每次遍历 connectedScenes 读 statusBarFrame。
+/// v0.1.195（S6）：缓存加 5s TTL —— 状态栏高度会话中途变化（如刘海 App 进出）时 5s 内自愈，
+/// 拖动每帧仍走缓存，不回退 v0.1.154 的性能收益（过期重算只是每 5s 一次 connectedScenes 遍历）。
 static CGSize sSLSplitTopInsetScreen = { 0.0, 0.0 };
 static CGFloat sSLSplitTopInsetCache = -1.0;
+static CFTimeInterval sSLSplitTopInsetAt = 0.0;
 static CGFloat SLSplitTopInsetForScreen(CGSize screen) {
     if (screen.width > screen.height + 1.0) return 8.0;
-    if (sSLSplitTopInsetCache >= 0.0 && CGSizeEqualToSize(sSLSplitTopInsetScreen, screen)) {
+    if (sSLSplitTopInsetCache >= 0.0 && CGSizeEqualToSize(sSLSplitTopInsetScreen, screen) &&
+        CACurrentMediaTime() - sSLSplitTopInsetAt < 5.0) {
         return sSLSplitTopInsetCache;
     }
     CGFloat top = 54.0;
@@ -1419,6 +1423,7 @@ static CGFloat SLSplitTopInsetForScreen(CGSize screen) {
     } @catch (NSException *e) {}
     sSLSplitTopInsetScreen = screen;
     sSLSplitTopInsetCache = top;
+    sSLSplitTopInsetAt = CACurrentMediaTime();
     return top;
 }
 
@@ -1468,10 +1473,12 @@ static void SLSplitSolveMixedLayout(CGSize screen, BOOL videoTop, CGFloat offset
     CGFloat gap = SLSplitSeamGap;
     CGFloat avail = screen.height - top - bottom - gap;
     if (avail < 120.0) avail = MAX(120.0, screen.height - gap);
+    // v0.1.195（S4）：防御性保底 —— avail 必须 ≥ 90+120=210，否则下面「avail-vh<120 ⇒ vh=avail-120」
+    // 会算出 vh<90 甚至负值（视频窗高度为 0、大卡越界）。正常 390x844 时 avail≈741 触发不了，纯兜底。
+    avail = MAX(avail, 210.0);
     CGFloat w = screen.width - side * 2.0;
     CGFloat vh = SLSplitMixedVideoBaseH(screen) + offset;
-    if (vh < 90.0) vh = 90.0;
-    if (avail - vh < 120.0) vh = avail - 120.0;
+    vh = MAX(90.0, MIN(vh, avail - 120.0));
     CGFloat bh = avail - vh;
     CGRect videoR, bigR;
     if (videoTop) {
@@ -1511,13 +1518,15 @@ static UIView *SLSplitSeamHostView(SLWindow *host) {
         bar.layer.shadowRadius = 3.0;
         bar.layer.shadowOffset = CGSizeMake(0.0, 1.0);
         [box addSubview:bar];
-        UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:host
+        // v0.1.195（S8）：target 绑类而不是宿主实例 —— 接缝视图是静态单例，跨会话复用时
+        // 首个宿主实例可能已关闭；类方法内部每次从槽 0 现取宿主，不持有旧对象。
+        UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:[SLWindow class]
                                                                               action:@selector(sl_splitSeamPan:)];
         pan.minimumNumberOfTouches = 1;
         pan.maximumNumberOfTouches = 1;
         pan.cancelsTouchesInView = NO;
         [box addGestureRecognizer:pan];
-        UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:host
+        UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:[SLWindow class]
                                                                               action:@selector(sl_splitSeamTap:)];
         tap.numberOfTapsRequired = 1;
         tap.cancelsTouchesInView = NO;
@@ -1998,7 +2007,6 @@ static NSString *SLDismissFullscreenForSmallWindow(NSString *bundleId) {
     NSUInteger _dockNearLogCount;   // v0.1.44：悬挂卡 10pt 容差命中日志（前 8 次）
     NSUInteger _dockHitLogCount;    // v0.1.46：悬挂态 hitTest 判给交互盾日志（前 6 次）
     // v0.1.47：窗口 sendEvent: 直接捕获悬挂态触摸（不依赖 hitTest/手势/层级）
-    __unsafe_unretained UITouch *_dockSwallowTouch;
     NSUInteger _dockEventLogCount;
     NSUInteger _dockGlobalLogCount;   // v0.1.48：全局触摸拦截日志（前 8 次）
     // v0.1.52：对齐 flyme transitionFloatingWindowToCentered → setFloatingApplicationInputBlocked:YES，
@@ -3733,8 +3741,6 @@ static NSTimer *sSLDedupeTimer = nil;
                     [SLWindow handleGlobalDockedTouchBeganAtPoint:p];
                 }
             }
-        } else if (_dockSwallowTouch) {
-            _dockSwallowTouch = nil;
         } else {
             // v0.1.90：圆弧不再被任意触摸唤醒——只有手指**按下**且落点就在圆弧命中框里才显示；
             // 松手后再按 0.6s 的淡出计时收起（v0.1.70 的「任意触摸唤醒 + 静置 3s 自动隐藏」已撤）
@@ -4458,7 +4464,6 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     _dockHitLogCount = 0;
     _dockEventLogCount = 0;
     _dockGlobalLogCount = 0;
-    _dockSwallowTouch = nil;
     for (UIView *v in _card.sceneContainer.subviews) [v removeFromSuperview];
     _mountedSceneStack = nil;
     _mountedKeyboardStack = nil;
@@ -7563,7 +7568,9 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     if (!pw) return;
     CGSize scr = [pw slScreenSize];
     CGRect topR = CGRectZero, botR = CGRectZero, seamR = CGRectZero;
-    SLSplitSolveLayout(scr, 0.5, &topR, &botR, &seamR);
+    // v0.1.195（S5）：占位槽位跟随存盘比例（此前硬编码 0.5，选中第 2 个 App 后 refresh 用
+    // SLSplitCurrentRatio 重排 ⇒ 比例 ≠0.5 时上半屏预览会跳一下；现在占位即终态几何）。
+    SLSplitSolveLayout(scr, SLSplitCurrentRatio(), &topR, &botR, &seamR);
     BOOL needs = !sSLSplitPendingApplied ||
                  !CGSizeEqualToSize(sSLSplitPendingScreen, scr) ||
                  !CGRectEqualToRect(sSLSplitPendingTop, topR) ||
@@ -7860,11 +7867,13 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
 + (void)sl_splitSwipeSwap {
     if (!sSLSplitApplied) return;
     // 1) 抓两窗换位前的呈现几何（中途再次轻扫时从当前动画帧续接，不跳回起点）
-    SLWindow *swWin[2] = { nil, nil };
-    CGPoint swPos[2] = { CGPointZero, CGPointZero };
-    CGRect swBounds[2] = { CGRectZero, CGRectZero };
-    CATransform3D swTf[2] = { CATransform3DIdentity, CATransform3DIdentity };
-    BOOL swValid[2] = { NO, NO };
+    // v0.1.195（S9）：数组尺寸用 SLMaxWindows，消除与槽位上限的魔数耦合
+    //（写入上限仍是 swCount < 2：换位语义只对两扇成立）。
+    SLWindow *swWin[SLMaxWindows] = { nil, nil };
+    CGPoint swPos[SLMaxWindows] = { CGPointZero, CGPointZero };
+    CGRect swBounds[SLMaxWindows] = { CGRectZero, CGRectZero };
+    CATransform3D swTf[SLMaxWindows] = { CATransform3DIdentity, CATransform3DIdentity };
+    BOOL swValid[SLMaxWindows] = { NO, NO };
     NSInteger swCount = 0;
     for (NSInteger slot = 0; slot < SLMaxWindows && swCount < 2; slot++) {
         SLWindow *w = [self windowForSlot:slot];
@@ -7903,7 +7912,11 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         SLWindow *w = swWin[k];
         if (!w || !w->_open || w->_closing) continue;
         CALayer *layer = w->_card.layer;
-        [layer removeAllAnimations];
+        // v0.1.195（S7）：只清自家换位动画 —— removeAllAnimations 会连键盘/横屏视频等
+        // 路径挂在同一 layer 上的在飞动画一起打断；换位期间那些路径都在让位态，不会在飞。
+        [layer removeAnimationForKey:@"slSwapPosition"];
+        [layer removeAnimationForKey:@"slSwapBounds"];
+        [layer removeAnimationForKey:@"slSwapTransform"];
         CGPoint toPos = layer.position;
         CGRect toBounds = layer.bounds;
         CATransform3D toTf = layer.transform;
@@ -8006,9 +8019,11 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
 }
 
 /// 接缝把手本地拖动（桌面态/本地路径；App 前台时由系统手势通道驱动同一套函数）
-- (void)sl_splitSeamPan:(UIPanGestureRecognizer *)g {
+/// v0.1.195（S8）：改类方法 —— target 不再绑宿主实例，坐标基准每次从槽 0 现取。
++ (void)sl_splitSeamPan:(UIPanGestureRecognizer *)g {
     if (sSLGlobalCtlKind == SLControlKindSplitSeam && sSLGlobalCtlDownTime > 0.0) return;   // 全局通道在驱动
-    UIView *root = self.rootViewController.view;
+    SLWindow *host = [self windowForSlot:0];
+    UIView *root = host.rootViewController.view;
     CGPoint p = root ? [g locationInView:root] : CGPointZero;
     CGPoint tr = root ? [g translationInView:root] : CGPointZero;
     if (g.state == UIGestureRecognizerStateBegan) {
@@ -8073,7 +8088,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
 }
 
 /// 接缝把手本地点按 ⇒ 比例回 0.50
-- (void)sl_splitSeamTap:(UITapGestureRecognizer *)g {
++ (void)sl_splitSeamTap:(UITapGestureRecognizer *)g {
     if (g.state != UIGestureRecognizerStateEnded) return;
     if (sSLGlobalCtlKind == SLControlKindSplitSeam && sSLGlobalCtlDownTime > 0.0) return;
     [SLWindow sl_splitResetRatio];

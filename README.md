@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.194）
+# 轻窗 Slip（PoC · v0.1.195）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -88,6 +88,18 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.195**：**边角修复包（外部审查报告 v2 第二批）—— 占位比例跟随（S5）+ TopInset 缓存 TTL（S6）+ 混合 clamp 保底（S4）+ 换位动画收窄（S7）+ 接缝手势改绑类（S8）+ 看门狗简化（N1）+ 设置缓存只读契约（N3）+ CI 版本正则加固（N4）**
+  - **S5 占位槽位跟随存盘比例**：`sl_applySplitPendingForWindow` 上半屏占位硬编码 0.5 求解，选中第 2 个 App 后 refresh 走 `SLSplitCurrentRatio()` 重排 ⇒ 存盘比例 ≠0.5 时上半屏预览跳一下。改为占位即用 `SLSplitCurrentRatio()` 求解，占位几何 = 双窗终态几何。
+  - **S6 TopInset 缓存加 5s TTL**：v0.1.154 的 `SLSplitTopInsetForScreen` 按逻辑屏尺寸缓存永不失效，状态栏高度会话中途变化（刘海 App 进出等）后分屏顶部让位错位。加 5s TTL：过期重算（每 5s 一次 connectedScenes 遍历），拖动每帧仍走缓存，不回退性能收益。
+  - **S4 混合求解 clamp 保底（纯防御）**：`SLSplitSolveMixedLayout` 在极端小 `avail`（<210pt）时 `vh = avail - 120` 会算出 <90 甚至负的视频窗高。保底 `avail = MAX(avail, 210)` + `vh = MAX(90, MIN(vh, avail-120))`；正常 390x844（avail≈741）触发不了。
+  - **S7 换位只清自家动画**：`sl_splitSwipeSwap` 里对卡片 layer `removeAllAnimations` 会连键盘/横屏视频路径挂在同一 layer 的在飞动画一起打断。改为只清 `slSwapPosition/slSwapBounds/slSwapTransform` 三个自家 key（键盘/视频路径入口处的全清保留——那里语义就是「清场重排」）。
+  - **S8 接缝手势 target 改绑类**：接缝视图是静态单例、跨会话复用，pan/tap target 却绑在首个创建时的宿主实例上。改绑 `SLWindow` 类方法，`sl_splitSeamPan:`/`sl_splitSeamTap:` 内部每次从槽 0 现取宿主做坐标基准，不持有旧对象。
+  - **S9 数组尺寸用 SLMaxWindows**：`sl_splitSwipeSwap` 的 `swWin/swPos/swBounds/swTf/swValid` 从魔数 `[2]` 改为 `[SLMaxWindows]`（写入上限仍 `swCount < 2`，换位语义只对两扇成立；纯消除魔数耦合，实际尺寸相同）。
+  - **N1 看门狗简化 + 192 心跳退役**：滚动锁看门狗不再依赖交互心跳判断「正常长滑选」——扇形在屏（`sSlArcFanActive && isShowing`）即无限顺延：滚动锁本来就是角手势期间的设计意图、fan 永不永久挂驻由 191 idleGuard（5s）保证、holdOpen 时滚动早已解锁。`SLFanMenu` 的 `_lastInteraction`/`secondsSinceLastInteraction` 全链路退役（唯一读者就是看门狗）。
+  - **N3 设置缓存只读契约**：`SLReadSettings` 返回类型收窄为 `NSDictionary`（编译期堵住未来调用方直接改返回字典引入竞态）。不改逐次 copy：写入方 `mutableCopy` 副本 + 整体失效重建的纪律下，读者持旧指针是一致快照，逐次 copy 会把 v0.1.186 消掉的读路径分配（drawRect 每帧 25~30 次）加回来。
+  - **N4 CI 版本正则加固**：README 标题版本提取从「整行匹配 `# 轻窗 Slip（PoC · …）`」改为 `sed -n '1s/.*v\([0-9][0-9.]*\).*/\1/p'`，标题文案再改也不空取。
+  - **清理（P2-1 残余）**：删 `_dockSwallowTouch` 死字段（`__unsafe_unretained UITouch`，全仓无任何非 nil 赋值，sendEvent 分支恒假）。
+  - **验收**：① 存盘比例改 0.30/0.70 后上滑停驻触发分屏占位，上半屏预览高度即最终比例、选中第 2 个 App 后不跳变；② 分屏接缝拖动/轻扫/点按/混合态上滑退出全链路正常（194 日志回归项）；③ 角手势扇形正常展开滑选、正常松手/holdOpen/超时收起后桌面不卡滚动；④ 分屏弹键盘铺满再收回、横屏视频混合窗进出正常；⑤ CI 版本校验三处一致通过。
 - **v0.1.194**：**分屏稳定性包 —— 修混合分屏抢触摸（S1）+ 布局自愈（S2）+ 接缝取消误关窗（S3）+ 分屏期间底角手势暂停（S10）**
   - **S1 混合分屏抢触摸（外部审查 P1）**：`sl_controlWindowForPoint` / `hasSlipControlAtPoint` 的横屏分支在 `cornerGripsVisible`（唯一带 `!_splitActive` 的门）**之前**返回 ⇒ 混合分屏里横屏视频窗漏过门：顶部把手能被全局通道拖出槽位（`_splitActive` 仍 YES，把手/圆弧全收着，布局错位）、隐藏的转屏按钮照样能中（点了画面莫名转 90°）。修复：两处命中判定在横屏分支前加 `_splitActive ⇒ continue`（接缝命中在循环前已拦截，不误伤）。
   - **S2 布局自愈（外部审查 P1，与 S1 配对）**：`sl_refreshSplitLayout` 的 `needs` 之前只比「求解输入」（比例/屏尺寸/槽矩形/槽标记），不比实际卡框 ⇒ 任何旁路把卡片挪离槽位（S1 拖走 / 动画残影 / `applyCardVisualFrame:` 旁路）都判 `needs=NO`，0.35s 守护 tick 也拉不回，卡永久停在错位处。修复：逐窗算期望槽位（与落位同逻辑，混合态也校验 `_splitSlot`），比对 `visualCardFrame` 偏差 >1pt 或槽标记不符 ⇒ `slotMismatch` 纳入 `needs`，外部位移在下一 tick 自动拉回；suspended（键盘/横屏让位）时本函数提前 return，不干扰让位几何。

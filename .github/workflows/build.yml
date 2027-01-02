@@ -36,8 +36,7 @@ jobs:
           set -e
           CFG=$(sed -n 's/^#define SL_VERSION "\(.*\)"/\1/p' SLConfig.h)
           CTL=$(sed -n 's/^Version: \(.*\)$/\1/p' control)
-          RD=$(sed -n '1s/^# 轻窗 Slip（PoC · \(.*\)）$/\1/p' README.md)
-          RD=${RD#v}   # README 标题带 v 前缀（v0.1.x），SL_VERSION/control 不带，比较前剥掉
+          RD=$(sed -n '1s/.*v\([0-9][0-9.]*\).*/\1/p' README.md)   # v0.1.195（N4）：标题文案无关，只认 v+数字段
           echo "SLConfig.h=$CFG control=$CTL README=$RD"
           if [ -z "$CFG" ] || [ "$CFG" != "$CTL" ] || [ "$CFG" != "$RD" ]; then
             echo "::error::版本三处不一致 SLConfig.h=$CFG control=$CTL README=$RD"
