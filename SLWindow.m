@@ -76,7 +76,13 @@ static const CGFloat SLSwipeMorphDownMinRatio = 1.35;
 static const NSTimeInterval SLSwipeMorphDownEntryWindow = 0.60;
 static const NSTimeInterval SLSwipeMorphDownMaxDuration = 1.00;
 // v0.1.173：下滑展开全屏必须有足够向下速度 —— 慢速挪动 / 慢慢拉到临界松手不再触发全屏
-static const CGFloat SLSwipeMorphDownCompleteVelocity = 650.0;
+// v0.1.175：650 → 480（用户反馈 650 太硬：想下拉全屏时得甩得很用力）。三处判定同用此值：
+//           ① 进入跟手（sl_swipeMorphBeginIfNeeded）② 松手完成（sl_swipeMorphFinish）③ 兜底快滑。
+static const CGFloat SLSwipeMorphDownCompleteVelocity = 480.0;
+// v0.1.175：全屏退场（模拟 Home）结束后的落位等待 —— 系统「App 缩回桌面」转场约 0.3s，
+// 紧接着就开窗会把 Slip 自己的入场动画整段压在系统转场里 ⇒ 看起来「没有动画、直接出现」。
+// 等系统转场收尾再开窗，入场动画才完整可见（QuickPanel 两个按钮都走这条路）。
+static const NSTimeInterval SLDismissSettleDelay = 0.32;
 // v0.1.89：悬挂触发条件从「缝隙阈值（侧<=42 / 上下<=88）」改成「卡片真的有两边贴到屏幕边缘」。
 // 例：要挂左上角 ⇒ 必须同时贴左边缘 + 贴顶边缘；只贴一边（靠左边停在屏幕中段）按自由停留处理。
 // 拖动时卡片中心被夹在屏幕内（handleGrabberPan: 里夹取），缝隙能到 0；这里留 1pt 容差吃掉缩放/浮点误差。
@@ -2383,6 +2389,16 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     return CGRectIntersectsRect(cardRect, CGRectInset(hint, -8.0, -8.0));
 }
 
+/// v0.1.175：外部按钮（QuickPanel「Slip 右上悬挂」）触发的悬挂过渡起点矩形。
+/// 系统手势那条路有系统卡片松手时的真实矩形（`_dockAnimStartRect`）⇒ dockMorph 0.42s 弹簧缩到右上角；
+/// 按钮触发没有这个矩形 ⇒ dockMorph 直接判 NO，只剩 0.34s 的通用弹性入场（几乎看不出动画）。
+/// 这里用整块逻辑屏当作「App 还在全屏」的起点，让按钮触发也能看到卡片缩进右上角的过程。
+static CGRect SLDockMorphStartRect(void) {
+    CGSize s = SLDisplayLogicalSize();
+    if (s.width < 100.0 || s.height < 100.0) return CGRectZero;
+    return (CGRect){ CGPointZero, s };
+}
+
 /// v0.1.55：底部中段停驻上滑触发 —— 把当前全屏前台 App 收成居中浮卡小窗：
 /// ① 不受 openMode 设置影响，强制居中浮卡起步；② 不再 0.45s 自动吸附右下角；
 /// ③ 浮卡态常驻右上角悬挂提示（`_dockHintActive`），拖入提示区松手即挂靠右上角。
@@ -2468,7 +2484,8 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
         [self sl_waitFullscreenExitForDockTopRight:bundleId seq:seq retries:0 elapsed:0.0];
         return;
     }
-    [self openFullscreenAppAsSmallWindow:bundleId dockedTopRight:YES];
+    // v0.1.175：不在全屏（例如本来就在桌面）⇒ 直接用整屏当起点，一样能看到缩进右上角的悬挂动画
+    [self openFullscreenAppAsSmallWindow:bundleId dockedTopRight:YES fromCardRect:SLDockMorphStartRect()];
 }
 
 + (void)sl_waitFullscreenExitForDockTopRight:(NSString *)bundleId
@@ -2479,8 +2496,13 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     const NSTimeInterval step = 0.05;
     NSTimeInterval next = elapsed + step;
     if (!SLTargetIsFullscreenForeground(bundleId)) {
-        SLLog(@"[window] 右上悬挂 全屏退场完成 ⇒ 落右上角 目标=%@ 等待=%.2fs", bundleId, next);
-        [self openFullscreenAppAsSmallWindow:bundleId dockedTopRight:YES];
+        SLLog(@"[window] 右上悬挂 全屏退场完成 ⇒ 落右上角 目标=%@ 等待=%.2fs（再等 %.2fs 让系统退桌面转场收尾，悬挂动画才看得见）",
+              bundleId, next, SLDismissSettleDelay);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(SLDismissSettleDelay * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (seq != sSLOpenWaitSeq) return;
+            [self openFullscreenAppAsSmallWindow:bundleId dockedTopRight:YES fromCardRect:SLDockMorphStartRect()];
+        });
         return;
     }
     if (next >= 6.0) {
@@ -3949,8 +3971,15 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     const NSTimeInterval timeout = 6.0;
     NSTimeInterval next = elapsed + step;
     if (!SLTargetIsFullscreenForeground(bundleId)) {
-        SLLog(@"[window] 全屏退场完成 ⇒ 开浮窗 目标=%@ 等待=%.2fs", bundleId, next);
-        [self sl_openWithBundleId:bundleId];
+        SLLog(@"[window] 全屏退场完成 ⇒ 开浮窗 目标=%@ 等待=%.2fs（再等 %.2fs 让系统退桌面转场收尾，入场动画才看得见）",
+              bundleId, next, SLDismissSettleDelay);
+        __weak SLWindow *weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(SLDismissSettleDelay * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            SLWindow *s = weakSelf;
+            if (!s || seq != sSLOpenWaitSeq || s->_dockHintWanted) return;
+            [s sl_openWithBundleId:bundleId];
+        });
         return;
     }
     if (next >= timeout) {
@@ -4210,6 +4239,16 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     BOOL dockMorph = (hintOpen && hintDockTopRight && startState == SLWindowStateDockedTopRight &&
                       !CGRectIsEmpty(dockStartRect) && !CGRectIsNull(dockStartRect) &&
                       dockStartRect.size.width >= 60.0 && dockStartRect.size.height >= 60.0);
+    // v0.1.175：入场动画诊断 —— QuickPanel 触发「没动画」时靠这行区分「走了哪条」和「系统动画被关」
+    SLLog(@"[window] 开窗动画 决策 系统动画=%@ 手势入口=%@ 有起点=%@ 全屏缩回=%@ 停驻=%@ 悬挂=%@ 悬挂起点=%@ ⇒ %@",
+          [UIView areAnimationsEnabled] ? @"开" : @"关",
+          _openFromGesture ? @"是" : @"否", _openHasOrigin ? @"是" : @"否",
+          _openFromFullscreen ? @"是" : @"否", hintOpen ? @"是" : @"否", hintDockTopRight ? @"是" : @"否",
+          NSStringFromCGRect(dockStartRect),
+          splitDirect ? @"分屏直接入场" :
+          (dockMorph ? @"悬挂缩角 0.42s" :
+           (_openFromFullscreen ? @"全屏缩回 0.40s" :
+            (_openHasOrigin ? @"起点弹出" : @"通用弹性入场 0.34s"))));
     if (splitDirect) {
         // v0.1.157：直接进入分屏槽位 —— 无居中浮卡弹入、无二次跳变
         self.alpha = 1.0;
@@ -4927,7 +4966,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         if (ay < SLSwipeMorphDownMinTranslation || ay > SLSwipeMorphDownMaxEntryTranslation) return;
         if (ay <= ax * SLSwipeMorphDownMinRatio) return;
         // v0.1.174：向下移动必须先有足够速度才进入「浮窗变大」的跟手展开过程；
-        // 慢速向下只是移动浮窗（不再变大再弹回），只有明显快速下甩（>=650pt/s）才进入。
+        // 慢速向下只是移动浮窗（不再变大再弹回），只有明显快速下甩（v0.1.175 起 >=480pt/s）才进入。
         if (vy < SLSwipeMorphDownCompleteVelocity) return;
         if (v.y <= 0.0) return;                                   // 速度必须向下
         if (fabs(v.x) > MAX(160.0, vy * 0.90)) return;            // 横向甩动不算下拉
@@ -5043,7 +5082,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
                        (tooLong ? (p >= 0.65) : (p >= 0.45 || (p >= 0.30 && dirVel >= 1300.0)));
         } else {
             // v0.1.173：慢速移动浮窗 / 慢慢拉到临界再松手不再触发全屏（删掉「总位移 t.y>=96」和
-            // 「进度 >=55% 不看速度」两条），必须带明显向下速度（>=650pt/s）且进度 >=22% 才展开。
+            // 「进度 >=55% 不看速度」两条），必须带明显向下速度（v0.1.175 起 >=480pt/s）且进度 >=22% 才展开。
             complete = (dirVel >= SLSwipeMorphDownCompleteVelocity && p >= 0.22);
         }
     }
@@ -5683,7 +5722,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
             [self closeHandingBack:NO keepApplicationForeground:NO style:SLCloseStyleFlyUp];
             return;
         }
-        // v0.1.173：兜底快滑同样要求向下速度 >=650pt/s，删掉「总位移 t.y>96」旧判据
+        // v0.1.173：兜底快滑同样要求向下速度门槛（v0.1.175 起 480pt/s），删掉「总位移 t.y>96」旧判据
         if (downShape && t.y > 48 && v.y > SLSwipeMorphDownCompleteVelocity) {
             SLLog(@"[window] 把手快速下滑 ⇒ 展开全屏动画 %@ 槽=%ld（卡片等比放大至全屏+圆角归零 0.38s spring）",
                   _bundleId ?: @"nil", (long)_slot);

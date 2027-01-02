@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.174）
+# 轻窗 Slip（PoC · v0.1.175）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -88,6 +88,16 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.175**：**下滑全屏速度门槛 650→480 + 修「快捷面板触发的浮窗 / 右上悬挂没有入场动画」**
+  - **真机反馈（v0.1.174）**：650pt/s 太高，想下拉全屏要甩得很用力，可以调低一点；另外用快捷面板（QuickPanel）的「Slip 浮窗」/「Slip 右上悬挂」按钮触发的窗口完全没有入场动画（直接就出现）。
+  - **根因 ①（速度门槛）**：`SLSwipeMorphDownCompleteVelocity = 650.0` 同时作用于「进入跟手」「松手完成」「兜底快滑」三处 —— 650pt/s ≈ 每帧 11pt，属于很短的爆发甩动，正常下拉很难稳定打到。
+  - **根因 ②（没动画）**：两个按钮都要先 `SLDismissFullscreenForSmallWindow`（模拟 Home）把全屏 App 退回桌面，再轮询到「App 不再占全屏前台」的**那一刻立刻**开窗。而 App 不再占前台正是系统「缩回桌面」转场刚开始的瞬间 ⇒ Slip 自己的入场动画整段压在系统转场里，肉眼看到的就是「窗口已经在那儿了」。悬挂更糟：按钮路径 `_dockAnimStartRect` 是 `CGRectZero` ⇒ `dockMorph` 判 NO，连「卡片缩进右上角」这条动画都没走，只剩 0.34s 通用弹性入场。
+  - **改动**：
+    - `SLSwipeMorphDownCompleteVelocity` 650 → **480**（三处判定一致，其余判据不变）。
+    - 新增 `SLDismissSettleDelay = 0.32`：全屏退场完成后先等系统转场收尾再开窗（`sl_waitFullscreenExitForBundleId:` / `sl_waitFullscreenExitForDockTopRight:` 两处，带 `sSLOpenWaitSeq` 失效保护）。
+    - 新增 `SLDockMorphStartRect()`：外部按钮触发的右上悬挂用「整块逻辑屏」当过渡起点传给 `openFullscreenAppAsSmallWindow:dockedTopRight:fromCardRect:` ⇒ `dockMorph` 命中，和上滑停驻一样走 0.42s 弹簧缩进右上角。
+    - 新增开窗动画诊断日志 `[window] 开窗动画 决策 系统动画=… 手势入口=… 有起点=… 全屏缩回=… 停驻=… 悬挂=… 悬挂起点=… ⇒ <走的分支>`。
+  - **验收**：① 正常速度向下甩一下（不用很快）就能进放大跟手并松手全屏；慢慢移动浮窗仍只平移不变形；② 快捷面板点「Slip 浮窗」⇒ 当前 App 缩回桌面后浮窗**带 0.40s 逆放大入场**出现；③ 快捷面板点「Slip 右上悬挂」⇒ 卡片从整屏大小**弹簧缩进右上角**（0.42s）；④ 其它入口（底角扇形、上滑停驻、App 选择器）动画手感不变。
 - **v0.1.174**：**修「只想慢慢移动浮窗，往下拖也会先变大再弹回」——慢速向下不再进入下拉全屏跟手过程**
   - **真机反馈（v0.1.173）**：有时只是想移动浮窗，慢慢往下拖也会触发「浮窗变大再回弹」那套下拉全屏过程；希望慢速向下只移动浮窗，明确要下拉全屏才进入。
   - **根因**：`sl_swipeMorphBeginIfNeeded:` 向下分支的进入条件 `if (vy < SLSwipeMorphDownMinVelocity && ay < 64.0) return;` —— 位移一旦 ≥64pt 就不再检查速度，慢慢往下挪浮窗也会进入 `_swipeMorphMode=2`（卡片放大/圆角收缩），松手不够速度又弹回。
