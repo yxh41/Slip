@@ -5,7 +5,7 @@
 extern "C" {
 #endif
 
-#define SL_VERSION "0.1.167c"
+#define SL_VERSION "0.1.168"
 
 /// 外部唤起通知名（可在越狱终端 `notifyutil -p com.yxh41.slip.open` 触发）
 #define SL_OPEN_NOTIFICATION "com.yxh41.slip.open"
@@ -13,6 +13,10 @@ extern "C" {
 #define SL_SETTINGS_NOTIFICATION "com.yxh41.slip.settings"
 /// v0.1.137：把「当前全屏的 App」收成浮窗（QuickPanel 快捷面板按钮 → notify_post）
 #define SL_FLOAT_FRONT_NOTIFICATION "com.yxh41.slip.floatFrontmost"
+/// v0.1.168：把「当前全屏的 App」直接收成右上角悬挂小窗（QuickPanel「Slip 右上悬挂」）
+#define SL_DOCK_TOPRIGHT_FRONT_NOTIFICATION "com.yxh41.slip.dockTopRightFrontmost"
+/// v0.1.168：分屏会话中弹 App 选择器替换上分屏 App（QuickPanel「Slip 换上分屏」）
+#define SL_REPLACE_TOP_SPLIT_NOTIFICATION "com.yxh41.slip.replaceTopSplit"
 
 /// 诊断日志（同时落盘 + NSLog，便于真机抓）
 void SLLog(NSString *fmt, ...);

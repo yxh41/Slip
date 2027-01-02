@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.167c）
+# 轻窗 Slip（PoC · v0.1.168）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -88,6 +88,10 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.168**：**QuickPanel 联动扩展 —— 右上角悬挂 / 替换上分屏 App**
+  - **① `com.yxh41.slip.dockTopRightFrontmost`**（QuickPanel 0.1.67「Slip 右上悬挂」）：Slip 收下通知后现取 `SLFrontmostAppBundleId()`，走 `openFullscreenAppAsSmallWindow:dockedTopRight:YES` 直接把当前全屏 App 挂到右上角（跳过浮卡与提示框）。入口先清 `sSLSplitSession/sSLSplitPending` 并对 `SLAppPicker` 收面板（先清 pending 使取消回调空转），避免被分屏 `splitDirect` 分支劫持到上/下槽。日志 `[notify] dockTopRightFrontmost 前台=<bundleID>`。
+  - **② `com.yxh41.slip.replaceTopSplit`**（QuickPanel 0.1.67「Slip 换上分屏」）：分屏会话中调用 `+promptReplaceTopSplitApp` 弹 `SLAppPicker`（标题「替换上分屏 App」，新增 `showForReplacingTopSplit` + 通用 `onPickApp` 回调，选中不再固定开到下半屏）。选中后 `+replaceTopSplitAppWithBundleId:` 按 `sSLSplitSwapped` 找当前上槽窗口，**复用同一条 `SLSceneSession` 原地 `openBundleId:`**（generation 递增 ⇒ 新画面淡入），同步更新托管集合/最近记录并清掉键盘/横屏/快照残留，再按上槽短画布下发 `setSplitCanvas:kick:NO` + `sl_refreshSplitLayout:NO`。不关窗、不播粒子消散，下分屏 App、分屏比例、换位状态全部保持不变；目标已在下分屏时拒绝，避免同 App 双份宿主。日志 `[split] 替换上分屏 App 旧 ⇒ 新 槽=<slot>`。
+  - **验收**：① 快捷面板点「Slip 右上悬挂」⇒ 当前全屏 App 直接挂右上角；② 上下分屏中点「Slip 换上分屏」⇒ 弹 App 选择器，选中后仅上分屏换成新 App，下分屏不受影响；③ 接缝左右轻扫换位后再替换 ⇒ 替换的仍是视觉上半屏那一扇。
 - **v0.1.167c**：**修「分屏占位 App 选择弹窗弹键盘不避让」+「取消占位交还全屏」**
   - **弹窗键盘不避让（真机反馈）**：55 分屏占位时，下方「选择 App」面板铺在指定矩形里（`panelRectOverride` 非空），`layoutPopup` 走分屏占位分支直接 `return`，跳过了下面的 `_kbHeightLimit` 键盘适配 ⇒ 点搜索框弹键盘时面板不避让，键盘盖住搜索框。修复：分屏占位分支同样接入键盘避让——`_kbHeightLimit>0` 时面板高度压缩到 `MIN(h, MAX(_kbHeightLimit,220))`、顶边贴安全区、中心移到 `topPad + h/2`（整体上移到键盘上方）；键盘收起回原矩形中心。与居中态同款逻辑。
   - **取消占位交还全屏（真机反馈）**：分屏占位没选 App 就关掉弹窗（点 ✕ / 点遮罩 / 下滑），此前 `cancelSplitPendingAndCloseWindow` 直接 `[pw close]` 把上半屏 App 关回桌面。改为复用「关一扇 ⇒ 另一扇交还全屏」的已验证路径：置 `sSLSplitCloseToFullscreen = YES` + `sl_refreshSplitLayout:`，goFull 分支先把短画布复位成整屏、再弹簧铺满 + `closeHandingBack:YES` 交还真实全屏。开头的 `if (!sSLSplitPending) return;` 保持，关开关路径（先清 pending 再收面板）仍不会误关窗。

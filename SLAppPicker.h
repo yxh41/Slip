@@ -11,7 +11,11 @@
 /// v0.1.152：分屏占位用 —— 面板只铺在 frame 这个矩形里（逻辑屏坐标 390x844 系），
 /// 外面不加遮罩/压暗（上半屏那个 App 照常可见）；点面板外 / ✕ / 下滑 = 取消。
 - (void)showInFrame:(CGRect)frame;
+/// v0.1.168：替换上分屏 App —— 居中弹窗 + 标题「替换上分屏 App」，选中走 onPickApp 而不是默认开窗
+- (void)showForReplacingTopSplit;
 /// v0.1.152：面板没选中 App 就关掉（取消 / 点面板外 / ✕ / 下滑）时回调
 @property (nonatomic, copy) void (^onCancel)(void);
+/// v0.1.168：通用「选中了某个 App」回调（非空时优先，调用方自行决定开到哪；选中后 _picked=YES）
+@property (nonatomic, copy) void (^onPickApp)(NSString *bid, NSString *name);
 - (void)hide;
 @end

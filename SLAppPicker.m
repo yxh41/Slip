@@ -126,6 +126,7 @@
 @property (nonatomic, strong) UILabel *hintLabel;
 @property (nonatomic, assign) NSInteger columns;
 @property (nonatomic, assign) CGFloat iconSide;
+@property (nonatomic, copy) NSString *titleText;   // v0.1.168：替换上分屏等场景覆写标题
 @property (nonatomic, copy) void (^onClose)(void);
 @property (nonatomic, copy) void (^onSettings)(void);
 @property (nonatomic, copy) void (^onOpenApp)(NSString *bid, NSString *name, CGPoint centerInGrid, CGFloat iconSide);
@@ -139,7 +140,7 @@
     self.view.clipsToBounds = YES;
 
     _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    _titleLabel.text = @"打开到轻窗";
+    _titleLabel.text = (self.titleText.length > 0) ? self.titleText : @"打开到轻窗";
     _titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
     _titleLabel.textColor = [UIColor labelColor];
     [self.view addSubview:_titleLabel];
@@ -709,6 +710,7 @@
     NSUInteger _teardownSeq;
     CGRect _pendingFrame;     // v0.1.152：非零 ⇒ 分屏占位模式，面板只铺在这个矩形里
     BOOL _splitMode;
+    BOOL _replacementMode;    // v0.1.168：替换上分屏 App（居中弹窗 + onPickApp）
     BOOL _picked;             // 本次是「选中 App ⇒ 关闭」还是「取消 ⇒ 关闭」
 }
 
@@ -732,6 +734,14 @@
 - (void)showInFrame:(CGRect)frame {
     _pendingFrame = frame;
     _splitMode = !CGRectIsEmpty(frame) && !CGRectIsNull(frame);
+    _replacementMode = NO;
+    [self showWithFrameOverride];
+}
+
+- (void)showForReplacingTopSplit {
+    _pendingFrame = CGRectZero;
+    _splitMode = NO;
+    _replacementMode = YES;
     [self showWithFrameOverride];
 }
 
@@ -753,6 +763,7 @@
     _window.backgroundColor = [UIColor clearColor];
 
     SLAppGridController *grid = [[SLAppGridController alloc] initWithNibName:nil bundle:nil];
+    grid.titleText = _replacementMode ? @"替换上分屏 App" : nil;
     _gridVC = grid;
     (void)grid.view;   // 先把网格视图加载出来（popup 要拿它的 collectionView 判下滑关闭）
 
@@ -827,10 +838,14 @@
         CGPoint inRoot = [strongGrid.view convertPoint:centerInGrid toView:root];
         SLLog(@"[picker] 弹窗选中 %@ (%@) 图标=%.0f 圆心=(%.0f,%.0f)", name, bid, side, inRoot.x, inRoot.y);
         BOOL forSplit = strongSelf->_splitMode;
+        void (^pickCb)(NSString *, NSString *) = strongSelf->_onPickApp;
         strongSelf->_picked = YES;
         SLRememberTarget(bid);
         [strongSelf hide];
-        if (forSplit) {
+        if (pickCb) {
+            // v0.1.168：自定义选中回调（替换上分屏 App）—— 不由选择器决定开窗位置
+            pickCb(bid, name);
+        } else if (forSplit) {
             // v0.1.152：分屏占位里选第 2 个 App ⇒ 直接开在下半屏（上半屏那扇已在占位，凑齐两窗即进上下分屏）
             SLLog(@"[picker] 分屏占位 选中第 2 个 App %@ (%@) ⇒ 开到下半屏", name, bid);
             [SLWindow openOrFocusBundleId:bid];
@@ -895,18 +910,22 @@
     _teardownSeq++;
     if (!_window) {
         _splitMode = NO;
+        _replacementMode = NO;
         _pendingFrame = CGRectZero;
         _picked = NO;
         _onCancel = nil;
+        _onPickApp = nil;
         return;
     }
     // v0.1.152：分屏占位里「没选中 App 就关掉」⇒ 通知外面收回上半屏那扇窗
     BOOL canceled = (_splitMode && !_picked);
     _splitMode = NO;
+    _replacementMode = NO;
     _pendingFrame = CGRectZero;
     _picked = NO;
     void (^cancelCb)(void) = _onCancel;
     _onCancel = nil;
+    _onPickApp = nil;
     UIWindow *prev = _previousKeyWindow;
     _previousKeyWindow = nil;
     _popup.onBackdropTap = nil;

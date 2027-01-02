@@ -76,6 +76,10 @@ typedef NS_ENUM(NSInteger, SLControlKind) {
 + (void)openFullscreenAppAsSplit:(NSString *)bundleId;
 /// v0.1.152：取消分屏占位（选择面板被关掉/没选中）⇒ 收回上半屏那扇窗
 + (void)cancelSplitPendingAndCloseWindow;
+/// v0.1.168：分屏会话中弹 App 选择器，选中后替换「上分屏」App（下分屏/比例/换位状态不变）
++ (void)promptReplaceTopSplitApp;
+/// v0.1.168：原地把上分屏窗口的托管 App 换成 bundleId（复用同一条会话，不关窗、不打断分屏）
++ (void)replaceTopSplitAppWithBundleId:(NSString *)bundleId;
 /// v0.1.60：系统原生上滑悬停时的右上角占位提示框（纯视觉、全穿透，不截系统手势）
 + (void)showTopRightDockHint:(BOOL)show hot:(BOOL)hot;
 /// v0.1.60：手指是否进入右上角占位提示框投放区（外扩 24pt）

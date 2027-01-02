@@ -2391,6 +2391,15 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
 
 + (void)openFullscreenAppAsSmallWindow:(NSString *)bundleId dockedTopRight:(BOOL)dockTopRight fromCardRect:(CGRect)startRect {
     if (bundleId.length == 0) return;
+    if (dockTopRight) {
+        // v0.1.168：QuickPanel「Slip 右上悬挂」直接落右上角 —— 先收掉分屏会话/占位，
+        // 免得 sl_openWithBundleId: 走 splitDirect 把本窗塞进上/下分屏槽位。
+        sSLSplitPending = NO;
+        sSLSplitPendingSlot = -1;
+        sSLSplitPendingApplied = NO;
+        sSLSplitSession = NO;
+        if ([SLAppPicker shared].isShowing) [[SLAppPicker shared] hide];
+    }
     SLWindow *target = nil;
     NSInteger slot = 0;
     for (NSInteger i = 0; i < SLMaxWindows; i++) {
@@ -7029,6 +7038,89 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     target->_dockHintDockTopRight = NO;
     SLLog(@"[split] 上滑停顿触发分屏 ⇒ 上半屏占位 + 下方选第 2 个 App 槽=%ld 目标=%@", (long)slot, bundleId);
     [target openWithBundleId:bundleId];
+}
+
+/// v0.1.168：分屏会话中弹 App 选择器，选中后替换「上分屏」App（QuickPanel「Slip 换上分屏」）
++ (void)promptReplaceTopSplitApp {
+    if (!sSLSplitSession || !SLSplitEnabledSetting()) {
+        SLLog(@"[split] 替换上分屏 App 忽略：当前不在分屏会话");
+        return;
+    }
+    SLAppPicker *picker = [SLAppPicker shared];
+    if (picker.isShowing) return;
+    picker.onPickApp = ^(NSString *bid, NSString *name) {
+        SLLog(@"[split] 替换上分屏 App 选中 %@ (%@)", name, bid);
+        [SLWindow replaceTopSplitAppWithBundleId:bid];
+    };
+    [picker showForReplacingTopSplit];
+}
+
+/// v0.1.168：原地把上分屏窗口的托管 App 换成 bundleId —— 复用原会话（generation 递增 ⇒ 新画面淡入），
+/// 不关窗、不重播粒子消散、不动下分屏 App 与当前分屏比例/换位状态。
++ (void)replaceTopSplitAppWithBundleId:(NSString *)bundleId {
+    if (bundleId.length == 0) return;
+    if (!sSLSplitSession) {
+        SLLog(@"[split] 替换上分屏 App 忽略：当前不在分屏会话");
+        return;
+    }
+    // 上分屏窗口槽位随 sSLSplitSwapped 变（未交换=槽 0 上，交换后=槽 1 上）
+    NSInteger preferred = sSLSplitSwapped ? 1 : 0;
+    SLWindow *top = [self windowForSlot:preferred];
+    if (!top || !top->_open || top->_closing || !top->_splitActive) {
+        top = nil;
+        for (NSInteger i = 0; i < SLMaxWindows; i++) {
+            SLWindow *w = [self windowForSlot:i];
+            if (w && w->_open && !w->_closing && w->_splitActive && w->_splitSlot == 0) { top = w; break; }
+        }
+    }
+    if (!top || !top->_open || top->_closing) {
+        SLLog(@"[split] 替换上分屏 App 忽略：找不到上槽窗口");
+        return;
+    }
+    if ([top->_bundleId isEqualToString:bundleId]) {
+        SLLog(@"[split] 替换上分屏 App 跳过：上槽已是 %@", bundleId);
+        return;
+    }
+    SLWindow *peer = [top sl_splitPeerWindow];
+    if (peer && [peer->_bundleId isEqualToString:bundleId]) {
+        SLLog(@"[split] 替换上分屏 App 忽略：%@ 已在下分屏（避免同 App 双份宿主）", bundleId);
+        return;
+    }
+    NSString *old = [top->_bundleId copy];
+    SLLog(@"[split] 替换上分屏 App %@ ⇒ %@ 槽=%ld", old ?: @"(空)", bundleId, (long)top->_slot);
+    SLHostedRemoveBundleId(old);
+    SLHostedAddBundleId(bundleId);
+    SLRememberTarget(bundleId);
+    SLRememberRecentApp(bundleId);
+    top->_bundleId = [bundleId copy];
+    top->_openStamp = [NSDate timeIntervalSinceReferenceDate];
+    top->_dedupeArmed = NO;
+    top->_dedupeArmLogged = NO;
+    top->_dedupeHitCount = 0;
+    top->_keyboardFullscreen = NO;
+    top->_keyboardSeen = NO;
+    top->_keyboardDesired = NO;
+    top->_kbEarlyCanvasSwitch = NO;
+    top->_kbReturning = NO;
+    top->_videoLandscape = NO;
+    top->_videoChromeHidden = NO;
+    top->_videoLandscapeOrientation = UIInterfaceOrientationPortrait;
+    top->_videoLandscapeSeq++;
+    top->_rotateCanvasButton.hidden = YES;
+    [top->_card setFocusRect:CGRectZero];
+    [top sl_clearCollapseSnap];
+    [top sl_setSplitVeil:0.0 frame:CGRectZero];
+    // 复用会话原地换目标；若会话异常丢失则新开一条
+    if (top->_session) {
+        [top->_session openBundleId:bundleId];
+    } else {
+        top->_session = [[SLSceneHost shared] openSessionForBundleId:bundleId delegate:top];
+    }
+    CGSize cv = SLSplitCanvasForSlot(top->_splitCardFrame, SLSceneCanvasSize());
+    if (top->_session && cv.width > 1.0 && cv.height > 1.0) {
+        [top->_session setSplitCanvas:cv kick:NO];
+    }
+    [self sl_refreshSplitLayout:NO];
 }
 
 /// v0.1.152：分屏开关（上滑停顿触发分屏的总闸；给系统手势观察流用）
