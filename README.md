@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.197）
+# 轻窗 Slip（PoC · v0.1.198）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -88,6 +88,11 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.198**：**「更多」选择器过滤没有图标的系统 App + 无图标负缓存**
+  - **背景**：v0.1.197 把 `applicationType` 放行到 `System` 后，`allApplications` 里的隐形系统组件/占位项（无图标）也会出现在列表里，网格里是一格空白。
+  - **修复（SLConfig.m）**：`SLInstalledApps()` 对 `applicationType == System` 的条目要求 `SLAppIconForBundleId(bid) != nil`，取不到图标直接跳过（记 `noIcon` 计数）；User App 不预查图标、行为不变；日志改为 `[config] 已安装 App 列表 count=%lu（含 User+System，滤掉无图标 %lu）`。
+  - **负缓存**：`SLAppIconForBundleId` 增加 `sIconMiss` 集合，取不到图标的 bundleID 记下来，后续调用直接返回 nil，避免列表构建/单元格渲染/设置页重复打图标服务。
+  - **验收**：① 扇形「更多」里设置、天气、相机、Safari 等有图标的系统桌面 App 照常可见；空白无图标的系统项消失；② 日志出现 `滤掉无图标 N`；③ 收藏/最近/设置目标列表/搜索正常，无图标项不再出现。
 - **v0.1.197**：**P1 冷启动横屏 App 分屏坍塌（开窗首 0.3s 不翻转宿主）+「更多」选择器补回系统桌面 App（设置/天气等）**
   - **P1 根因**：195 日志实证 —— 分屏占位选「抖音极速版」冷启动：scene 一进 LIVE 首帧就报横屏（mask=24 / effective=3），`observeHostedOrientationForGeneration:` 因为 `_lastClientOrientation` 初值 Unknown（不是 Portrait）跳过了「竖→横 0.17s 复看确认」，同毫秒回调窗口 `sl_setVideoLandscape:YES` ⇒ 给刚建好的受保护 scene 写横屏契约 ⇒ 0.23s 后 `[keeper] 受保护 scene 被系统销毁` ⇒ `[window] 托管失败` ⇒ `[split] 退出分屏 视觉框已丢 ⇒ 兜底居中浮卡`（分屏塌成单浮卡）。
   - **修复（SLSceneHost.m）**：① 新增 `_liveSince`（首次进 Live 记 `CFAbsoluteTimeGetCurrent()`，`openBundleId:` / `close` 清零）；② `observeHostedOrientationForGeneration:` 判定出横屏时若 `now - _liveSince < 0.30` ⇒ 直接忽略（不记 `_lastClientOrientation`、不回调窗口、不写宿主契约），记 `[host] 开窗首 0.3s 不翻转宿主 ⇒ 忽略横屏上报 …`，并 `dispatch_after` 到 0.31s 再判一次（既有 0.25s 轮询也会重看）；③ 冷启动首报横屏（`_lastClientOrientation == Unknown`）与「竖→横」一样先走 0.17s 复看确认，不一次采样就翻转；④ `openBundleId:` 顺带清 `_pendingLandscapeOrientation/_pendingLandscapeSince` 防跨会话残留。

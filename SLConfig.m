@@ -165,32 +165,42 @@ NSArray<NSDictionary *> *SLInstalledApps(void) {
     NSArray *apps = ((id (*)(id, SEL))objc_msgSend)(ws, @selector(allApplications));
     NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
     NSMutableSet *seen = [NSMutableSet set];
+    NSUInteger noIcon = 0;
     for (id proxy in apps) {
         @try {
             SEL bidSel = @selector(bundleIdentifier);
             if (![proxy respondsToSelector:bidSel]) continue;
             NSString *bid = ((id (*)(id, SEL))objc_msgSend)(proxy, bidSel);
             if (![bid isKindOfClass:[NSString class]] || !SLValidBundleId(bid) || [seen containsObject:bid]) continue;
+            BOOL isSystem = NO;
             SEL typeSel = @selector(applicationType);
             if ([proxy respondsToSelector:typeSel]) {
                 NSString *type = ((id (*)(id, SEL))objc_msgSend)(proxy, typeSel);
                 // v0.1.197：含 User（用户 App）+ System（设置/天气/相机等系统桌面 App）——
                 // 「更多」选择器此前只列 User ⇒ 系统 App 全缺；仍排除 Hidden/Internal/Placeholder 等隐形组件
-                if ([type isKindOfClass:[NSString class]] &&
-                    ![type isEqualToString:@"User"] && ![type isEqualToString:@"System"]) continue;
+                if ([type isKindOfClass:[NSString class]]) {
+                    if ([type isEqualToString:@"System"]) isSystem = YES;
+                    else if (![type isEqualToString:@"User"]) continue;
+                }
+            }
+            [seen addObject:bid];
+            // v0.1.198：系统 App 里没有图标的（隐形系统组件/占位项）不显示
+            if (isSystem && !SLAppIconForBundleId(bid)) {
+                noIcon++;
+                continue;
             }
             SEL nameSel = @selector(localizedName);
             NSString *name = ([proxy respondsToSelector:nameSel])
                 ? ((id (*)(id, SEL))objc_msgSend)(proxy, nameSel) : nil;
             if (![name isKindOfClass:[NSString class]] || name.length == 0) name = bid;
-            [seen addObject:bid];
             [out addObject:@{ @"bid": bid, @"name": name }];
         } @catch (NSException *e) {}
     }
     [out sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
         return [a[@"name"] localizedCaseInsensitiveCompare:b[@"name"]];
     }];
-    SLLog(@"[config] 已安装 App 列表 count=%lu（含 User+System）", (unsigned long)out.count);
+    SLLog(@"[config] 已安装 App 列表 count=%lu（含 User+System，滤掉无图标 %lu）",
+          (unsigned long)out.count, (unsigned long)noIcon);
     return out;
 }
 
@@ -246,10 +256,15 @@ NSArray<NSString *> *SLRecentApps(void) {
 UIImage *SLAppIconForBundleId(NSString *bundleId) {
     if (bundleId.length == 0) return nil;
     static NSMutableDictionary<NSString *, UIImage *> *sIconCache;
+    static NSMutableSet<NSString *> *sIconMiss;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ sIconCache = [NSMutableDictionary dictionary]; });
+    dispatch_once(&once, ^{
+        sIconCache = [NSMutableDictionary dictionary];
+        sIconMiss = [NSMutableSet set];
+    });
     UIImage *cached = sIconCache[bundleId];
     if (cached) return cached;
+    if ([sIconMiss containsObject:bundleId]) return nil;   // v0.1.198：无图标负缓存（不再重复打图标服务）
     UIImage *img = nil;
     SEL sel = NSSelectorFromString(@"_applicationIconImageForBundleIdentifier:format:scale:");
     if ([UIImage respondsToSelector:sel]) {
@@ -263,6 +278,7 @@ UIImage *SLAppIconForBundleId(NSString *bundleId) {
     }
     if (![img isKindOfClass:[UIImage class]]) img = nil;
     if (img) sIconCache[bundleId] = img;
+    else [sIconMiss addObject:bundleId];
     return img;
 }
 
