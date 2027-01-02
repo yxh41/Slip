@@ -150,6 +150,9 @@ static BOOL sSLNextOpenClassicZoom = NO;
 // 那条路 `_dockHintWanted=YES` 会跳过 openWithBundleId: 里的退场闸门）⇒ 闸门里设的
 // `_openFromFullscreen` 不会置位，这里用一次性标记补上，让悬挂也能从整屏缩进右上角。
 static BOOL sSLNextOpenShrinkFromFullscreen = NO;
+// v0.1.183：下一次开窗走 live-cover 原地缩 —— 卡片先整屏盖住，退桌面藏在盖住之后，
+// 首帧就绪再从整屏缩成浮窗/右上角。由 openWithBundleId: 全屏闸门 / dockTopRightFrontmostApp: 置位。
+static BOOL sSLNextOpenLiveCover = NO;
 // D1 收纳条：贴右侧边缘的细长条，点按恢复，保留毛玻璃材质
 static const CGFloat SLStowBarWidth = 8.0;
 static const CGFloat SLStowBarHeight = 96.0;
@@ -199,6 +202,8 @@ static NSInteger sSLActiveSlot = -1;
 - (void)sl_bounceBackSwipeMorphWithReason:(NSString *)reason progress:(CGFloat)p;
 /// v0.1.178：把「整屏 → 小窗」的丝滑缩小真正播出来（首帧就绪 / 0.22s 兜底各调一次，幂等）
 - (void)sl_startPendingFullscreenShrinkIfNeeded;
+/// v0.1.183：live-cover reveal —— 盖着整屏卡退桌面，落位后开始缩（首帧就绪 / 0.6s 兜底各调一次，幂等）
+- (void)sl_liveCoverRevealIfNeeded;
 - (void)sl_waitFullscreenHandoffBundle:(NSString *)bundle ghost:(UIView *)ghost
                                 finish:(void (^)(BOOL finished))finish attempts:(NSInteger)attempts;
 - (void)sl_dustDissolveTarget:(UIView *)target frame:(CGRect)frame
@@ -1617,6 +1622,13 @@ static void SLProbeHomeSelectorsOnce(void) {
     }
 }
 
+/// ===== v0.1.183：live-cover 原地缩（设置键 liveCover，默认开）=====
+/// 开全屏前台 App 时不再「先退桌面再开窗」：卡片先以整屏几何盖上屏幕（真内容/占位），
+/// openSessionForBundleId: 抓走 scene 层那一瞬间屏幕上就是整屏卡 ⇒ 不露黑；
+/// 「退桌面」被完全藏在盖住之后（sl_liveCoverRevealIfNeeded），首帧就绪再从整屏缩成浮窗
+/// ⇒ 视觉上就是原地缩，不再出现「缩回桌面 → 再冒出来」的两段感。
+static BOOL SLLiveCoverEnabled(void) { return SLSettingBool(@"liveCover", YES); }
+
 /// ===== v0.1.179：全屏「原地缩成浮窗」用的整屏虚像 =====
 /// 问题：目标就是当前全屏 App 时，Slip 必须先把 App 退回桌面（否则系统全屏宿主与卡片会同时显示同一 App），
 /// 于是用户看到的是「App 缩回桌面 → 停顿 → 又冒出一张浮窗再缩」。
@@ -1936,6 +1948,8 @@ static NSString *SLDismissFullscreenForSmallWindow(NSString *bundleId) {
     BOOL _pendingFullscreenShrinkHasGhost;   // v0.1.179：这次有整屏虚像（虚像缩，卡片在目标位等着接管）
     CGRect _pendingFullscreenShrinkFrame;
     CGFloat _pendingFullscreenShrinkScale;
+    BOOL _liveCoverFlow;       // v0.1.183：live-cover 原地缩流程（卡片先整屏盖住，退桌面藏在盖住之后）
+    BOOL _liveCoverRevealed;   // v0.1.183：已经盖着退桌面（reveal 幂等门）
     // v0.1.124：真横屏
     BOOL _handleOnLeft;            // 把手竖条在卡片左侧（默认右侧）
     CGRect _preDockFloatFrame;     // 挂靠前浮卡原位置（挂靠点按恢复时回这里，不再强制居中）
@@ -2624,6 +2638,16 @@ static CGRect SLDockMorphStartRect(void) {
         return;
     }
     if (SLTargetIsFullscreenForeground(bundleId)) {
+        if (SLLiveCoverEnabled()) {
+            // v0.1.183：live-cover —— 卡片先整屏盖住（开窗即抓层不露黑），首帧就绪后盖着退桌面，
+            // 再从整屏缩进右上角（原地缩，看不到退桌面）。hintOpen 路径跳过闸门 ⇒
+            // 用 sSLNextOpenShrinkFromFullscreen 补上 ② 分支标记。
+            sSLNextOpenLiveCover = YES;
+            sSLNextOpenShrinkFromFullscreen = YES;
+            SLLog(@"[window] 右上悬挂 live-cover ⇒ 卡片先整屏盖住，退桌面藏在盖住之后 目标=%@", bundleId);
+            [self openFullscreenAppAsSmallWindow:bundleId dockedTopRight:YES fromCardRect:SLDockMorphStartRect()];
+            return;
+        }
         SLGhostShow();   // v0.1.179：先盖整屏虚像，退桌面转场看不见
         NSString *via = SLDismissFullscreenForSmallWindow(bundleId);
         NSUInteger seq = ++sSLOpenWaitSeq;
@@ -4119,6 +4143,15 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     // 否则系统全屏宿主与我们的小窗会同时显示同一 App（此前只处理了「悬挂时从别处全屏重开」）。
     // 上滑停驻系统转化路径已把 _dockHintWanted 置位，由系统自己收起全屏，跳过这里。
     if (!_dockHintWanted && SLTargetIsFullscreenForeground(bundleId)) {
+        if (SLLiveCoverEnabled()) {
+            // v0.1.183：live-cover —— 不先退桌面。卡片先整屏盖住（sl_openWithBundleId: 前段覆盖块），
+            // 抓走 scene 层那一瞬间屏幕上就是整屏卡 ⇒ 不露黑；首帧就绪后盖着退桌面再缩（原地缩）。
+            _openFromFullscreen = YES;
+            sSLNextOpenLiveCover = YES;
+            SLLog(@"[window] 全屏前台 live-cover ⇒ 卡片先整屏盖住，退桌面藏在盖住之后 目标=%@", bundleId);
+            [self sl_openWithBundleId:bundleId];
+            return;
+        }
         _openFromFullscreen = YES;   // v0.1.178 ②：全屏前台退回桌面 ⇒ 卡片从整屏缩成小窗
         // v0.1.179：先盖整屏虚像再退桌面 ⇒ 用户看不到「App 缩回桌面」那一下
         SLGhostShow();
@@ -4187,6 +4220,9 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     _floatOnlyOpen = NO;
     BOOL classicZoom = _classicZoomOpen;
     _classicZoomOpen = NO;
+    // v0.1.183：捕获 live-cover 标记（close 会复位 ivar，所以 close 之后才落到 _liveCoverFlow）
+    BOOL liveCover = sSLNextOpenLiveCover;
+    sSLNextOpenLiveCover = NO;
     // v0.1.178：上一次开窗若还挂着「等首帧再缩」，在这里作废（换动画分支时不能留旧定时器效果）
     _pendingFullscreenShrink = NO;
     _pendingFullscreenShrinkHasGhost = NO;
@@ -4226,6 +4262,10 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         return;
     }
     if (_open) [self close];
+
+    // v0.1.183：live-cover 标记在 close 之后才落 ivar（closeHandingBack 会复位它们）
+    _liveCoverFlow = liveCover;
+    _liveCoverRevealed = NO;
 
     _bundleId = [bundleId copy];
     SLHostedAddBundleId(_bundleId);
@@ -4415,6 +4455,25 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     _mountedKeyboardStack = nil;
     [_card setLoading:YES];
 
+    // v0.1.183：live-cover —— 在抓走 scene 层**之前**先把卡片以整屏几何盖上（alpha 1、圆角 0、
+    // loading 占位）。openSessionForBundleId: 抓走系统全屏的 scene 层那一瞬间，屏幕上就是我们的
+    // 整屏卡 ⇒ 不露黑；「退桌面」完全藏在盖住之后（sl_liveCoverRevealIfNeeded）⇒ 原地缩。
+    if (_liveCoverFlow) {
+        CGSize lscr = [self slScreenSize];
+        CGFloat coverScale = _card.bounds.size.height > 0 ? lscr.height / _card.bounds.size.height : 1.0;
+        _card.center = CGPointMake(lscr.width / 2.0, lscr.height / 2.0);
+        _card.transform = CGAffineTransformMakeScale(coverScale, coverScale);
+        _card.layer.cornerRadius = 0.0;
+        UIWindow *lprev = self.isKeyWindow ? nil : (self.windowScene.keyWindow ?: [UIApplication sharedApplication].keyWindow);
+        _previousKeyWindow = (lprev && lprev != self) ? lprev : nil;
+        [self makeKeyAndVisible];
+        [self activateWindowSlot];
+        self.alpha = 1.0;
+        [self syncChromeFrame];
+        SLLog(@"[window] live-cover 整屏覆盖 就绪 缩放=%.2f 覆盖=%.0fx%.0f 槽=%ld",
+              coverScale, lscr.width, lscr.height, (long)_slot);
+    }
+
     // v0.1.35 D4：每个窗口一条独立会话（scene / layer / generation 都在会话里）
     _session = [[SLSceneHost shared] openSessionForBundleId:bundleId delegate:self];
     if (splitDirect) [_session setSplitCanvas:splitCanvas];
@@ -4431,7 +4490,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     [self makeKeyAndVisible];
     // v0.1.36（P0-3）：新开的窗成为活跃窗（抬高到 1001.2，旧窗回 1001.0）
     [self activateWindowSlot];
-    self.alpha = 0.0;
+    if (!_liveCoverFlow) self.alpha = 0.0;   // v0.1.183：live-cover 卡片已整屏盖着，不能隐掉
     CGFloat openScale = _card.bounds.size.width > 0 ? f.size.width / _card.bounds.size.width : 1.0;
     _handleAtBottom = NO;   // v0.1.37：重置把手侧，首次 sync 会按卡片位置智能选侧并打日志/播"探出"动画
     _handleOnLeft = NO;
@@ -4445,7 +4504,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
           _openFromFullscreen ? @"是" : @"否", hintOpen ? @"是" : @"否", hintDockTopRight ? @"是" : @"否",
           NSStringFromCGRect(dockStartRect), classicZoom ? @"是" : @"否",
           splitDirect ? @"分屏直接入场" :
-          (_openFromFullscreen ? @"整屏缩入 0.40s（v0.1.127 手感）" :
+          (_openFromFullscreen ? (_liveCoverFlow ? @"live-cover 原地缩（盖着退桌面）" : @"整屏缩入 0.40s（v0.1.127 手感）") :
            (classicZoom ? @"经典缩放 0.88→1.0 0.28s" :
             (dockMorph ? @"悬挂缩角 0.42s" :
              (_openHasOrigin ? @"起点弹出" : @"通用弹性入场 0.28s")))));
@@ -4488,14 +4547,29 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
               dockStartRect.size.width, dockStartRect.size.height,
               CGRectGetMinX(f), CGRectGetMinY(f), f.size.width, f.size.height, (long)_slot);
     } else if (_openFromFullscreen) {
+        CGSize scr = [self slScreenSize];
+        CGSize cb = _card.bounds.size;
+        if (_liveCoverFlow) {
+            // v0.1.183：live-cover —— 卡片已经整屏盖住（前段覆盖块，真内容正在装载）。
+            // 这里只登记待缩参数 + 排 0.6s 兜底 reveal；首帧就绪 ⇒ 盖着退桌面 → 0.32s 后
+            // 从整屏缩到目标位（sl_liveCoverRevealIfNeeded → sl_startPendingFullscreenShrinkIfNeeded）。
+            _pendingFullscreenShrink = YES;
+            _pendingFullscreenShrinkFrame = f;
+            _pendingFullscreenShrinkScale = openScale;
+            __weak SLWindow *weakCover = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                [weakCover sl_liveCoverRevealIfNeeded];
+            });
+            SLLog(@"[window] 开窗动画 ② live-cover 原地缩 覆盖中 待首帧 reveal 目标=%@ 槽=%ld",
+                  NSStringFromCGRect(f), (long)_slot);
+        } else {
         // v0.1.178 ②：全屏 App 缩成小窗 —— 三条改动的目的都是让它看起来是「同一个画面在缩」：
         //   ① 起点从 0.94 屏高改成**正好整屏**（scale = 屏高 / 画布高 ⇒ 内容与全屏完全重合）；
         //   ② 圆角 0（整屏无圆角）平滑收到卡片圆角；
         //   ③ 不做整窗淡入（alpha 0→1 会变成「淡入一块新画面」），改成 **等内容首帧就绪那一刻**
         //      直接把卡片亮出来再缩（最多等 0.22s，超时照样开始缩，不会卡在整屏不动）；
         //   ④ 弹簧改 damping 0.88 / 初速 0（无过冲），时长 0.38s ⇒ 顺滑收进浮卡。
-        CGSize scr = [self slScreenSize];
-        CGSize cb = _card.bounds.size;
         // v0.1.182：起点回到 v0.1.127 的 0.94 倍屏高（用户点名要那版手感）
         CGFloat fullScale = cb.height > 0 ? (scr.height * 0.94) / cb.height : openScale;
         if (fullScale < openScale) fullScale = openScale;
@@ -4527,6 +4601,7 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         SLLog(@"[window] 开窗动画 ② 整屏缩入 待首帧 起始=%.0f%%屏高 虚像缩=%@ 目标=%@ 槽=%ld",
               cb.height > 0 ? fullScale * cb.height / scr.height * 100.0 : 0.0,
               hasGhost ? @"是" : @"否（卡片自己缩）", NSStringFromCGRect(f), (long)_slot);
+        }
     } else if (classicZoom) {
         // v0.1.177：外部按钮（快捷面板「Slip 浮窗」/「Slip 右上悬挂」）⇒ 经典丝滑缩放入场。
         // 就是 v0.1.34 那套手感：卡片在最终位置以 0.88 倍出现、不带位移偏移，0.28s 弹簧
@@ -4652,6 +4727,34 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     CGFloat gripHit = (SLCornerGripArcHi() - SLCornerGripArcLo()) * gripR + SLCornerGripHitIn + SLCornerGripHitOut;
     SLLog(@"[window] 角落拉伸手柄 左右下角各一 卡外同心圆弧 r=%.1f 弧长=%.0f° 线粗%.1f 外偏移%.1f 命中%.0fx%.0f（仅浮卡显示，挂靠/收纳隐藏，拖角等比缩放 60%%~135%%，圆弧与卡片圆角同心同曲率）",
           gripR, SLCornerGripArcHalfSpanDeg * 2.0, SLCornerGripThick, SLCornerGripOuterGap, gripHit, gripHit);
+}
+
+/// v0.1.183：live-cover reveal —— 首帧就绪（或 0.6s 兜底）后执行：
+/// 卡片正整屏盖着屏幕（真内容已装好）⇒ 借这个盖子把「退桌面」藏起来：
+/// 盖着退桌面（画中画抑制在 dismiss 内部统一做）→ SLDismissSettleDelay 落位 → 从整屏缩到目标位。
+/// 幂等：_liveCoverRevealed 置位后重复调用直接返回。
+- (void)sl_liveCoverRevealIfNeeded {
+    if (!_liveCoverFlow || _liveCoverRevealed) return;
+    _liveCoverRevealed = YES;
+    NSString *bid = _bundleId;
+    SLLog(@"[window] live-cover 盖着整屏退桌面 开始 目标=%@", bid);
+    NSString *via = SLDismissFullscreenForSmallWindow(bid);
+    SLLog(@"[window] live-cover reveal 已排 落位等待=%.2fs 目标=%@ 入口=%@", SLDismissSettleDelay, bid, via);
+    __weak SLWindow *weakReveal = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(SLDismissSettleDelay * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [weakReveal sl_startPendingFullscreenShrinkIfNeeded];
+    });
+    // v0.1.183：1.2s 兜底 —— 若退桌面请求没生效（目标仍全屏前台），再补一次（盖子还盖着，用户看不见）
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        SLWindow *s = weakReveal;
+        if (!s || !s->_liveCoverFlow || s->_closing || !s->_open) return;
+        if (s->_bundleId.length && SLTargetIsFullscreenForeground(s->_bundleId)) {
+            SLLog(@"[window] live-cover 兜底 仍全屏前台 ⇒ 补一次退桌面 目标=%@", s->_bundleId);
+            SLDismissFullscreenForSmallWindow(s->_bundleId);
+        }
+    });
 }
 
 /// v0.1.178：把「整屏 → 小窗」的丝滑缩小真正播出来。
@@ -4795,6 +4898,9 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         _pendingFullscreenShrinkHasGhost = NO;
         SLGhostRemove();
     }
+    // v0.1.183：清掉 live-cover 状态（关窗时若还没 reveal，覆盖块随窗口一起消失即可）
+    _liveCoverFlow = NO;
+    _liveCoverRevealed = NO;
     _expandHandoffSent = NO;
     _expandCloseAt = CFAbsoluteTimeGetCurrent();
     _dedupeArmed = NO;
@@ -6961,7 +7067,13 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
               canvas.width, canvas.height, cf.size.width, cf.size.height,
               cf.size.width / MAX(1.0, canvas.width), (long)_slot);
         [self scheduleAutoDockIfPending];
-        [self sl_startPendingFullscreenShrinkIfNeeded];   // v0.1.178：首帧就绪 ⇒ 整屏缩成小窗开始
+        // v0.1.183：live-cover ⇒ 缩只由 reveal 的落位定时器触发（这里幂等重入 reveal 即可，
+        // 二次首帧绝不能提前缩 —— 那会在退桌面落位前把盖子缩走）。其余路径直接开始缩。
+        if (_liveCoverFlow) {
+            [self sl_liveCoverRevealIfNeeded];
+        } else {
+            [self sl_startPendingFullscreenShrinkIfNeeded];   // v0.1.178：首帧就绪 ⇒ 整屏缩成小窗开始
+        }
     }
     SLLog(@"[window] 已装入 sceneStack gen=%lu 主栈=%@ 键盘=%@ 槽=%ld", (unsigned long)generation,
           mainChanged ? @"重挂" : @"复用", keyboardStack ? @"有" : @"无", (long)_slot);

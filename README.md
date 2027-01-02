@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.182）
+# 轻窗 Slip（PoC · v0.1.183）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -88,6 +88,19 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.183**：**live-cover 原地缩 —— 卡片先整屏盖住屏幕，把「退桌面」藏在盖子后面，首帧就绪再从整屏缩成浮窗**
+  - **真机反馈（v0.1.182）**：还是不一样，怎么得退回桌面，是因为给快捷面板加了按钮又动画的原因吗？
+  - **根因澄清**：退桌面**与快捷面板按钮无关**。v0.1.95 起，目标 App 是全屏前台时必须先退回桌面（模拟 Home）再开窗 —— FBScene 的 scene 层只能显示在一处，被 Slip 卡片抓走后系统全屏画面就黑了（v0.1.168→169 修过）。快捷面板按钮（v0.1.137/168）只是走同一条入口，不是退桌面出现的原因。
+  - **方案（live-cover）**：不再「先退桌面再开窗」，改为**卡片先以整屏几何盖上屏幕**（真内容/占位、alpha 1、圆角 0）→ `openSessionForBundleId:` 抓走 scene 层那一瞬间屏幕上就是整屏卡 ⇒ 不露黑 → 首帧就绪后**盖着退桌面**（画中画抑制照常）→ 0.32s 落位 → 从整屏缩成浮窗/右上角。视觉上就是原地缩，全程看不到「缩回桌面 → 再冒出来」。
+  - **改动**：
+    - 新增设置键 **`liveCover`（默认 1=开）**；关闭则回到 v0.1.182 的自然路径（退桌面 → 0.94 屏高淡入缩入）。
+    - `openWithBundleId:` 全屏闸门：`liveCover` 开 ⇒ 直接开窗不退桌面不虚像；`dockTopRightFrontmostApp:` 全屏分支同样分流。
+    - `sl_openWithBundleId:`：在抓层**之前**插入整屏覆盖块（makeKeyAndVisible + activateWindowSlot + 整屏几何）；公共段 `alpha=0` 加 `!_liveCoverFlow` 守卫；分支 ② 拆三分支（live-cover / 有虚像 / 卡片自缩）。
+    - 新增 `sl_liveCoverRevealIfNeeded`（幂等）：盖着退桌面 → `SLDismissSettleDelay`(0.32s) → `sl_startPendingFullscreenShrinkIfNeeded`；1.2s 兜底补退桌面；0.6s 兜底 reveal（首帧迟迟不来也照常退）。
+    - 首帧钩子分流：live-cover 下缩只由 reveal 的落位定时器触发，二次首帧绝不提前缩。
+    - 关窗清理 `_liveCoverFlow/_liveCoverRevealed`。
+  - **保留不变**：v0.1.182 自然路径（`liveCover=0` 时完整可用）、整屏虚像全套（`fsGhost=1`）、自动画中画抑制（`suppressAutoPiP`）、速度门槛 480、经典缩放入场、快捷面板浮窗不自动吸附等。
+  - **验收**：① 全屏 App（QQ/抖音）手势/快捷面板触发 ⇒ 画面原地缩成浮窗/右上角，全程无「缩回桌面再出来」、无黑闪；② 抖音全屏悬挂不弹画中画；③ `liveCover=0` 时回到 v0.1.182 手感。
 - **v0.1.182**：**全屏缩入动画参数按用户点名回到 v0.1.127 手感 —— 0.94 倍屏高起始 + 淡入 + 0.40s，弹簧放软（damping 0.85、初速 0）**
   - **真机反馈（v0.1.181）**：之前是不是逆放大的方式？→ 是。→ 就按 v0.1.127 那版，弹簧放软点、时长放回 0.40s。
   - **改动（② 分支）**：
