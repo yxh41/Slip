@@ -179,6 +179,13 @@ static NSUInteger sSlArcClaimLogCount = 0;
 
 static NSMutableArray *sSlArcLockedScrolls = nil;
 static NSUInteger sSlArcLockPerfCount = 0;   // v0.1.189：角区起手遍历耗时埋点（限次日志，为 P1-5 缓存拿基线）
+// v0.1.190：滚动容器缓存（weak 表，对象销毁自动清除）—— 全树遍历实测 ~1.5ms/次起手，
+// 桌面滚动容器在 SpringBoard 生命周期内基本不变 ⇒ 缓存命中后 <0.1ms。
+// 窗口数变化或每 8 次起手强制全扫一次对账，防止系统新增窗口后漏锁。
+static NSHashTable *sSlArcScrollCache = nil;
+static NSUInteger sSlArcLockSeq = 0;
+static NSInteger sSlArcCacheWinCount = -1;
+static NSUInteger sSlArcCachePerfCount = 0;
 static void SLSlArcLockHomeScroll(BOOL lock);   // v0.1.188 前向声明（看门狗要用）
 static void SLSlArcArmUnlockWatchdog(NSUInteger attempt);   // v0.1.188 前向声明
 
@@ -213,30 +220,61 @@ static void SLSlArcLockHomeScroll(BOOL lock) {
     if (lock) {
         if (sSlArcLockedScrolls.count) return;
         sSlArcLockedScrolls = [NSMutableArray array];
+        if (!sSlArcScrollCache) sSlArcScrollCache = [NSHashTable weakObjectsHashTable];
         CFAbsoluteTime lockT0 = CFAbsoluteTimeGetCurrent();   // v0.1.189：起手遍历耗时基线
         NSUInteger visitedTotal = 0;
         NSArray<UIWindow *> *wins = [UIApplication sharedApplication].windows;
-        for (UIWindow *w in wins) {
-            NSMutableArray *stack = [NSMutableArray arrayWithObject:w];
-            NSUInteger guard = 0;
-            while (stack.count && guard++ < 4000) {
-                visitedTotal++;
-                UIView *v = stack.lastObject;
-                [stack removeLastObject];
-                if ([v isKindOfClass:[UIScrollView class]]) {
-                    UIScrollView *sv = (UIScrollView *)v;
-                    NSString *cn = NSStringFromClass([v class]);
-                    BOOL homePage = [cn containsString:@"IconScroll"] || [cn containsString:@"SBIconScroll"];
-                    if ((homePage || sv.pagingEnabled) && sv.scrollEnabled) {
-                        sv.scrollEnabled = NO;
-                        [sSlArcLockedScrolls addObject:sv];
-                    }
+        sSlArcLockSeq++;
+        // v0.1.190：缓存命中（全部容器仍挂在 window 上）且窗口数没变 ⇒ 直接锁缓存容器，
+        // 跳过 ~1.5ms 全树遍历；窗口数变化 / 每 8 次起手 ⇒ 强制全扫对账。
+        BOOL allValid = sSlArcScrollCache.count > 0;
+        for (UIScrollView *sv in sSlArcScrollCache) {
+            if (!sv || !sv.window) { allValid = NO; break; }
+        }
+        BOOL fullScan = !allValid || sSlArcCacheWinCount != (NSInteger)wins.count || (sSlArcLockSeq % 8 == 0);
+        BOOL fromCache = NO;
+        if (!fullScan) {
+            for (UIScrollView *sv in sSlArcScrollCache) {
+                if (sv.scrollEnabled) {
+                    sv.scrollEnabled = NO;
+                    [sSlArcLockedScrolls addObject:sv];
                 }
-                [stack addObjectsFromArray:v.subviews];
+            }
+            fromCache = sSlArcLockedScrolls.count > 0;
+        }
+        if (!fromCache) {
+            [sSlArcScrollCache removeAllObjects];
+            for (UIWindow *w in wins) {
+                NSMutableArray *stack = [NSMutableArray arrayWithObject:w];
+                NSUInteger guard = 0;
+                while (stack.count && guard++ < 4000) {
+                    visitedTotal++;
+                    UIView *v = stack.lastObject;
+                    [stack removeLastObject];
+                    if ([v isKindOfClass:[UIScrollView class]]) {
+                        UIScrollView *sv = (UIScrollView *)v;
+                        NSString *cn = NSStringFromClass([v class]);
+                        BOOL homePage = [cn containsString:@"IconScroll"] || [cn containsString:@"SBIconScroll"];
+                        if ((homePage || sv.pagingEnabled) && sv.scrollEnabled) {
+                            sv.scrollEnabled = NO;
+                            [sSlArcLockedScrolls addObject:sv];
+                            [sSlArcScrollCache addObject:sv];
+                        }
+                    }
+                    [stack addObjectsFromArray:v.subviews];
+                }
             }
         }
+        sSlArcCacheWinCount = (NSInteger)wins.count;
         CFAbsoluteTime lockT1 = CFAbsoluteTimeGetCurrent();
-        if (sSlArcLockPerfCount < 8) {
+        if (fromCache) {
+            if (sSlArcCachePerfCount < 8) {
+                sSlArcCachePerfCount++;
+                SLLog(@"[perf] 角区起手 锁滚动(缓存) 耗时=%.2fms 锁住=%lu个滚动容器 窗口=%lu",
+                      (lockT1 - lockT0) * 1000.0,
+                      (unsigned long)sSlArcLockedScrolls.count, (unsigned long)wins.count);
+            }
+        } else if (sSlArcLockPerfCount < 8) {
             sSlArcLockPerfCount++;
             SLLog(@"[perf] 角区起手 锁滚动遍历 耗时=%.2fms 遍历=%ld视图 锁住=%lu个滚动容器 窗口=%lu",
                   (lockT1 - lockT0) * 1000.0, (long)visitedTotal,
@@ -722,8 +760,10 @@ static CGPoint sSlHomeSwipeSamples[SLHomeSwipeStillSamples];
 static NSInteger sSlHomeSwipeSampleCount = 0;
 static dispatch_source_t sSlHomeSwipeTimer = nil;
 static __weak UIView *sSlHomeSwipeCardView = nil;
+static __weak UIWindow *sSlHomeSwipeCardWin = nil;   // v0.1.190：上次命中窗口（窄扫用）
 static NSUInteger sSlHomeSwipeScanPerfCount = 0;   // v0.1.189：全窗口扫描耗时埋点（限次）
 static NSUInteger sSlHomeSwipeHitPerfCount = 0;    // v0.1.189：缓存命中校验耗时埋点（限次）
+static NSUInteger sSlHomeSwipeNarrowPerfCount = 0;   // v0.1.190：窄扫耗时埋点（限次）
 static NSUInteger sSlHomeSwipeCardDiagCount = 0;
 static NSUInteger sSlHomeSwipeCardRectLogCount = 0;
 static NSUInteger sSlHomeSwipeNoCardLogCount = 0;
@@ -1028,14 +1068,41 @@ static UIView *SLSlHomeSwipeCardView(CGPoint finger) {
     NSInteger visited = 0;
     // v0.1.189：全窗口扫描耗时埋点（P1-4 优化的基线数字）
     CFAbsoluteTime scanT0 = CFAbsoluteTimeGetCurrent();
-    for (UIWindow *w in app.windows) {
-        if (w.hidden || w.alpha < 0.01) continue;
-        if ([w isKindOfClass:[SLWindow class]]) continue;
-        if ([NSStringFromClass([w class]) rangeOfString:@"SLDockHintWindow"].location != NSNotFound) continue;
-        SLSlScanForSwipeCard(w, screen, finger, 0, &visited, &best, &bestRect, &bestScore, diag);
+    BOOL narrow = NO;   // v0.1.190：是否走了「上次命中窗口」窄扫
+    // v0.1.190：全扫实测 19~31ms（真机埋点），缓存失效那一帧必卡 —— 先只扫上次命中的窗口
+    // （单窗 <1ms），未命中再全扫。搜索逻辑同一套 SLSlScanForSwipeCard，只改搜索顺序不改判定。
+    if (sSlHomeSwipeCardWin) {
+        for (UIWindow *w in app.windows) {
+            if (w != sSlHomeSwipeCardWin) continue;
+            if (!w.hidden && w.alpha >= 0.01) {
+                SLSlScanForSwipeCard(w, screen, finger, 0, &visited, &best, &bestRect, &bestScore, diag);
+                narrow = YES;
+            }
+            break;
+        }
+    }
+    if (!best) {
+        // 窄扫未命中 ⇒ 回退全扫（清窄扫残留的评分/诊断，保证与旧行为完全一致）
+        narrow = NO;
+        visited = 0;
+        bestRect = CGRectZero;
+        bestScore = -CGFLOAT_MAX;
+        [diag removeAllObjects];
+        for (UIWindow *w in app.windows) {
+            if (w.hidden || w.alpha < 0.01) continue;
+            if ([w isKindOfClass:[SLWindow class]]) continue;
+            if ([NSStringFromClass([w class]) rangeOfString:@"SLDockHintWindow"].location != NSNotFound) continue;
+            SLSlScanForSwipeCard(w, screen, finger, 0, &visited, &best, &bestRect, &bestScore, diag);
+        }
     }
     CFAbsoluteTime scanT1 = CFAbsoluteTimeGetCurrent();
-    if (sSlHomeSwipeScanPerfCount < 12) {
+    if (narrow) {
+        if (sSlHomeSwipeNarrowPerfCount < 12) {
+            sSlHomeSwipeNarrowPerfCount++;
+            SLLog(@"[perf] 上滑停驻 上次窗口扫描 耗时=%.2fms 扫过=%ld视图 命中=%@",
+                  (scanT1 - scanT0) * 1000.0, (long)visited, best ? @"是" : @"否");
+        }
+    } else if (sSlHomeSwipeScanPerfCount < 12) {
         sSlHomeSwipeScanPerfCount++;
         SLLog(@"[perf] 上滑停驻 全窗口扫描 耗时=%.2fms 扫过=%ld视图 窗口=%lu 命中=%@",
               (scanT1 - scanT0) * 1000.0, (long)visited,
@@ -1043,6 +1110,9 @@ static UIView *SLSlHomeSwipeCardView(CGPoint finger) {
     }
     if (best) {
         sSlHomeSwipeCardView = best;
+        // v0.1.190：记下命中窗口，下次缓存失效先窄扫这个窗口
+        sSlHomeSwipeCardWin = [best isKindOfClass:[UIWindow class]]
+            ? (UIWindow *)best : best.window;
         return best;
     }
     if (diag.count > 0 && sSlHomeSwipeCardDiagCount < 1) {
