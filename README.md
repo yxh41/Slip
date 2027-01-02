@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.168）
+# 轻窗 Slip（PoC · v0.1.169）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -88,6 +88,10 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.169**：**修「QuickPanel 右上悬挂后主界面黑屏、没回桌面」**
+  - **根因**：`openFullscreenAppAsSmallWindow:dockedTopRight:YES` 会置 `_dockHintWanted=YES`，而 `openWithBundleId:` 把 `_dockHintWanted` 当成「系统手势已收起全屏」的标记，于是跳过 `SLDismissFullscreenForSmallWindow` 退桌面闸门。上滑停驻手势确实由系统收起全屏，但 QuickPanel 按钮触发时系统没收起 —— Slip 直接抓走前台 App 的 scene 挂到右上角，底下既没有桌面也没有真实全屏画面 ⇒ 黑屏。
+  - **修复**：新增 `+dockTopRightFrontmostApp:` 作为外部按钮专用入口：① 目标已由某扇 Slip 窗口托管 ⇒ 直接把该窗切到右上角悬挂（`animateCardToFrame:` + `SLRememberLastDockState`），不重开、不模拟 Home；② 目标正全屏前台 ⇒ 先 `SLDismissFullscreenForSmallWindow` 模拟 Home，再 0.05s 轮询系统显示布局与前台，确认真正离开全屏（3s 重试、6s 超时）后才 `openFullscreenAppAsSmallWindow:dockedTopRight:YES` 落右上角；③ 已在桌面 ⇒ 直接挂右上角。`Tweak.xm` 的 `SL_DOCK_TOPRIGHT_FRONT_NOTIFICATION` 改调新入口。日志 `[window] 右上悬挂 当前全屏 ⇒ 先退回桌面再落右上角` / `[window] 右上悬挂 全屏退场完成 ⇒ 落右上角`。
+  - **验收**：快捷面板点「Slip 右上悬挂」⇒ 当前 App 挂到右上角，底下正常显示主屏桌面（不再黑屏）；已有浮窗/悬挂窗时点同一按钮 ⇒ 该窗平滑切到右上角。
 - **v0.1.168**：**QuickPanel 联动扩展 —— 右上角悬挂 / 替换上分屏 App**
   - **① `com.yxh41.slip.dockTopRightFrontmost`**（QuickPanel 0.1.67「Slip 右上悬挂」）：Slip 收下通知后现取 `SLFrontmostAppBundleId()`，走 `openFullscreenAppAsSmallWindow:dockedTopRight:YES` 直接把当前全屏 App 挂到右上角（跳过浮卡与提示框）。入口先清 `sSLSplitSession/sSLSplitPending` 并对 `SLAppPicker` 收面板（先清 pending 使取消回调空转），避免被分屏 `splitDirect` 分支劫持到上/下槽。日志 `[notify] dockTopRightFrontmost 前台=<bundleID>`。
   - **② `com.yxh41.slip.replaceTopSplit`**（QuickPanel 0.1.67「Slip 换上分屏」）：分屏会话中调用 `+promptReplaceTopSplitApp` 弹 `SLAppPicker`（标题「替换上分屏 App」，新增 `showForReplacingTopSplit` + 通用 `onPickApp` 回调，选中不再固定开到下半屏）。选中后 `+replaceTopSplitAppWithBundleId:` 按 `sSLSplitSwapped` 找当前上槽窗口，**复用同一条 `SLSceneSession` 原地 `openBundleId:`**（generation 递增 ⇒ 新画面淡入），同步更新托管集合/最近记录并清掉键盘/横屏/快照残留，再按上槽短画布下发 `setSplitCanvas:kick:NO` + `sl_refreshSplitLayout:NO`。不关窗、不播粒子消散，下分屏 App、分屏比例、换位状态全部保持不变；目标已在下分屏时拒绝，避免同 App 双份宿主。日志 `[split] 替换上分屏 App 旧 ⇒ 新 槽=<slot>`。

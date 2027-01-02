@@ -56,6 +56,10 @@ typedef NS_ENUM(NSInteger, SLControlKind) {
 + (void)openFullscreenAppAsSmallWindow:(NSString *)bundleId dockedTopRight:(BOOL)dockTopRight;
 /// v0.1.73：从系统卡片矩形 startRect 开始弹簧缩小到右上角悬挂（零矩形 ⇒ 直接落位，原行为）
 + (void)openFullscreenAppAsSmallWindow:(NSString *)bundleId dockedTopRight:(BOOL)dockTopRight fromCardRect:(CGRect)startRect;
+/// v0.1.169：外部按钮（QuickPanel「Slip 右上悬挂」）把当前全屏 App 挂到右上角 ——
+/// 先模拟 Home 退回桌面并等全屏真正离开（系统手势路径不需要这一步，否则底下黑屏）；
+/// 目标已由 Slip 窗口托管时直接把该窗切到右上角，不重开。
++ (void)dockTopRightFrontmostApp:(NSString *)bundleId;
 /// v0.1.73：设置页改「卡片圆角」后立即刷新已打开窗口
 + (void)refreshCardCornerRadius;
 /// v0.1.93：设置页改「浮窗阴影」后立即刷新已打开窗口

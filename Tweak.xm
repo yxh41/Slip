@@ -1296,7 +1296,7 @@ static void SLSlRegisterHomeSwipeSystemGesture(void) {
             NSString *front = SLFrontmostAppBundleId();
             SLLog(@"[notify] dockTopRightFrontmost 前台=%@", front ?: @"(读不到)");
             if (front.length == 0) return;
-            [SLWindow openFullscreenAppAsSmallWindow:front dockedTopRight:YES];
+            [SLWindow dockTopRightFrontmostApp:front];
         });
         // v0.1.168：分屏会话中弹 App 选择器替换上分屏 App（QuickPanel「Slip 换上分屏」）
         notify_register_dispatch(SL_REPLACE_TOP_SPLIT_NOTIFICATION, &replaceTopSplitToken, dispatch_get_main_queue(), ^(int token) {

@@ -2429,6 +2429,72 @@ static BOOL sSlDockedTapHostTouchBlocked = NO;
     target->_dockAnimStartRect = CGRectZero;
 }
 
+/// v0.1.169：外部按钮入口（QuickPanel「Slip 右上悬挂」）。
+/// `openFullscreenAppAsSmallWindow:dockedTopRight:YES` 会置 `_dockHintWanted=YES`，
+/// 隐含「系统手势已把全屏收起」的前提，openWithBundleId: 因此跳过了退桌面闸门；
+/// 从按钮触发时系统并未收起，直接抓托管 scene 会让底层既没桌面也没全屏 ⇒ 黑屏。
+/// 这里显式先模拟 Home 退回桌面并等布局离开，再落右上角；已托管的 App 直接切角，不重开。
++ (void)dockTopRightFrontmostApp:(NSString *)bundleId {
+    if (bundleId.length == 0) return;
+    for (NSInteger i = 0; i < SLMaxWindows; i++) {
+        SLWindow *w = [self windowForSlot:i];
+        if (!w || !w->_open || w->_closing || ![w->_bundleId isEqualToString:bundleId]) continue;
+        [w activateWindowSlot];
+        [w sl_clearCollapseSnap];
+        [w sl_setSplitVeil:0.0 frame:CGRectZero];
+        if (w->_splitActive) {
+            sSLSplitPending = NO;
+            sSLSplitPendingSlot = -1;
+            sSLSplitPendingApplied = NO;
+            sSLSplitSession = NO;
+            sSLSplitCloseToFullscreen = NO;
+            [self sl_refreshSplitLayout:NO];
+        }
+        [w animateCardToFrame:[w dockFrame:SLWindowStateDockedTopRight]
+                        state:SLWindowStateDockedTopRight];
+        SLRememberLastDockState(SLWindowStateDockedTopRight);
+        SLLog(@"[window] 右上悬挂 已有窗口直接切右上角 槽=%ld 目标=%@", (long)w->_slot, bundleId);
+        return;
+    }
+    if (SLTargetIsFullscreenForeground(bundleId)) {
+        NSString *via = SLDismissFullscreenForSmallWindow(bundleId);
+        NSUInteger seq = ++sSLOpenWaitSeq;
+        SLLog(@"[window] 右上悬挂 当前全屏 ⇒ 先退回桌面再落右上角 目标=%@ 入口=%@", bundleId, via);
+        [self sl_waitFullscreenExitForDockTopRight:bundleId seq:seq retries:0 elapsed:0.0];
+        return;
+    }
+    [self openFullscreenAppAsSmallWindow:bundleId dockedTopRight:YES];
+}
+
++ (void)sl_waitFullscreenExitForDockTopRight:(NSString *)bundleId
+                                        seq:(NSUInteger)seq
+                                    retries:(NSInteger)retries
+                                    elapsed:(NSTimeInterval)elapsed {
+    if (seq != sSLOpenWaitSeq || bundleId.length == 0) return;
+    const NSTimeInterval step = 0.05;
+    NSTimeInterval next = elapsed + step;
+    if (!SLTargetIsFullscreenForeground(bundleId)) {
+        SLLog(@"[window] 右上悬挂 全屏退场完成 ⇒ 落右上角 目标=%@ 等待=%.2fs", bundleId, next);
+        [self openFullscreenAppAsSmallWindow:bundleId dockedTopRight:YES];
+        return;
+    }
+    if (next >= 6.0) {
+        SLLog(@"[window] 右上悬挂 全屏退场超时 ⇒ 放弃 目标=%@ 等待=%.2fs", bundleId, next);
+        SLProbeHomeSelectorsOnce();
+        return;
+    }
+    if (retries == 0 && next >= 3.0) {
+        NSString *via = SLDismissFullscreenForSmallWindow(bundleId);
+        SLLog(@"[window] 右上悬挂 全屏退场重试 目标=%@ 入口=%@ 等待=%.2fs", bundleId, via, next);
+        retries = 1;
+    }
+    __weak SLWindow *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(step * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [weakSelf sl_waitFullscreenExitForDockTopRight:bundleId seq:seq retries:retries elapsed:next];
+    });
+}
+
 + (void)refreshCardCornerRadius {
     for (NSInteger i = 0; i < SLMaxWindows; i++) {
         SLWindow *w = [self windowForSlot:i];
