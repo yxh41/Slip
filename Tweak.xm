@@ -189,20 +189,32 @@ static void SLSlArcArmUnlockWatchdog(NSUInteger attempt);   // v0.1.188 前向�
 
 /// v0.1.188：滚动锁看门狗 —— 角手势若被系统整段吞掉（我们的 handler 一次都没被调用），
 /// SLSlArcLockHomeScroll(YES) 锁住的主屏滚动会一直 scrollEnabled=NO（桌面卡住不能翻页）。
-/// 锁定 1.5s 后检查：仍在跟踪/扇形展开 ⇒ 顺延（最多 2 轮，正常手势不会拖这么久）；
-/// 否则强制清态 + 解锁。正常路径都会走 SLSlArcReset ⇒ 看门狗到点时锁已释放，直接返回。
+/// 锁定 1.5s 后检查：仍在跟踪/扇形展开 ⇒ 顺延（最多 2 轮）；
+/// v0.1.192：扇形有持续触摸交互 ⇒ 正常长滑选，无限顺延（真机日志：滑选 4s+ 被旧 2 轮上限
+/// 误伤 ⇒ 状态被清 ⇒ 松手时 finish 因 !fanActive 提前 return ⇒ 扇形挂驻）。
+/// 只有真正无交互挂死才强制清态 + 解锁 + 收起扇形。正常路径走 SLSlArcReset ⇒ 看门狗空转。
 static void SLSlArcUnlockWatchdogTick(NSUInteger attempt) {
     if (!sSlArcLockedScrolls.count) return;   // 已正常解锁 ⇒ 看门狗结束
+    SLFanMenu *fan = [SLFanMenu shared];
+    // v0.1.192：扇形在屏且有近期触摸交互（<2s）⇒ 手势活跃，重置计数无限顺延
+    if (sSlArcFanActive && [fan isShowing] && [fan secondsSinceLastInteraction] < 2.0) {
+        SLSlArcArmUnlockWatchdog(0);
+        return;
+    }
     BOOL busy = (sSlArcTracking || sSlArcFanActive);
     if (busy && attempt < 2) {
         SLSlArcArmUnlockWatchdog(attempt + 1);
         return;
     }
-    SLLog(@"[arc] 看门狗 %s ⇒ 强制解锁主屏滚动", busy ? @"跟踪超时仍锁着" : @"锁定后无在途手势");
+    SLLog(@"[arc] 看门狗 %s ⇒ 强制清态", busy ? @"跟踪超时仍锁着" : @"锁定后无在途手势");
     sSlArcTracking = NO;
     sSlArcClaimed = NO;
     sSlArcFanActive = NO;
     SLSlArcLockHomeScroll(NO);
+    if ([fan isShowing]) {   // v0.1.192：清态时扇形若还挂着 ⇒ 一并收起（原版只清标志不收画面）
+        SLLog(@"[arc] 看门狗 ⇒ 兜底收起挂驻扇形");
+        [fan retract];
+    }
 }
 
 static void SLSlArcArmUnlockWatchdog(NSUInteger attempt) {
@@ -282,7 +294,15 @@ static void SLSlArcReset(void) {
 
 /// 与 SLTriggerView finishArcGesture: 完全一致（保持挂起 / 未选中 / 选中提交）。
 static void SLSlArcFinish(BOOL cancelled) {
-    if (!sSlArcFanActive) return;
+    if (!sSlArcFanActive) {
+        // v0.1.192：状态被看门狗/异常路径清掉但菜单还在屏上 ⇒ 兜底收起，防挂驻
+        // （真机日志：看门狗清态后松手走到这里直接 return ⇒ 扇形既不提交也不收起）
+        if ([[SLFanMenu shared] isShowing]) {
+            SLLog(@"[radial] 松手时扇形状态已丢失 ⇒ 兜底收起");
+            [[SLFanMenu shared] retract];
+        }
+        return;
+    }
     sSlArcFanActive = NO;
     SLFanMenu *fan = [SLFanMenu shared];
     if (cancelled) {

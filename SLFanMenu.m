@@ -534,6 +534,7 @@ typedef struct {
     CADisplayLink *_link;
     UITapGestureRecognizer *_tap;
     NSTimer *_idleGuardTimer;    // v0.1.191：无交互兜底——松手事件被系统吞掉时菜单会挂驻，5s 自动收起
+    CFTimeInterval _lastInteraction;   // v0.1.192：最近一次触摸交互时刻（看门狗交互感知用）
     // v0.1.129：选中图标交接动画（提交松手后图标压感回弹 + 留驻 + 光环破壳）
     BOOL _handoffArmed;         // captureSelectedIcon 置位，retract 消费
     BOOL _handoffActive;        // 当前正在播交接动画
@@ -761,6 +762,7 @@ typedef struct {
 - (void)holdOpenClearingSelection {
     if (!_showing) return;
     [self cancelIdleGuard];   // v0.1.191：保持挂起是「等点选」语义，不受无交互兜底影响
+    _lastInteraction = CACurrentMediaTime();   // v0.1.192：挂起瞬间也算交互
     _heldOpen = YES;
     _selectedIndex = -1;
     [self applySelectionRingsToIndex:-1];
@@ -781,6 +783,7 @@ typedef struct {
 - (void)handleTap:(UITapGestureRecognizer *)tap {
     if (!_showing || !_heldOpen) return;
     if (tap.state != UIGestureRecognizerStateEnded) return;
+    _lastInteraction = CACurrentMediaTime();   // v0.1.192：点选也算交互心跳
     CFTimeInterval now = CACurrentMediaTime();
     if (now - _shownAt < SLRadialGraceSec) {
         SLLog(@"[radial] 点选落在静默窗口内 ⇒ 忽略");
@@ -900,6 +903,7 @@ typedef struct {
 /// 展开或手指移动时（重新）武装 5s 兜底计时器：若松手事件被系统吞掉（finish 没执行），
 /// 菜单会一直挂驻在屏幕上 ⇒ 到点强制收起。跟手期间每次移动都会重置，不会误伤正常手势。
 - (void)armIdleGuard {
+    _lastInteraction = CACurrentMediaTime();   // v0.1.192：展开/跟手移动都经过这里 ⇒ 即交互心跳
     [_idleGuardTimer invalidate];
     _idleGuardTimer = [NSTimer timerWithTimeInterval:5.0 target:self selector:@selector(idleGuardFired) userInfo:nil repeats:NO];
     [[NSRunLoop mainRunLoop] addTimer:_idleGuardTimer forMode:NSRunLoopCommonModes];
@@ -915,6 +919,12 @@ typedef struct {
     if (!_showing || _retracting) return;
     SLLog(@"[radial] 兜底 无交互超时 ⇒ 强制收起扇形（松手事件可能被系统吞掉）");
     [self retract];
+}
+
+/// v0.1.192：看门狗用——距最近一次触摸交互的秒数
+- (CFTimeInterval)secondsSinceLastInteraction {
+    if (_lastInteraction <= 0.0) return CGFLOAT_MAX;
+    return CACurrentMediaTime() - _lastInteraction;
 }
 
 - (void)tick {
