@@ -262,10 +262,16 @@ static void SLSlArcLockHomeScroll(BOOL lock) {
                         UIScrollView *sv = (UIScrollView *)v;
                         NSString *cn = NSStringFromClass([v class]);
                         BOOL homePage = [cn containsString:@"IconScroll"] || [cn containsString:@"SBIconScroll"];
-                        if ((homePage || sv.pagingEnabled) && sv.scrollEnabled) {
-                            sv.scrollEnabled = NO;
-                            [sSlArcLockedScrolls addObject:sv];
+                        // v0.1.193：入缓存只判「锁定条件」（homePage/pagingEnabled），不判 scrollEnabled ——
+                        // 对账全扫那一刻恰被外部禁用的容器（系统过渡/其他 tweak 短暂锁）也要入缓存，
+                        // 否则外部解锁恢复后缓存命中路径拿不到它 ⇒ 最多 7 轮起手漏锁（桌面跟手翻页）。
+                        // 锁定动作独立判 scrollEnabled：已被外部锁住的（NO）不重复锁、不进 lockedScrolls、解锁不碰它。
+                        if (homePage || sv.pagingEnabled) {
                             [sSlArcScrollCache addObject:sv];
+                            if (sv.scrollEnabled) {
+                                sv.scrollEnabled = NO;
+                                [sSlArcLockedScrolls addObject:sv];
+                            }
                         }
                     }
                     [stack addObjectsFromArray:v.subviews];
