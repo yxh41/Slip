@@ -1,4 +1,4 @@
-# 轻窗 Slip（PoC · v0.1.171）
+# 轻窗 Slip（PoC · v0.1.172）
 
 iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不向目标 App 注入任何代码。
 
@@ -88,6 +88,15 @@ iOS 16 roothide / arm64e 单会话可交互小窗。只注入 SpringBoard，不�
 
 ## 逐版记录
 
+- **v0.1.172**：**浮窗下滑展开全屏：重做临界手感（去灰幕 / 触发线统一到进度 / 临界反馈 / 跟手回退 / 慢拉不打断）**
+  - **真机录屏反馈**：慢慢下拉浮窗到临界再回拉，观察触发时机与手感。问题：① 全程 `_morphBackdrop.alpha = p` 纯黑垫把卡片内容一起压灰（卡片内白色区域亮度 249→124），拉到临界画面发闷看不清；② 到临界没有任何「松手即全屏」确认；③ 反向超过 36pt 立即弹回，且后续 pan 的 `_card.center` 赋值顶掉弹簧动画 ⇒ 一帧硬切回浮窗；④ 慢速下拉超过 1.0s 且进度<75% 会被「非快滑超时」自动弹回；⑤ 完成判定 `t.y >= 96` 用的是相对 pan 起点的总位移（跟 `sl_swipeMorphUpdate:` 的进度基准不一致），先把浮窗往下挪 96pt 再松手也会直接全屏。
+  - **改动**：
+    1. **去灰幕**：`sl_swipeMorphApplyProgress:` mode 2 期间不再显示 `_morphBackdrop`（`hidden=YES, alpha=0`），卡片内容保持清晰；只有真正进入 `SLCloseStyleExpand` 展开时才从 alpha=0 渐入黑垫垫底。把手淡出推迟到 `p>0.80`。
+    2. **触发线统一到进度 p**：新增 `SLSwipeMorphDownReadyProgress = 0.50` / `SLSwipeMorphDownFastReadyProgress = 0.30`，删掉 `SLSwipeMorphDownCompleteDrag`。`sl_swipeMorphFinish:` 完成条件改为 `(p>=0.50 && v.y>=-120) || (v.y>=360 && p>=0.30) || (p>=0.45 && (t.y-_swipeTriggerY)>=96)`；兜底快滑 `把手快速下滑` 也去掉 `t.y>96` 旧判据，必须带向下速度 `v.y>360`。
+    3. **临界反馈**：进度首次跨过 50% 时 `sl_swipeMorphReadyPulse` —— `UIImpactFeedbackGenerator` 轻震 + 把手 1.35× 脉冲 0.10s→0.20s 回弹；回退到 <44% 复位可再次触发；日志 `[window] 把手跟手下滑 进入可触发区 进度=…% 槽=…`。
+    4. **反向跟手回退**：`sl_swipeMorphUpdate:` 删除 `signedDelta < -36 ⇒ 弹回(方向反转)`，进度 p 夹在 0..1 跟手缩回（拉回多少缩回多少），松手再由 `sl_swipeMorphFinish:` 判定；回退不再被 pan 的 `_card.center` 覆盖 ⇒ 无硬切。
+    5. **慢拉不打断**：`非快滑超时` 只保留在 mode 1（上滑关闭），下滑展开不再做 1.0s 限时；慢速拉到任意进度都稳定跟手。
+  - **验收**：① 慢速下拉浮窗，内容不再发灰，卡片跟手放大/圆角收小；② 拉到约一半（卡片接近满屏）时轻震一下、把手闪一下 ⇒ 松手即全屏；③ 拉到一半往回拉 ⇒ 卡片平滑缩回原样，不再瞬跳，也不会被自动弹回；④ 只是把浮窗往下挪 100pt 再松手 ⇒ 不会误进全屏。
 - **v0.1.171**：**修「v0.1.170 之后右下角整块点不动（桌面角落图标 / 相册右下角搜索 / 各 App 右下角按钮）」**
   - **根因**：v0.1.170 为阻止主屏翻页，把角区手势的 `cancelsTouchesInView` 在**按下当帧**置 `YES` 且在判定期一直保持 —— 角区里的一切普通点按都被当成手势串取消掉了，图标、App 右下角按钮全都点不动。
   - **修复**：① 撤销角区 `cancelsTouchesInView` 改动，恢复 `dock && !ctrl`（只有悬挂卡吞串、角区不吞）；拖动越过阈值真正接管扇形时仍保留原有的 `cancelsTouchesInView = YES`（只针对已展开的手势串）；② 新增长按按压期间只锁 SpringBoard 自己的滚动容器：`SLSlArcLockHomeScroll(YES/NO)`（遍历 SpringBoard 窗口树，对 `SBIconScrollView` 或 `pagingEnabled` 的 `UIScrollView` 临时 `scrollEnabled = NO`，`SLSlArcReset()` 里统一恢复）——桌面不跟手翻页，而角落点按/App 按钮完全不受影响。

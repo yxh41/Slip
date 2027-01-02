@@ -74,8 +74,9 @@ static const CGFloat SLSwipeMorphDownMaxEntryTranslation = 260.0;
 static const CGFloat SLSwipeMorphDownMinVelocity = 360.0;
 static const CGFloat SLSwipeMorphDownMinRatio = 1.35;
 static const NSTimeInterval SLSwipeMorphDownEntryWindow = 0.60;
-static const NSTimeInterval SLSwipeMorphDownMaxDuration = 1.00;
-static const CGFloat SLSwipeMorphDownCompleteDrag = 96.0;        // 累计下拖 >=96pt 即完成
+// v0.1.172：下拉展开触发线统一到进度 p —— 到 50% 才进「可松手」区，并给一次轻震 + 把手脉冲提示
+static const CGFloat SLSwipeMorphDownReadyProgress = 0.50;
+static const CGFloat SLSwipeMorphDownFastReadyProgress = 0.30;
 // v0.1.89：悬挂触发条件从「缝隙阈值（侧<=42 / 上下<=88）」改成「卡片真的有两边贴到屏幕边缘」。
 // 例：要挂左上角 ⇒ 必须同时贴左边缘 + 贴顶边缘；只贴一边（靠左边停在屏幕中段）按自由停留处理。
 // 拖动时卡片中心被夹在屏幕内（handleGrabberPan: 里夹取），缝隙能到 0；这里留 1pt 容差吃掉缩放/浮点误差。
@@ -176,6 +177,7 @@ static NSInteger sSLActiveSlot = -1;
 - (void)sl_swipeMorphBeginIfNeeded:(CGPoint)t velocity:(CGPoint)v;
 - (void)sl_swipeMorphUpdate:(CGPoint)t;
 - (void)sl_swipeMorphApplyProgress:(CGFloat)p;
+- (void)sl_swipeMorphReadyPulse;   // v0.1.172：进入可触发区的轻震 + 把手脉冲
 - (void)sl_swipeMorphFinish:(CGPoint)t velocity:(CGPoint)v cancelled:(BOOL)cancelled;
 - (void)sl_bounceBackSwipeMorphWithReason:(NSString *)reason progress:(CGFloat)p;
 - (void)sl_waitFullscreenHandoffBundle:(NSString *)bundle ghost:(UIView *)ghost
@@ -1866,6 +1868,7 @@ static NSString *SLDismissFullscreenForSmallWindow(NSString *bundleId) {
     CGRect _swipeMorphBaseFrame;
     CGFloat _swipeMorphBaseRadius;
     UIView *_morphBackdrop;
+    BOOL _swipeMorphReady;    // v0.1.172：已进入「松手即全屏」区（控制临界提示只响一次）
     BOOL _expandHandoffSent;  // v0.1.80：交还全屏只发一次（定时器与动画 completion 共用守卫）
     CFAbsoluteTime _expandCloseAt; // v0.1.82：展开起点，确保系统激活动画结束后才撤快照
     // v0.1.73：上滑停驻松手于右上角占位框 ⇒ 开窗时从系统卡片矩形弹簧缩到悬挂位
@@ -4159,9 +4162,11 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     _swipeMorphMode = 0;
     _swipeMorphProgress = 0.0;
     _swipeTriggerY = 0.0;
+    _swipeMorphReady = NO;   // v0.1.172
     _card.layer.cornerRadius = SLCardCornerRadius();
     _card.alpha = 1.0;
     _chrome.alpha = 1.0;
+    _chrome.transform = CGAffineTransformIdentity;
     if (_morphBackdrop) { _morphBackdrop.hidden = YES; _morphBackdrop.alpha = 0.0; }
     _cornerGripR.alpha = 1.0;
     _cornerGripL.alpha = 1.0;
@@ -4535,7 +4540,8 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
                 }
                 _morphBackdrop.frame = [self slScreenBounds];
                 _morphBackdrop.hidden = NO;
-                _morphBackdrop.alpha = (_swipeMorphMode == 2) ? _swipeMorphProgress : 0.0;
+                // v0.1.172：跟手期不再叠灰幕，展开瞬间从 0 渐入黑垫（只铺在快照下面兜底，不压内容）
+                _morphBackdrop.alpha = 0.0;
                 [self.rootViewController.view insertSubview:_morphBackdrop belowSubview:ghost];
             }
             [self.rootViewController.view addSubview:ghost];
@@ -4942,6 +4948,8 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     _swipeMorphTriggerX = t.x;
     _swipeMorphBeganAt = now;
     _swipeMorphProgress = 0.0;
+    _swipeMorphReady = NO;   // v0.1.172
+    _chrome.transform = CGAffineTransformIdentity;
     _swipeMorphBaseFrame = [self visualCardFrame];
     _swipeMorphBaseRadius = _card.layer.cornerRadius;
     if (_swipeMorphMode == 2) {
@@ -4973,19 +4981,48 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         [self sl_bounceBackSwipeMorphWithReason:@"横向移动" progress:_swipeMorphProgress];
         return;
     }
-    if (signedDelta < -36.0) {
-        [self sl_bounceBackSwipeMorphWithReason:@"方向反转" progress:_swipeMorphProgress];
-        return;
-    }
+    // v0.1.172：反向移动不再立刻弹回 —— 进度 p 跟手回退（拉回多少缩回多少），松手再判定；
+    // 这样回拉过程平滑跟手，不会一帧硬切。p 夹在 0..1。
     if (p < 0.0) p = 0.0;
     if (p > 1.0) p = 1.0;
-    NSTimeInterval maxDur = (_swipeMorphMode == 2) ? SLSwipeMorphDownMaxDuration : SLSwipeMorphMaxDuration;
-    if (CFAbsoluteTimeGetCurrent() - _swipeMorphBeganAt > maxDur && p < 0.75) {
-        [self sl_bounceBackSwipeMorphWithReason:@"非快滑超时" progress:p];
-        return;
+    // v0.1.172：慢速下拉不再被「非快滑超时」打断（只保留上滑关闭的超时保护）
+    if (_swipeMorphMode == 1) {
+        if (CFAbsoluteTimeGetCurrent() - _swipeMorphBeganAt > SLSwipeMorphMaxDuration && p < 0.75) {
+            [self sl_bounceBackSwipeMorphWithReason:@"非快滑超时" progress:p];
+            return;
+        }
     }
     _swipeMorphProgress = p;
+    if (_swipeMorphMode == 2) {
+        if (!_swipeMorphReady && p >= SLSwipeMorphDownReadyProgress) {
+            _swipeMorphReady = YES;
+            [self sl_swipeMorphReadyPulse];
+            SLLog(@"[window] 把手跟手下滑 进入可触发区 进度=%.0f%% 槽=%ld", p * 100.0, (long)_slot);
+        } else if (_swipeMorphReady && p < SLSwipeMorphDownReadyProgress - 0.06) {
+            _swipeMorphReady = NO;   // 回退离开可触发区 ⇒ 再次拉回可再次提示
+        }
+    }
     [self sl_swipeMorphApplyProgress:p];
+}
+
+/// v0.1.172：进入「松手即全屏」区的临界反馈 —— 轻震 + 把手脉冲放大（给用户明确就绪信号）
+- (void)sl_swipeMorphReadyPulse {
+    UIImpactFeedbackGenerator *gen = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+    [gen prepare];
+    [gen impactOccurred];
+    __weak SLWindow *weakSelf = self;
+    [UIView animateWithDuration:0.10 delay:0.0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut
+                     animations:^{
+        SLWindow *s = weakSelf;
+        if (s) s->_chrome.transform = CGAffineTransformMakeScale(1.35, 1.35);
+    } completion:^(BOOL finished) {
+        (void)finished;
+        [UIView animateWithDuration:0.20 delay:0.0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut
+                         animations:^{
+            SLWindow *s = weakSelf;
+            if (s) s->_chrome.transform = CGAffineTransformIdentity;
+        } completion:nil];
+    }];
 }
 
 - (void)sl_swipeMorphApplyProgress:(CGFloat)p {
@@ -5016,12 +5053,13 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         _card.transform = CGAffineTransformMakeScale(s, s);
         _card.layer.cornerRadius = _swipeMorphBaseRadius * (1.0 - p);
         _card.alpha = 1.0;
-        _chrome.alpha = MAX(0.0, 1.0 - MAX(0.0, (p - 0.65) / 0.35));
+        // v0.1.172：内容保持清晰 —— 不再叠全屏黑幕（此前 alpha=p 会把卡片内容一起压灰）
+        _chrome.alpha = MAX(0.0, 1.0 - MAX(0.0, (p - 0.80) / 0.20));
         _cornerGripR.alpha = 0.0;
         _cornerGripL.alpha = 0.0;
         if (_morphBackdrop) {
-            _morphBackdrop.hidden = NO;
-            _morphBackdrop.alpha = p;
+            _morphBackdrop.hidden = YES;
+            _morphBackdrop.alpha = 0.0;
         }
     }
 }
@@ -5039,10 +5077,15 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
             complete = dirVel >= SLSwipeMorphMinVelocity &&
                        (tooLong ? (p >= 0.65) : (p >= 0.45 || (p >= 0.30 && dirVel >= 1300.0)));
         } else {
-            // v0.1.80：下拖累计 >=96pt，或 进度 >=22% 且带向下速度 ⇒ 展开全屏
-            complete = (t.y >= SLSwipeMorphDownCompleteDrag) ||
-                       (dirVel >= SLSwipeMorphDownMinVelocity && p >= 0.22) ||
-                       (p >= 0.55 && dirVel >= -120.0);
+            // v0.1.172：触发线统一到进度 p（相对进入跟手后的位移）——
+            // ① 慢放/停住松手：进度 >=50%（且没有明显往上回拉速度）⇒ 展开全屏；
+            // ② 带向下速度：进度 >=30% 即可；
+            // ③ 进度 >=45% 且相对下拉 >=96pt；
+            // 不再用「相对 pan 起点的 t.y>=96」旧判据（先把窗口往下挪 100pt 再松手会误触全屏）。
+            CGFloat downTravel = t.y - _swipeTriggerY;
+            complete = (p >= SLSwipeMorphDownReadyProgress && dirVel >= -120.0) ||
+                       (dirVel >= SLSwipeMorphDownMinVelocity && p >= SLSwipeMorphDownFastReadyProgress) ||
+                       (p >= 0.45 && downTravel >= 96.0);
         }
     }
     if (complete) _swipeMorphUsedInPan = YES;
@@ -5069,6 +5112,8 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
     _swipeMorphUsedInPan = YES;   // v0.1.77：弹回后本 pan 不再走兜底快滑（避免弹回+展开两次）
     _swipeMorphProgress = 0.0;
     _swipeMorphDir = 0.0;
+    _swipeMorphReady = NO;        // v0.1.172
+    _chrome.transform = CGAffineTransformIdentity;
     CGRect back = _swipeMorphBaseFrame;
     CGSize b = _card.bounds.size;
     CGFloat scale = b.width > 0.0 ? back.size.width / b.width : 1.0;
@@ -5558,6 +5603,8 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
         _swipeMorphTriggerX = 0.0;
         _swipeMorphDir = 0.0;
         _swipeMorphBeganAt = 0.0;
+        _swipeMorphReady = NO;   // v0.1.172
+        _chrome.transform = CGAffineTransformIdentity;
         _grabPanBeganAt = CFAbsoluteTimeGetCurrent();
         _swipeMorphUsedInPan = NO;
         if (!stowed) {
@@ -5681,7 +5728,8 @@ static CGFloat SLLandscapeLeftSafeInset(void) {
             [self closeHandingBack:NO keepApplicationForeground:NO style:SLCloseStyleFlyUp];
             return;
         }
-        if (downShape && t.y > 48 && (v.y > SLSwipeMorphDownMinVelocity || t.y > 96.0)) {
+        // v0.1.172：兜底快滑也要带向下速度，不再用「总位移 t.y>96」触发（否则慢慢把窗口往下挪就全屏）
+        if (downShape && t.y > 48 && v.y > SLSwipeMorphDownMinVelocity) {
             SLLog(@"[window] 把手快速下滑 ⇒ 展开全屏动画 %@ 槽=%ld（卡片等比放大至全屏+圆角归零 0.38s spring）",
                   _bundleId ?: @"nil", (long)_slot);
             [self closeHandingBack:YES keepApplicationForeground:NO style:SLCloseStyleExpand];
