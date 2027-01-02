@@ -533,6 +533,7 @@ typedef struct {
     NSUInteger _generation;
     CADisplayLink *_link;
     UITapGestureRecognizer *_tap;
+    NSTimer *_idleGuardTimer;    // v0.1.191：无交互兜底——松手事件被系统吞掉时菜单会挂驻，5s 自动收起
     // v0.1.129：选中图标交接动画（提交松手后图标压感回弹 + 留驻 + 光环破壳）
     BOOL _handoffArmed;         // captureSelectedIcon 置位，retract 消费
     BOOL _handoffActive;        // 当前正在播交接动画
@@ -754,10 +755,12 @@ typedef struct {
           SLRadialRadiusPercent(), SLRadialExpandMs(), (long)SLRadialBackdropLevel(),
           SLRadialKeepOpen(), SLRadialHideMore());
     [self updateWithPoint:point];
+    [self armIdleGuard];   // v0.1.191：展开即武装无交互兜底
 }
 
 - (void)holdOpenClearingSelection {
     if (!_showing) return;
+    [self cancelIdleGuard];   // v0.1.191：保持挂起是「等点选」语义，不受无交互兜底影响
     _heldOpen = YES;
     _selectedIndex = -1;
     [self applySelectionRingsToIndex:-1];
@@ -807,6 +810,7 @@ typedef struct {
 - (void)retract {
     if (!_showing) return;
     if (_retracting) return;
+    [self cancelIdleGuard];   // v0.1.191：正常收起 ⇒ 撤兜底
     _retracting = YES;
     _heldOpen = NO;
     _retractStart = CACurrentMediaTime();
@@ -837,6 +841,7 @@ typedef struct {
 }
 
 - (void)dismissNow {
+    [self cancelIdleGuard];   // v0.1.191：正常关闭 ⇒ 撤兜底
     _generation++;
     _showing = NO;
     _retracting = NO;
@@ -888,6 +893,28 @@ typedef struct {
 - (void)stopLink {
     [_link invalidate];
     _link = nil;
+}
+
+#pragma mark - v0.1.191 无交互兜底
+
+/// 展开或手指移动时（重新）武装 5s 兜底计时器：若松手事件被系统吞掉（finish 没执行），
+/// 菜单会一直挂驻在屏幕上 ⇒ 到点强制收起。跟手期间每次移动都会重置，不会误伤正常手势。
+- (void)armIdleGuard {
+    [_idleGuardTimer invalidate];
+    _idleGuardTimer = [NSTimer timerWithTimeInterval:5.0 target:self selector:@selector(idleGuardFired) userInfo:nil repeats:NO];
+    [[NSRunLoop mainRunLoop] addTimer:_idleGuardTimer forMode:NSRunLoopCommonModes];
+}
+
+- (void)cancelIdleGuard {
+    [_idleGuardTimer invalidate];
+    _idleGuardTimer = nil;
+}
+
+- (void)idleGuardFired {
+    _idleGuardTimer = nil;
+    if (!_showing || _retracting) return;
+    SLLog(@"[radial] 兜底 无交互超时 ⇒ 强制收起扇形（松手事件可能被系统吞掉）");
+    [self retract];
 }
 
 - (void)tick {
@@ -1034,6 +1061,7 @@ typedef struct {
     // v0.1.88：手指位置驱动拉伸与 Dock 隆起（Free: updateGesture 里同步写 fingerX/Y）
     _finger = point;
     _fingerActive = YES;
+    [self armIdleGuard];   // v0.1.191：跟手移动不断重置兜底计时
     [self startLink];
     NSInteger idx = [self selectionForPoint:point grow:_progress];
     if (idx == _selectedIndex) {
