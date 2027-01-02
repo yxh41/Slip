@@ -178,6 +178,7 @@ static BOOL sSlArcFanActive = NO;     // 与 SLTriggerView 的 _fanActive 等价
 static NSUInteger sSlArcClaimLogCount = 0;
 
 static NSMutableArray *sSlArcLockedScrolls = nil;
+static void SLSlArcLockHomeScroll(BOOL lock);   // v0.1.188 前向声明（看门狗要用）
 static void SLSlArcArmUnlockWatchdog(NSUInteger attempt);   // v0.1.188 前向声明
 
 /// v0.1.188：滚动锁看门狗 —— 角手势若被系统整段吞掉（我们的 handler 一次都没被调用），
